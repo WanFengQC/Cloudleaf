@@ -1,6 +1,6 @@
 # Cloudleaf 产品能力追踪
 
-Round 31 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见[产品范围](../product-scope.md)，本轮证据见[交付状态](integration-round31-status.md)。
+Round 32 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见[产品范围](../product-scope.md)，本轮证据见[交付状态](integration-round32-status.md)。
 
 | 原需求 | 当前状态 | 证据与缺口 |
 | --- | --- | --- |
@@ -8,16 +8,16 @@ Round 31 延续原始 50 项要求和验收定义。真实桌面为 `not-run/use
 | REQ-IN-02 | automated-verified | 光标、退格和 UTF-16 边界有契约测试，应用输入兼容待核 |
 | REQ-IN-03 | automated-verified | 空格、数字、分页与事务测试通过，真实键位覆盖待核 |
 | REQ-IN-04 | manual-not-run | 隔离宿主可切换模式，真实系统修饰键矩阵未执行 |
-| REQ-IN-05 | implemented | 默认关闭。68 条冻结研发轨迹最终为 55/68 首选、66/68 Top-10，保留原文提交、事务和学习约束。真实应用待验收 |
+| REQ-IN-05 | implemented | 默认关闭。数字小数点、前导／尾随零及标记型号连字符可与有词典支撑的中文组合。明确原文提交与高亮选择各有回执。真实应用待验收 |
 | REQ-PY-01 | automated-verified | 标准全拼、分隔符及音节解析回归 |
 | REQ-PY-02 | automated-verified | 多切分候选格和固定 Scheme 差分 |
-| REQ-PY-03 | research-only | 纠错开关可经宿主热应用，独立精确率及误改缺测 |
-| REQ-PY-04 | research-only | 模糊音可经宿主热应用，保留固定分组和代价回归，实际误配待核 |
+| REQ-PY-03 | research-only | 相邻转置、正常输入、开关关闭有同轮对照。paio 的完整原解释会阻止转置，即使规则开启也缺少票候选，独立误改率缺测 |
+| REQ-PY-04 | research-only | n/l 规则和编辑代价按配置复验，精确解释优先。关闭保持原行为，独立误配率缺测 |
 | REQ-PY-05 | automated-verified | 固定 16,384 边内两条目标仍排第 1，事件 79 空格 Applied，既有 43 个恢复图及 349 个未触顶对照保持一致 |
 | REQ-PY-06 | automated-verified | 小鹤双拼配置、输入轨迹与关闭语义已测 |
 | REQ-CA-01 | automated-verified | 可追溯词条格、来源和多条合法路径 |
-| REQ-CA-02 | research-only | 紧凑准入并提前释放排名树，固定预算与全部历史候选保持。简拼延迟仍 partial |
-| REQ-CA-03 | research-only | 已验证支持度保护、分词偏差和配对退化，默认排序沿用 |
+| REQ-CA-02 | implemented | PositionDag 满桶时只跳过严格劣于末位的完整评分，逻辑预算不变。简拼绝对延迟仍 partial |
+| REQ-CA-03 | research-only | 27 条精确重放与六种排序／候选组合保留。字符上下文能找回部分整句，词语重排与补充层仍有退化，默认 lexical 保留 |
 | REQ-CA-04 | automated-verified | 候选去重、预算诊断和修订过滤 |
 | REQ-CA-05 | research-only | 独立解释弧增量复用了追加与末尾退格，复杂边界完整重算，生产仍关闭跨键增量 |
 | REQ-CA-06 | research-only | 独立释义按任务和输入修订隔离；宿主活动词典变动使旧释义失效 |
@@ -44,8 +44,8 @@ Round 31 延续原始 50 项要求和验收定义。真实桌面为 `not-run/use
 | REQ-CFG-01 | implemented | 隔离 Windows 输入宿主可对同一配置文件热应用并回执，组合和未知提交延迟处理。正式 TSF 及桌面验收待办 |
 | REQ-CFG-02 | implemented | 资源页按宿主展示期望及活动修订、基础和补充层、模型、用户代次和失败；可分别切换及回退 |
 | REQ-QA-01 | automated-verified | 本地全回归和最终 Windows/Linux push CI 单独核验 |
-| REQ-QA-02 | blocked | 待审工作表覆盖十类任务。尚无独立人工审核及正式 gold，语言指标为 null |
-| REQ-QA-03 | research-only | 171 键 1.255×，6/12 单轮达标，243 键 1.865×，5/12 单轮达标。真实 Windows 性能未验收 |
+| REQ-QA-02 | blocked | 先用精确 Round 31 工件复验原工作表，再单独记录读音勘误与候选池实验。无独立人工 gold，语言指标为 null |
+| REQ-QA-03 | research-only | 171 键全拼 1.636×、4/12 单轮达倍率门槛，243 键全拼 1.790×、6/12 单轮达倍率门槛。简拼绝对延迟与真实 Windows 性能仍待验收 |
 | REQ-QA-04 | blocked | 状态机和有界资源回归保留，8h/24h 准入未放行 |
 | REQ-QA-05 | implemented | 隔离发行包含版本化词典登记清单，研究补充不入默认包；签名 unsigned、系统安装待验收 |
 | REQ-QA-06 | automated-verified | 不输出私人输入的研发协议、本地默认与学习保护，经自动检查 |
