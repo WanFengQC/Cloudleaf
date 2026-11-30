@@ -1,5 +1,6 @@
 use crate::{ErrorKind, SearchError};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FrequencyKind {
@@ -48,12 +49,131 @@ pub(crate) struct TrieNode {
     pub prefix: Vec<usize>,
 }
 
+const NO_SYLLABLE: u16 = u16::MAX;
+
+#[derive(Clone)]
+struct SyllableLetter {
+    children: [u16; 26],
+    id: u16,
+}
+
+impl Default for SyllableLetter {
+    fn default() -> Self {
+        Self {
+            children: [NO_SYLLABLE; 26],
+            id: NO_SYLLABLE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SyllableJump {
+    id: u16,
+    target: u32,
+}
+
+/// 跳表的目标是现有字母 Trie 节点，同一规范读音保留原来的边界检查与词条顺序。
+#[derive(Debug)]
+struct AbbreviationIndex {
+    offsets: Vec<u32>,
+    jumps: Vec<SyllableJump>,
+}
+
+impl AbbreviationIndex {
+    fn build(trie: &crate::layer::Trie, bytes: usize) -> Option<Self> {
+        let overhead = std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>();
+        let lengths = trie.len() + 1;
+        let free = bytes.checked_sub(overhead + lengths * std::mem::size_of::<u32>())?;
+        let labels = cloudleaf_pinyin::legal_syllables();
+        // 合法音节总长度给出静态 Trie 上界，预留的临时空间也受同一可用额度约束。
+        let alphabet_capacity = 1 + labels.iter().map(|label| label.len()).sum::<usize>();
+        let free = free.checked_sub(alphabet_capacity * std::mem::size_of::<SyllableLetter>())?;
+        let max_jumps = free / std::mem::size_of::<SyllableJump>();
+        let mut alphabet = Vec::new();
+        alphabet.try_reserve_exact(alphabet_capacity).ok()?;
+        alphabet.push(SyllableLetter::default());
+        for (id, label) in labels.iter().enumerate() {
+            let mut parent = 0;
+            for byte in label.bytes() {
+                let slot = usize::from(byte - b'a');
+                let mut child = alphabet[parent].children[slot];
+                if child == NO_SYLLABLE {
+                    child = u16::try_from(alphabet.len()).expect("规范音节表长度有限");
+                    alphabet.push(SyllableLetter::default());
+                    alphabet[parent].children[slot] = child;
+                }
+                parent = usize::from(child);
+            }
+            alphabet[parent].id = u16::try_from(id).expect("规范音节表长度有限");
+        }
+
+        let mut offsets = Vec::new();
+        offsets.try_reserve_exact(lengths).ok()?;
+        let mut count = 0;
+        for start in 0..trie.len() {
+            offsets.push(u32::try_from(count).ok()?);
+            Self::walk(trie, start, &alphabet, 0, &mut |_| count += 1);
+            if count > max_jumps {
+                return None;
+            }
+        }
+        offsets.push(u32::try_from(count).ok()?);
+        let mut jumps = Vec::new();
+        jumps.try_reserve_exact(count).ok()?;
+        for start in 0..trie.len() {
+            Self::walk(trie, start, &alphabet, 0, &mut |jump| jumps.push(jump));
+        }
+        Some(Self { offsets, jumps })
+    }
+
+    fn walk(
+        trie: &crate::layer::Trie,
+        node: usize,
+        alphabet: &[SyllableLetter],
+        state: usize,
+        visit: &mut impl FnMut(SyllableJump),
+    ) {
+        for (&byte, &target) in &trie[node].next {
+            let label = alphabet[state].children[usize::from(byte - b'a')];
+            if label == NO_SYLLABLE {
+                continue;
+            }
+            let id = alphabet[usize::from(label)].id;
+            if id != NO_SYLLABLE {
+                visit(SyllableJump {
+                    id,
+                    target: u32::try_from(target).expect("词典节点预算小于 u32 上限"),
+                });
+            }
+            Self::walk(trie, target, alphabet, usize::from(label), visit);
+        }
+    }
+
+    fn follow(&self, node: usize, id: u16) -> Option<Option<usize>> {
+        let bounds = self.offsets.get(node..=node + 1)?;
+        let row = &self.jumps[bounds[0] as usize..bounds[1] as usize];
+        Some(
+            row.binary_search_by_key(&id, |jump| jump.id)
+                .ok()
+                .map(|index| row[index].target as usize),
+        )
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + 2 * std::mem::size_of::<usize>()
+            + self.offsets.capacity() * std::mem::size_of::<u32>()
+            + self.jumps.capacity() * std::mem::size_of::<SyllableJump>()
+    }
+}
+
 /// 只读词条与读音索引，装载后可在多个查询之间复用。
 #[derive(Clone, Debug)]
 pub struct Lexicon {
     pub(crate) entries: crate::layer::Entries,
     pub(crate) trie: crate::layer::Trie,
-    pub(crate) identity: std::sync::Arc<()>,
+    pub(crate) identity: Arc<()>,
+    abbreviation_index: Option<Arc<AbbreviationIndex>>,
     pub(crate) preferences: Option<Vec<u32>>,
     pub(crate) base_memory: Option<LexiconMemory>,
 }
@@ -260,10 +380,43 @@ impl Lexicon {
         Ok(Self {
             entries: crate::layer::Entries::new(entries),
             trie: crate::layer::Trie::new(trie),
-            identity: std::sync::Arc::new(()),
+            identity: Arc::new(()),
+            abbreviation_index: None,
             preferences: None,
             base_memory: None,
         })
+    }
+
+    /// 由宿主在发布快照前准备。超出已有索引预算或分配失败时使用字母 Trie。
+    pub fn prepare_abbreviation_index(&mut self, max_estimated_bytes: usize) {
+        if self.base_memory.is_none()
+            && self.abbreviation_index.is_none()
+            && let Some(available) =
+                max_estimated_bytes.checked_sub(self.memory_estimate().total_estimated_bytes)
+        {
+            self.abbreviation_index = AbbreviationIndex::build(&self.trie, available).map(Arc::new);
+        }
+    }
+
+    pub(crate) fn has_abbreviation_index(&self) -> bool {
+        self.abbreviation_index.is_some()
+    }
+
+    pub(crate) fn abbreviation_label(syllable: &str) -> Option<u16> {
+        cloudleaf_pinyin::legal_syllables()
+            .binary_search(&syllable)
+            .ok()
+            .map(|id| u16::try_from(id).expect("规范音节表长度有限"))
+    }
+
+    pub(crate) fn abbreviation_jump(&self, node: usize, label: u16) -> Option<Option<usize>> {
+        let base = self.abbreviation_index.as_ref()?.follow(node, label)?;
+        // 用户覆盖只增加连接。基表命中仍有效，基表缺失时查询覆盖后的 Trie。
+        if base.is_some() || self.base_memory.is_none() {
+            Some(base)
+        } else {
+            None
+        }
     }
 
     pub fn memory_estimate(&self) -> LexiconMemory {
@@ -273,7 +426,11 @@ impl Lexicon {
         let mut owned = std::mem::size_of::<Self>()
             + 2 * std::mem::size_of::<usize>()
             + self.entries.capacity() * std::mem::size_of::<Entry>()
-            + self.trie.capacity() * std::mem::size_of::<TrieNode>();
+            + self.trie.capacity() * std::mem::size_of::<TrieNode>()
+            + self
+                .abbreviation_index
+                .as_ref()
+                .map_or(0, |index| index.estimated_bytes());
         let mut tree_nodes = 0;
         for entry in &self.entries {
             owned += entry.id.capacity()
@@ -338,6 +495,70 @@ fn small_btree_estimate(keys: usize, leaf_bytes: usize, internal_bytes: usize) -
 #[cfg(test)]
 mod compact_capacity_tests {
     use super::*;
+
+    #[test]
+    fn prepared_abbreviations_share_base_and_check_new_user_connections() {
+        let header = "# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\n";
+        let base = format!("{header}a\tni hao\t你好\t\tunknown\t\tfixture\ta\tMIT\n");
+        let user = format!(
+            "{header}user:b\tni hai\t你还\t\tunknown\t\tuser\tuser:b\tLicenseRef-User-Private\n"
+        );
+        let mut lexicon = Lexicon::from_tsv(&base).unwrap();
+        let before = lexicon.memory_estimate().total_estimated_bytes;
+        lexicon.prepare_abbreviation_index(before);
+        assert!(!lexicon.has_abbreviation_index());
+        assert_eq!(lexicon.memory_estimate().total_estimated_bytes, before);
+        lexicon.prepare_abbreviation_index(192 * 1024 * 1024);
+        let index = lexicon.abbreviation_index.as_ref().unwrap();
+        assert_eq!(
+            lexicon.memory_estimate().total_estimated_bytes,
+            before + index.estimated_bytes()
+        );
+
+        let ni = Lexicon::abbreviation_label("ni").unwrap();
+        let hao = Lexicon::abbreviation_label("hao").unwrap();
+        let hai = Lexicon::abbreviation_label("hai").unwrap();
+        let ni_node = lexicon.abbreviation_jump(0, ni).flatten().unwrap();
+        assert_eq!(lexicon.abbreviation_jump(ni_node, hai), Some(None));
+        let learned = BTreeMap::from([("a".into(), 3)]);
+        let plain_layer = Lexicon::from_tsv(&base)
+            .unwrap()
+            .with_user_layer(&user, &learned)
+            .unwrap();
+        let layer = lexicon.with_user_layer(&user, &learned).unwrap();
+        assert!(layer.shares_base_with(&lexicon));
+        assert!(Arc::ptr_eq(
+            layer.abbreviation_index.as_ref().unwrap(),
+            index
+        ));
+        assert_eq!(
+            layer.incremental_estimated_bytes(),
+            plain_layer.incremental_estimated_bytes()
+        );
+        assert_eq!(layer.user_preference(0), 3);
+        assert_eq!(layer.abbreviation_jump(ni_node, hai), None);
+        assert_eq!(
+            layer.abbreviation_jump(ni_node, hao),
+            lexicon.abbreviation_jump(ni_node, hao)
+        );
+    }
+
+    #[test]
+    fn prepared_abbreviations_preserve_every_canonical_trie_transition() {
+        let text = "# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\na\txi an\t西安\t\tunknown\t\tfixture\ta\tMIT\nb\txian\t先\t\tunknown\t\tfixture\tb\tMIT\nc\tzhong wen\t中文\t\tunknown\t\tfixture\tc\tMIT\n";
+        let mut lexicon = Lexicon::from_tsv(text).unwrap();
+        lexicon.prepare_abbreviation_index(192 * 1024 * 1024);
+        assert!(lexicon.has_abbreviation_index());
+        for node in 0..lexicon.trie.len() {
+            for syllable in cloudleaf_pinyin::legal_syllables() {
+                let label = Lexicon::abbreviation_label(syllable).unwrap();
+                let baseline = syllable
+                    .bytes()
+                    .try_fold(node, |at, label| lexicon.trie[at].next.get(&label).copied());
+                assert_eq!(lexicon.abbreviation_jump(node, label), Some(baseline));
+            }
+        }
+    }
 
     #[test]
     fn loaded_immutable_index_does_not_keep_growth_slack() {

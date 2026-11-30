@@ -23,6 +23,9 @@ pub struct SearchSnapshot {
 }
 
 impl SearchSnapshot {
+    /// 已有宿主词典快照预算。可选索引准备与最终验收共用这一上限。
+    pub const MAX_ESTIMATED_BYTES: usize = 192 * 1024 * 1024;
+
     /// 对固定来源文件检查格式标记和全量内容身份，构建索引仍由 reader 完成。
     pub fn verify_tsv(text: &str, expected_sha256: &str) -> Result<(), CoreError> {
         if !text.starts_with("# cloudleaf-lexicon-v2\n")
@@ -54,7 +57,10 @@ impl SearchSnapshot {
         Ok(Self::unlayered(lexicon, expected_sha256.to_owned()))
     }
 
-    fn unlayered(lexicon: Lexicon, version: String) -> Self {
+    fn unlayered(mut lexicon: Lexicon, version: String) -> Self {
+        lexicon.prepare_abbreviation_index(
+            Self::MAX_ESTIMATED_BYTES - std::mem::size_of::<Self>() - version.capacity() - 32,
+        );
         let max_text_bytes = lexicon
             .entries()
             .iter()
