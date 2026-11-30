@@ -1816,9 +1816,14 @@ impl ITfContextComposition_Impl for Context_Impl {
         Err(Error::from_hresult(E_NOTIMPL))
     }
 }
+const ROUND33_FAIL_BEFORE_TEXT: u8 = 11;
+
 impl ITfComposition_Impl for Composition_Impl {
     fn GetRange(&self) -> windows_core::Result<ITfRange> {
         self.data.calls.borrow_mut().push("GetRange");
+        if self.data.mode.get() == ROUND33_FAIL_BEFORE_TEXT {
+            return Err(Error::from_hresult(E_FAIL));
+        }
         Ok(self.range.clone())
     }
     fn ShiftStart(
@@ -2036,6 +2041,87 @@ fn review_distinct_keyedits_preserve_legal_auto_repeat() {
     assert_eq!(text(&data), "nnn");
     assert_eq!(data.writes.get(), 3);
 }
+#[test]
+fn round33_literal_tsf_sync_writes_the_original_only_once_in_its_context() {
+    let (host, data, context) = fixture();
+    seed_composition(&host, &data);
+    let frame = host.engine.borrow().frame();
+    assert!(frame.candidates.iter().all(|row| row.text != frame.preedit));
+    let action = host.capture_literal(&frame).unwrap();
+    let (_, _, foreign) = fixture();
+    assert!(host.select_literal(&foreign, action.clone()).is_err());
+    assert_eq!(data.writes.get(), 0);
+
+    host.select_literal(&context, action.clone()).unwrap();
+    assert_eq!(data.writes.get(), 1);
+    assert_eq!(data.endings.get(), 1);
+    assert_eq!(text(&data), "ni");
+    assert!(host.engine.borrow().frame().preedit.is_empty());
+    assert!(host.engine.borrow().pending_selection().is_none());
+    assert!(host.projection.borrow().pending_selection().is_none());
+    assert!(host.select_literal(&context, action).is_err());
+    assert_eq!(data.writes.get(), 1);
+}
+
+#[test]
+fn round33_literal_tsf_denied_delayed_not_applied_and_unknown() {
+    for (mode, writes) in [(8, 0), (ROUND33_FAIL_BEFORE_TEXT, 0), (2, 1)] {
+        let (host, data, context) = fixture();
+        seed_composition(&host, &data);
+        let frame = host.engine.borrow().frame();
+        let action = host.capture_literal(&frame).unwrap();
+        data.mode.set(mode);
+        assert!(host.select_literal(&context, action.clone()).is_err());
+        assert_eq!(data.writes.get(), writes);
+        assert_eq!(text(&data), "ni");
+        assert!(host.engine.borrow().pending_selection().is_none());
+        assert!(host.projection.borrow().pending_selection().is_none());
+        match mode {
+            8 => {
+                assert_eq!(data.pending.borrow().len(), 1);
+                assert_eq!(host.engine.borrow().frame(), frame);
+                data.mode.set(0);
+                drain(&data);
+                assert_eq!(data.writes.get(), 0);
+                assert_eq!(host.engine.borrow().frame(), frame);
+                // 仍可由操作者显式选择当前原文，迟到回调本身未再写入。
+                host.select_literal(&context, action).unwrap();
+                assert_eq!(data.writes.get(), 1);
+            }
+            ROUND33_FAIL_BEFORE_TEXT => {
+                assert!(host.quarantined.get());
+                assert_eq!(host.engine.borrow().failed_commit().unwrap().text, "ni");
+                assert!(host.select_literal(&context, action).is_err());
+                assert_eq!(data.writes.get(), 0);
+            }
+            2 => {
+                assert!(host.quarantined.get());
+                assert!(host.unknown_text.get());
+                assert!(host.engine.borrow().failed_commit().is_none());
+                assert!(host.select_literal(&context, action).is_err());
+                assert_eq!(data.writes.get(), 1);
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn round33_literal_tsf_stale_revision_and_focus_loss_refuse_old_document_target() {
+    let (host, data, context) = fixture();
+    seed_composition(&host, &data);
+    let old = host.capture_literal(&host.engine.borrow().frame()).unwrap();
+    for engine in [&host.engine, &host.projection] {
+        engine.borrow_mut().handle(InputEvent::Key(Key::Char('h')));
+    }
+    assert!(host.select_literal(&context, old.clone()).is_err());
+    assert_eq!(data.writes.get(), 0);
+    assert_eq!(host.engine.borrow().frame().preedit, "nih");
+    *host.context.borrow_mut() = None;
+    assert!(host.select_literal(&context, old).is_err());
+    assert_eq!(data.writes.get(), 0);
+}
+
 #[test]
 fn review_candidate_sync_lock_rejection_preserves_frame_and_original_key() {
     let (host, data, _) = fixture();

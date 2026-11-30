@@ -9,7 +9,8 @@ use super::{
 use cloudleaf_dictionary::{Dictionary, PROTOTYPE_TSV};
 use cloudleaf_input::{InputConfig, InputEngine, SearchCapacityBounds, SearchSnapshot};
 use cloudleaf_types::{
-    CommitOutcome, EventResult, InputEvent, InputFrame, Key, KeyDisposition, utf8_to_utf16_offset,
+    CommitOutcome, EventResult, InputEvent, InputFrame, InputMode, Key, KeyDisposition,
+    utf8_to_utf16_offset,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -82,11 +83,25 @@ impl Drop for Host {
     }
 }
 #[derive(Clone)]
+pub(super) struct LiteralAction {
+    session: u64,
+    epoch: u64,
+    revision: u64,
+    lexicon: Option<String>,
+}
+impl LiteralAction {
+    fn available(frame: &InputFrame) -> bool {
+        frame.mode == InputMode::Chinese && !frame.preedit.is_empty()
+    }
+}
+
+#[derive(Clone)]
 enum Operation {
     #[cfg(test)]
     Key(Key),
     NativeKey(NativeEnvelope),
     Select(u64, String),
+    Literal(LiteralAction),
     Refresh,
     Cancel,
     Owned(u64),
@@ -1091,6 +1106,81 @@ impl Host {
             Ok(false)
         }
     }
+    pub(super) fn capture_literal(&self, frame: &InputFrame) -> Option<LiteralAction> {
+        let engine = self.engine.borrow();
+        if self.quarantined.get()
+            || !LiteralAction::available(frame)
+            || frame.revision != engine.revision()
+            || engine.key_disposition(Key::Enter) != KeyDisposition::Handle
+        {
+            return None;
+        }
+        Some(LiteralAction {
+            session: self.instance,
+            epoch: self.epoch.get(),
+            revision: frame.revision,
+            lexicon: engine.search_snapshot_version().map(str::to_owned),
+        })
+    }
+
+    fn prepare_literal(&self, action: &LiteralAction) -> Result<(EventResult, EventResult)> {
+        use windows::Win32::Foundation::E_INVALIDARG;
+        self.check()?;
+        if self.quarantined.get()
+            || action.session != self.instance
+            || action.epoch != self.epoch.get()
+        {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        let mut actual = self.engine.borrow_mut();
+        let mut projected = self.projection.borrow_mut();
+        let first = actual.frame();
+        let mut second = projected.frame();
+        let projected_revision = second.revision;
+        second.revision = first.revision;
+        if !LiteralAction::available(&first)
+            || action.revision != first.revision
+            || actual.search_snapshot_version() != action.lexicon.as_deref()
+            || projected.search_snapshot_version() != action.lexicon.as_deref()
+            || first != second
+            || actual.key_disposition(Key::Enter) != KeyDisposition::Handle
+            || projected.key_disposition(Key::Enter) != KeyDisposition::Handle
+        {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        let result = actual.confirm_literal(action.revision, "");
+        let projection = projected.confirm_literal(projected_revision, "");
+        if !same_semantics(&result, &projection) {
+            self.quarantined.set(true);
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        if result.commit.is_none() {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        Ok((result, projection))
+    }
+
+    pub(super) fn select_literal(
+        self: &Shared,
+        context: &ITfContext,
+        action: LiteralAction,
+    ) -> Result<()> {
+        self.check()?;
+        if self.context.borrow().as_ref() != Some(context) || action.epoch != self.epoch.get() {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        self.native_barrier()?;
+        if self.context.borrow().as_ref() != Some(context)
+            || action.epoch != self.epoch.get()
+            || self.quarantined.get()
+            || self.scheduled.get()
+            || !self.queue.borrow().is_empty()
+        {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        self.sync_operation(Operation::Literal(action))
+    }
+
     pub fn select(self: &Shared, revision: u64, id: String) -> Result<()> {
         self.check()?;
         self.native_barrier()?;
@@ -1231,6 +1321,7 @@ impl Host {
                 _ => None,
             };
             let owned_operation = matches!(op, Operation::Owned(_));
+            let mut projected_literal = None;
             let synchronous_native = match &op {
                 Operation::NativeKey(native) => Some(native.clone()),
                 _ => None,
@@ -1277,6 +1368,11 @@ impl Host {
                     self.engine.borrow_mut().handle(InputEvent::Key(native.key))
                 }
                 Operation::Select(r, id) => self.engine.borrow_mut().select_candidate(r, &id),
+                Operation::Literal(action) => {
+                    let (result, projection) = self.prepare_literal(&action)?;
+                    projected_literal = Some(projection);
+                    result
+                }
                 Operation::Cancel => self
                     .engine
                     .borrow_mut()
@@ -1293,7 +1389,10 @@ impl Host {
                 ));
             }
             if !owned_operation {
-                let projected = if let Some(event) = projected_action {
+                let is_literal = projected_literal.is_some();
+                let projected = if let Some(literal) = projected_literal {
+                    Some(literal)
+                } else if let Some(event) = projected_action {
                     Some(self.projection.borrow_mut().handle(event))
                 } else {
                     projected_selection.as_ref().map(|(_, id)| {
@@ -1317,7 +1416,9 @@ impl Host {
                 self.cache_flight(epoch, synchronous_native.clone(), &result)?;
                 *self.pending_write.borrow_mut() = Some(PendingWrite {
                     epoch,
-                    action: if projected_selection.is_some() {
+                    action: if is_literal {
+                        "显式原文"
+                    } else if projected_selection.is_some() {
                         "候选 Finalize"
                     } else if matches!(projected_action, Some(InputEvent::Key(Key::Escape))) {
                         "同步取消/删除"

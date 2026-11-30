@@ -1,6 +1,8 @@
 //! 平台无关输入状态机；宿主负责执行提交请求并同步确认结果。
 
 mod mixed;
+mod recent_context;
+pub use recent_context::ResearchLocalInput;
 mod sentence;
 pub use sentence::{
     EdgeSource, LanguageSnapshot, ResearchLanguageSnapshot, SearchCapacityBounds, SearchDiagnostic,

@@ -196,7 +196,7 @@ impl CharacterModel {
         }
     }
 
-    fn known(&self, value: char) -> u32 {
+    pub(crate) fn known(&self, value: char) -> u32 {
         let value = value as u32;
         self.vocabulary
             .binary_search(&value)

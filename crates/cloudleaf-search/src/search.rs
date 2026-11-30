@@ -8,6 +8,13 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
+#[path = "context_pool.rs"]
+mod context_pool;
+pub use context_pool::{
+    CharacterPool, ContextSource, FusedPool, FusionRank, research_character_pool,
+    research_fused_pool,
+};
+
 #[path = "recall.rs"]
 mod recall;
 pub use recall::{

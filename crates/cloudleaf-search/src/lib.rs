@@ -6,6 +6,7 @@ mod layer;
 mod lexicon;
 mod model;
 mod profiling;
+pub mod rescue;
 mod schemes;
 mod search;
 mod transition_cache;
@@ -25,8 +26,10 @@ pub use schemes::{
     SchemeStatistics,
 };
 pub use search::{
-    Candidate, Features, RecallCandidate, RecallResult, SearchResult, Statistics, recall_context,
-    recall_interleaved, reference_recall_context, search_graph, search_graph_cancellable,
+    Candidate, CharacterPool, ContextSource, Features, FusedPool, FusionRank, RecallCandidate,
+    RecallResult, SearchResult, Statistics, recall_context, recall_interleaved,
+    reference_recall_context, research_character_pool, research_fused_pool, search_graph,
+    search_graph_cancellable,
 };
 pub use transition_cache::{TransitionCache, TransitionCacheStatistics};
 

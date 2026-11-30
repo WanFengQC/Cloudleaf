@@ -195,7 +195,15 @@ pub struct PhoneticHypotheses {
 }
 
 pub fn interpret(raw: &str, config: &SchemeConfig) -> Result<PhoneticHypotheses, CoreError> {
-    interpret_inner(raw, config, None)
+    interpret_inner::<false>(raw, config, None)
+}
+
+/// 独立研究解释，保留普通入口的合法读音保护及配置版本。
+pub fn interpret_with_transposition_rescue(
+    raw: &str,
+    config: &SchemeConfig,
+) -> Result<PhoneticHypotheses, CoreError> {
+    interpret_inner::<true>(raw, config, None)
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -216,12 +224,12 @@ pub fn interpret_profiled(
 ) -> (Result<PhoneticHypotheses, CoreError>, InterpretationProfile) {
     let mut profile = InterpretationProfile::default();
     let total = std::time::Instant::now();
-    let result = interpret_inner(raw, config, Some(&mut profile));
+    let result = interpret_inner::<false>(raw, config, Some(&mut profile));
     profile.total_ns = total.elapsed().as_nanos();
     (result, profile)
 }
 
-fn interpret_inner(
+fn interpret_inner<const RESCUE_TRANSPOSE: bool>(
     raw: &str,
     config: &SchemeConfig,
     mut profile: Option<&mut InterpretationProfile>,
@@ -268,6 +276,28 @@ fn interpret_inner(
         if let Some(profile) = profile.as_deref_mut() {
             profile.correction_ns = started.unwrap().elapsed().as_nanos();
         }
+    } else if RESCUE_TRANSPOSE
+        && complete_exact
+        && graph.budget.is_none()
+        && config.scheme == PinyinScheme::FullPinyin
+        && let Some(correction) = &config.correction
+        && correction.transpose
+        && graph.raw.len() <= correction.max_input_bytes
+    {
+        let only_transposition = CorrectionConfig {
+            omission: false,
+            extra: false,
+            adjacent_key: false,
+            max_candidates: correction.max_candidates.min(128),
+            ..correction.clone()
+        };
+        correction_arcs(
+            &mut graph,
+            &starts,
+            &separators,
+            config,
+            &only_transposition,
+        );
     }
     let started = profile.as_ref().map(|_| std::time::Instant::now());
     graph.arcs.sort_unstable();

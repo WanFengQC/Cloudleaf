@@ -1,7 +1,7 @@
 //! 候选内容只来自核心帧，原生窗口不取得输入焦点。
 use super::{
     PROFILE_ID, boundary,
-    session::{Host, Shared},
+    session::{Host, LiteralAction, Shared},
 };
 use cloudleaf_types::InputFrame;
 use std::{
@@ -25,6 +25,7 @@ struct View {
     local_select: Option<IsolatedSelection>,
     epoch: u64,
     frame: RefCell<InputFrame>,
+    literal: RefCell<Option<LiteralAction>>,
     selected: Cell<usize>,
     shown: Cell<bool>,
     window: Cell<HWND>,
@@ -41,6 +42,23 @@ impl View {
         }
         Ok(h)
     }
+    fn finalize_literal(&self) -> Result<()> {
+        let host = self.valid()?;
+        if !self.shown.get() {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        let action = self
+            .literal
+            .borrow()
+            .clone()
+            .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+        let context = self
+            .context
+            .as_ref()
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        host.select_literal(context, action)
+    }
+
     fn finalize(&self) -> Result<()> {
         let h = self.valid()?;
         let frame = self.frame.borrow();
@@ -94,6 +112,7 @@ impl CandidateUi {
             local_select: None,
             selected: Cell::new(frame.highlighted.unwrap_or(0)),
             frame: RefCell::new(frame),
+            literal: RefCell::new(None),
             shown: Cell::new(true),
             window: Cell::new(HWND::default()),
         });
@@ -143,6 +162,7 @@ impl CandidateUi {
             local_select: Some(select),
             selected: Cell::new(frame.highlighted.unwrap_or(0)),
             frame: RefCell::new(frame),
+            literal: RefCell::new(None),
             shown: Cell::new(true),
             window: Cell::new(HWND::default()),
         });
@@ -158,13 +178,23 @@ impl CandidateUi {
         })
     }
     pub fn update(&mut self, frame: InputFrame, rect: RECT) -> Result<()> {
-        self.view.valid()?;
+        let host = self.view.valid()?;
         if self.closed || self.view.window.get().is_invalid() {
             return Err(Error::from_hresult(E_FAIL));
         }
         self.view.selected.set(frame.highlighted.unwrap_or(0));
+        let literal = if self.manager.is_some() {
+            host.capture_literal(&frame)
+        } else {
+            None
+        };
+        let height = if literal.is_some() {
+            literal_footer(&frame).bottom + 4
+        } else {
+            frame.page_size as i32 * 30 + 8
+        };
+        *self.view.literal.borrow_mut() = literal;
         *self.view.frame.borrow_mut() = frame;
-        let height = (self.view.frame.borrow().page_size as i32) * 30 + 8;
         // 安全：window 在本对象拥有的生命周期内有效；不激活、不改变宿主焦点。
         unsafe {
             if let Some(manager) = &self.manager {
@@ -422,6 +452,16 @@ impl ITfCandidateListUIElementBehavior_Impl for Element_Impl {
     }
 }
 
+fn literal_footer(frame: &InputFrame) -> RECT {
+    let top = 4 + frame.page_size as i32 * 30;
+    RECT {
+        left: 8,
+        top,
+        right: 352,
+        bottom: top + 30,
+    }
+}
+
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     boundary(|| {
         // 安全：创建消息携带 View 的借用指针，CandidateUi 保证销毁窗口后才释放 Rc。
@@ -455,6 +495,12 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                         return Ok(LRESULT(0));
                     }
                     let f = view.frame.borrow();
+                    let footer = literal_footer(&f);
+                    if view.literal.borrow().is_some() && (footer.top..footer.bottom).contains(&y) {
+                        drop(f);
+                        view.finalize_literal()?;
+                        return Ok(LRESULT(0));
+                    }
                     let row = ((y - 4) / 30) as usize;
                     let n = f.page_start + row;
                     let valid = row < f.page_size && n < f.candidates.len();
@@ -505,6 +551,18 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                             &mut text,
                             &mut rect,
                             DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+                        );
+                    }
+                    if view.literal.borrow().is_some() {
+                        let mut rect = literal_footer(&frame);
+                        let mut label: Vec<u16> = "提交原文".encode_utf16().collect();
+                        FillRect(dc, &rect, GetSysColorBrush(COLOR_BTNFACE));
+                        SetTextColor(dc, COLORREF(GetSysColor(COLOR_BTNTEXT)));
+                        DrawTextW(
+                            dc,
+                            &mut label,
+                            &mut rect,
+                            DT_LEFT | DT_SINGLELINE | DT_VCENTER,
                         );
                     }
                     let _ = EndPaint(window, &paint);
@@ -799,6 +857,7 @@ mod tests {
             local_select: None,
             epoch: host.epoch.get(),
             frame: RefCell::new(frame),
+            literal: RefCell::new(None),
             selected: Cell::new(0),
             shown: Cell::new(false),
             window: Cell::new(HWND::default()),

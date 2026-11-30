@@ -1,0 +1,366 @@
+use super::{
+    Noop, Path, Scorer, compare, expand_allowed, insert_unique, resident_allowed,
+    search_graph_cancellable,
+};
+use crate::character::{BOS, CharacterModel};
+use crate::{
+    BigramModel, Budget, Cancellation, Candidate, Config, ErrorKind, Lattice, Method, Ranker,
+    SearchError, SearchResult, Statistics,
+};
+
+const MAX_INPUT: usize = 64;
+const MAX_EDGES: usize = 16_384;
+const MAX_EXPANSIONS: usize = 200_000;
+const MAX_RESIDENT: usize = 50_000;
+const MAX_WIDTH: usize = 256;
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct CharacterPool {
+    pub candidates: Vec<Candidate>,
+    pub raw_fallback: String,
+    pub waiting: bool,
+    pub graph_budget: Option<Budget>,
+    pub work: Statistics,
+    pub complete_for_score: bool,
+    pub prefix_merges: usize,
+    pub unreachable_extensions: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextSource {
+    Lexical,
+    Character,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FusionRank {
+    pub source: ContextSource,
+    pub lexical_rank: Option<usize>,
+    pub character_rank: Option<usize>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct FusedPool {
+    pub lexical: SearchResult,
+    pub character: CharacterPool,
+    pub display: Vec<FusionRank>,
+    pub union_size: usize,
+}
+
+impl FusedPool {
+    pub fn candidate(&self, rank: FusionRank) -> Option<&Candidate> {
+        match rank.source {
+            ContextSource::Lexical => self
+                .lexical
+                .candidates
+                .get(rank.lexical_rank?.checked_sub(1)?),
+            ContextSource::Character => self
+                .character
+                .candidates
+                .get(rank.character_rank?.checked_sub(1)?),
+        }
+    }
+}
+
+fn bindings<'a>(
+    graph: &Lattice<'_>,
+    config: &Config,
+    character: &'a BigramModel,
+) -> Result<&'a CharacterModel, SearchError> {
+    config.validate()?;
+    if config.max_expansions > MAX_EXPANSIONS
+        || config.max_resident_paths > MAX_RESIDENT
+        || graph.raw().len() > MAX_INPUT.min(config.max_input_bytes)
+        || graph.letters().len() > MAX_INPUT.min(config.max_letters)
+        || graph.edges().len() > MAX_EDGES.min(config.max_edges)
+        || config.beam_width > MAX_WIDTH
+    {
+        return Err(SearchError::new(
+            ErrorKind::InvalidConfig,
+            "字符候选池超出研究预算",
+        ));
+    }
+    character
+        .character
+        .as_ref()
+        .filter(|_| character.is_compatible_lexicon(graph.lexicon))
+        .ok_or_else(|| SearchError::new(ErrorKind::InvalidModel, "字符候选池需要已绑定的字符模型"))
+}
+
+fn prepared(graph: &Lattice<'_>) -> CharacterPool {
+    CharacterPool {
+        candidates: Vec::new(),
+        raw_fallback: graph.raw().to_owned(),
+        waiting: graph.waiting(),
+        graph_budget: graph.budget(),
+        work: Statistics {
+            graph_edges: graph.edges().len(),
+            budget: graph.budget(),
+            ..Statistics::default()
+        },
+        complete_for_score: false,
+        prefix_merges: 0,
+        unreachable_extensions: 0,
+    }
+}
+
+fn retained_positions(
+    graph: &Lattice<'_>,
+    config: &Config,
+    work: &mut Statistics,
+    cancel: &Cancellation,
+) -> Result<Vec<bool>, SearchError> {
+    let end = graph.letters().len();
+    if let Some(retained) = graph.retained_suffix() {
+        return Ok((0..=end)
+            .map(|position| retained.contains(position))
+            .collect());
+    }
+    let mut reachable = vec![false; end + 1];
+    reachable[end] = true;
+    for pos in (0..end).rev() {
+        for &edge in &graph.outgoing[pos] {
+            cancel.check()?;
+            if !expand_allowed(work, config) {
+                return Ok(Vec::new());
+            }
+            if reachable[graph.edges[edge].end] {
+                reachable[pos] = true;
+                break;
+            }
+        }
+    }
+    Ok(reachable)
+}
+
+fn retain_prefix(bucket: &mut Vec<Path>, next: Path, width: usize, result: &mut CharacterPool) {
+    let duplicate = bucket.iter().position(|old| {
+        old.features.interpretation_cost.edits == next.features.interpretation_cost.edits
+            && old.text == next.text
+    });
+    if let Some(index) = duplicate {
+        result.prefix_merges += 1;
+        // 同一正文与编辑余量共享后续状态。非空词条避免同正文的词条序列发生真前缀关系。
+        if !compare(&next, &bucket[index]).is_lt() {
+            return;
+        }
+        bucket.remove(index);
+    } else if bucket.len() == width {
+        result.work.beam_pruned += 1;
+    }
+    let insertion = bucket.partition_point(|path| !compare(path, &next).is_gt());
+    if insertion < width {
+        bucket.insert(insertion, next);
+        bucket.truncate(width);
+    }
+}
+
+fn character_paths(
+    scorer: &Scorer<'_>,
+    config: &Config,
+    previous: u32,
+    reachable: &[bool],
+    result: &mut CharacterPool,
+) -> Vec<Path> {
+    let end = scorer.graph.letters().len();
+    let mut buckets: Vec<Vec<Path>> = (0..end).map(|_| Vec::new()).collect();
+    buckets[0].push(Path {
+        last_character: Some(previous),
+        ..Path::default()
+    });
+    let mut complete = Vec::new();
+    result.work.resident_high_water = 1;
+    let mut resident = 1;
+    for pos in 0..end {
+        for prefix in std::mem::take(&mut buckets[pos]) {
+            for &edge in &scorer.graph.outgoing[pos] {
+                if scorer.cancelled() || !expand_allowed(&mut result.work, config) {
+                    return complete;
+                }
+                let target = scorer.graph.edges[edge].end;
+                if !reachable[target] {
+                    result.unreachable_extensions += 1;
+                    continue;
+                }
+                if !resident_allowed(&mut result.work, resident + 1, config) {
+                    return complete;
+                }
+                let Some(next) = scorer.extend(&prefix, edge, None, &mut Noop) else {
+                    continue;
+                };
+                let target_bucket = if target == end {
+                    &mut complete
+                } else {
+                    &mut buckets[target]
+                };
+                let before = target_bucket.len();
+                if target == end {
+                    insert_unique(
+                        target_bucket,
+                        scorer.finish(next, &mut Noop),
+                        config.output_k,
+                        &mut Noop,
+                    );
+                } else {
+                    retain_prefix(target_bucket, next, config.beam_width, result);
+                }
+                resident = resident - before + target_bucket.len();
+            }
+            resident -= 1;
+        }
+    }
+    complete
+}
+
+/// 只供显式研究。预算耗尽时返回已完成的合法候选，并披露截断事实。
+pub fn research_character_pool(
+    graph: &Lattice<'_>,
+    config: &Config,
+    character: &BigramModel,
+    previous_character: Option<char>,
+    cancellation: &Cancellation,
+) -> Result<CharacterPool, SearchError> {
+    cancellation.check()?;
+    let model = bindings(graph, config, character)?;
+    let mut result = prepared(graph);
+    if !graph.waiting() && !graph.letters().is_empty() {
+        let reachable = retained_positions(graph, config, &mut result.work, cancellation)?;
+        if reachable.first() == Some(&true) {
+            let scorer = Scorer {
+                lexicon: graph.lexicon,
+                graph,
+                ranker: Ranker::CharacterBigram,
+                model: Some(character),
+                cancellation: Some(cancellation),
+                lexical_cache: None,
+            };
+            let previous = previous_character.map_or(BOS, |value| model.known(value));
+            result.candidates = character_paths(&scorer, config, previous, &reachable, &mut result)
+                .into_iter()
+                .map(|path| Candidate {
+                    text: path.text,
+                    score: path.score,
+                    entry_ids: path
+                        .ids
+                        .into_iter()
+                        .map(|id| graph.lexicon.entries[id].id.clone())
+                        .collect(),
+                    edge_indices: path.edges,
+                    features: path.features,
+                })
+                .collect();
+        }
+    }
+    cancellation.check()?;
+    result.complete_for_score = result.work.budget.is_none() && result.work.beam_pruned == 0;
+    Ok(result)
+}
+
+fn display_ranks(lexical: &[Candidate], character: &[Candidate]) -> Vec<FusionRank> {
+    let mut display = Vec::with_capacity(lexical.len() + character.len());
+    for index in 0..lexical.len().max(character.len()) {
+        if let Some(c) = lexical.get(index) {
+            let character_rank = character
+                .iter()
+                .position(|path| path.text == c.text)
+                .map(|i| i + 1);
+            if character_rank.is_none_or(|rank| rank > index) {
+                display.push(FusionRank {
+                    source: ContextSource::Lexical,
+                    lexical_rank: Some(index + 1),
+                    character_rank,
+                });
+            }
+        }
+        if let Some(c) = character.get(index) {
+            let lexical_rank = lexical
+                .iter()
+                .position(|path| path.text == c.text)
+                .map(|i| i + 1);
+            if lexical_rank.is_none_or(|rank| rank > index + 1) {
+                display.push(FusionRank {
+                    source: ContextSource::Character,
+                    lexical_rank,
+                    character_rank: Some(index + 1),
+                });
+            }
+        }
+    }
+    display
+}
+
+/// 词汇池先运行，使用同一总预算的余量生成字符池。跨来源只比较名次，不比较原始分数。
+pub fn research_fused_pool(
+    graph: &Lattice<'_>,
+    config: &Config,
+    character: &BigramModel,
+    lexical: &BigramModel,
+    previous_character: Option<char>,
+    cancellation: &Cancellation,
+) -> Result<FusedPool, SearchError> {
+    cancellation.check()?;
+    bindings(graph, config, character)?;
+    if config.context_pool > crate::MAX_RESEARCH_POOL {
+        return Err(SearchError::new(
+            ErrorKind::InvalidConfig,
+            "融合候选池超出研究上限",
+        ));
+    }
+    let lexical_config = Config {
+        ranker: Ranker::Lexical,
+        method: Method::PositionDag,
+        ..config.clone()
+    };
+    let lexical = search_graph_cancellable(
+        graph.lexicon,
+        graph,
+        &lexical_config,
+        Some(lexical),
+        None,
+        cancellation,
+    )?;
+    let mut characters_config = config.clone();
+    characters_config.output_k = config.context_pool;
+    characters_config.max_expansions -= lexical.statistics.expansions;
+    characters_config.max_resident_paths -= lexical.candidates.len();
+    let character =
+        if characters_config.max_expansions == 0 || characters_config.max_resident_paths == 0 {
+            let mut result = prepared(graph);
+            result.work.budget = Some(if characters_config.max_expansions == 0 {
+                Budget::Expansions
+            } else {
+                Budget::ResidentPaths
+            });
+            result
+        } else {
+            research_character_pool(
+                graph,
+                &characters_config,
+                character,
+                previous_character,
+                cancellation,
+            )?
+        };
+    let display = display_ranks(&lexical.candidates, &character.candidates);
+    let union_size = display.len();
+    let mut fused = FusedPool {
+        lexical,
+        character,
+        display: Vec::new(),
+        union_size,
+    };
+    let mut display = display;
+    // 词汇首选固定。其余相同解释／学习级内按来源交替，原文和纠错的保护级别不变。
+    let fixed = usize::from(!fused.lexical.candidates.is_empty());
+    display[fixed..].sort_by(|left, right| {
+        let left = &fused.candidate(*left).unwrap().features;
+        let right = &fused.candidate(*right).unwrap().features;
+        left.interpretation_cost
+            .cmp(&right.interpretation_cost)
+            .then_with(|| right.user_preference_units.cmp(&left.user_preference_units))
+    });
+    display.truncate(config.output_k);
+    fused.display = display;
+    cancellation.check()?;
+    Ok(fused)
+}

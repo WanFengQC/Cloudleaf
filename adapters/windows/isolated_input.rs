@@ -210,6 +210,16 @@ impl LocalHost {
         Ok((receipt, selection))
     }
 
+    fn confirm_literal(
+        &self,
+        action: &LiteralAction,
+        sink: &dyn Fn(&str) -> CommitOutcome,
+    ) -> Result<CommitOutcome> {
+        let (actual, projected) = self.host.prepare_literal(action)?;
+        let (receipt, _) = self.finish_commit(&actual, &projected, None, sink)?;
+        Ok(receipt.outcome)
+    }
+
     fn translation_commit(
         &self,
         capture: &Captured,
@@ -419,11 +429,15 @@ struct TranslationControls {
     confirm: HWND,
 }
 
+const LITERAL_COMMAND: u16 = 5;
+
 struct Window {
     local: LocalHost,
     window: Cell<HWND>,
     document: Cell<HWND>,
     status: Cell<HWND>,
+    literal_button: Cell<HWND>,
+    literal_action: RefCell<Option<(LiteralAction, HWND)>>,
     fault: Cell<bool>,
     ui: RefCell<Option<CandidateUi>>,
     users: RefCell<Option<UserState>>,
@@ -467,6 +481,8 @@ impl Window {
             window: Cell::new(HWND::default()),
             document: Cell::new(HWND::default()),
             status: Cell::new(HWND::default()),
+            literal_button: Cell::new(HWND::default()),
+            literal_action: RefCell::new(None),
             fault: Cell::new(false),
             ui: RefCell::new(None),
             users: RefCell::new(None),
@@ -729,6 +745,25 @@ impl Window {
         Ok(())
     }
 
+    fn apply_literal(self: &Rc<Self>) -> Result<()> {
+        let (action, document) = self
+            .literal_action
+            .borrow()
+            .clone()
+            .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+        // 安全：只比较本线程的活动窗口，不读取宿主以外的文本。
+        if document != self.document.get()
+            || document.is_invalid()
+            || unsafe { GetActiveWindow() } != self.window.get()
+        {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        let result = self.local.confirm_literal(&action, &|next| self.sink(next));
+        let frame = self.local.host.engine.borrow().frame();
+        self.update(frame)?;
+        result.map(|_| ())
+    }
+
     fn apply_translation(self: &Rc<Self>, english: &str) -> Result<()> {
         let confirmation = self.translation.borrow().prepare(&self.local, english)?;
         let receipt = self.local.translation_commit(
@@ -808,7 +843,18 @@ impl Window {
         Ok(())
     }
 
+    fn set_literal_action(&self, action: Option<(LiteralAction, HWND)>) {
+        let enabled = action.is_some();
+        if self.literal_action.replace(action).is_some() != enabled {
+            // 安全：只操作本窗口拥有的按钮；避免每键重复分派 WM_ENABLE。
+            unsafe {
+                let _ = EnableWindow(self.literal_button.get(), enabled);
+            }
+        }
+    }
+
     fn deactivate(self: &Rc<Self>, target: HWND) -> Result<()> {
+        self.set_literal_action(None);
         let translation = self.translation.borrow_mut().set_focus(&self.local, false);
         // 登记的词库面板与本宿主共享原文，但不共享翻译确认权限。
         let opens_dictionary = target == self.dictionary_window.get() && !target.is_invalid();
@@ -1146,6 +1192,20 @@ impl Window {
     }
 
     fn update(self: &Rc<Self>, frame: InputFrame) -> Result<()> {
+        let button = self.literal_button.get();
+        if !button.is_invalid() {
+            // 安全：只检查并更新本窗口自身的控件。
+            let active = unsafe { GetActiveWindow() } == self.window.get();
+            let current = if active {
+                self.local
+                    .host
+                    .capture_literal(&frame)
+                    .map(|action| (action, self.document.get()))
+            } else {
+                None
+            };
+            self.set_literal_action(current);
+        }
         let translation_changed =
             self.translation
                 .borrow_mut()
@@ -1183,6 +1243,8 @@ impl Window {
             frame.state,
             if self.local.host.quarantined.get() {
                 "结果未知，停止继续输入。"
+            } else if self.local.host.engine.borrow().failed_commit().is_some() {
+                "目标未确认提交，原文保留。"
             } else {
                 ""
             },
@@ -1358,9 +1420,9 @@ unsafe extern "system" fn window_proc(
                 WM_CREATE => {
                     view.window.set(window);
                     let help = if view.settings.borrow().is_some() {
-                        w!("输入设置在设置中心修改；Space/数字选词，方向键/翻页，Enter确认/原文，Esc取消。")
+                        w!("输入设置在设置中心修改；Space/数字选词，方向键/翻页，Enter确认，Esc取消。")
                     } else {
-                        w!("F6方案 / F7 n↔l / F8纠错；Space/数字选词，方向键/翻页，Enter确认/原文，Esc取消。")
+                        w!("F6方案 / F7 n↔l / F8纠错；Space/数字选词，方向键/翻页，Enter确认，Esc取消。")
                     };
                     CreateWindowExW(WINDOW_EX_STYLE::default(),w!("STATIC"),help,WS_CHILD|WS_VISIBLE,12,10,720,30,Some(window),None,None,None)?;
                     view.status.set(CreateWindowExW(WINDOW_EX_STYLE::default(),w!("STATIC"),w!(""),WS_CHILD|WS_VISIBLE,12,44,720,76,Some(window),None,None,None)?);
@@ -1370,6 +1432,7 @@ unsafe extern "system" fn window_proc(
                         }
                     }
                     CreateWindowExW(WINDOW_EX_STYLE::default(),w!("BUTTON"),w!("用户词库 / 本地学习"),WS_CHILD|WS_VISIBLE|WS_TABSTOP,485,164,220,30,Some(window),Some(HMENU(4usize as *mut _)),None,None)?;
+                    view.literal_button.set(CreateWindowExW(WINDOW_EX_STYLE::default(),w!("BUTTON"),w!("提交原文"),WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_DISABLED,378,164,101,30,Some(window),Some(HMENU(usize::from(LITERAL_COMMAND) as *mut _)),None,None)?);
                     view.document.set(CreateWindowExW(WS_EX_CLIENTEDGE,w!("EDIT"),w!(""),WS_CHILD|WS_VISIBLE|WS_VSCROLL|WINDOW_STYLE(ES_READONLY as u32|ES_MULTILINE as u32|ES_AUTOVSCROLL as u32),12,320,710,230,Some(window),None,None,None)?);
                     view.create_translation_controls()?;
                     SetTimer(Some(window), 22, 80, None);
@@ -1422,6 +1485,13 @@ unsafe extern "system" fn window_proc(
                     let _=SetFocus(Some(window)); Ok(LRESULT(0))
                 }
                 WM_COMMAND if wparam.0&0xffff==4 => {view.open_users()?;Ok(LRESULT(0))}
+                WM_COMMAND if wparam.0 == usize::from(LITERAL_COMMAND)
+                    && lparam.0 != 0 && HWND(lparam.0 as *mut _) == view.literal_button.get() => {
+                    let result = view.apply_literal();
+                    let _ = SetFocus(Some(window));
+                    result?;
+                    Ok(LRESULT(0))
+                }
                 WM_COMMAND => {
                     if let Some(command) = view.command_from_own_control(wparam, lparam) {
                         view.handle_translation(command)?;
@@ -1847,6 +1917,280 @@ mod tests {
         }
     }
     #[test]
+    fn round33_literal_action_preserves_preedit_and_does_not_learn() {
+        let local = LocalHost::new(Host::new().unwrap()).unwrap();
+        type_text(&local, "nihao");
+        let frame = local.host.engine.borrow().frame();
+        assert!(frame.candidates.iter().all(|row| row.text != frame.preedit));
+        let action = local.host.capture_literal(&frame).unwrap();
+        let writes = Cell::new(0);
+        let receipt = local.confirm_literal(&action, &|document| {
+            assert_eq!(document, "nihao");
+            assert!(local.host.engine.borrow().pending_selection().is_none());
+            assert!(local.host.projection.borrow().pending_selection().is_none());
+            writes.set(writes.get() + 1);
+            CommitOutcome::Applied
+        });
+        assert_eq!(receipt.unwrap(), CommitOutcome::Applied);
+        assert_eq!(&*local.document.borrow(), "nihao");
+        assert!(local.host.engine.borrow().frame().preedit.is_empty());
+        assert!(
+            local
+                .confirm_literal(&action, &|_| panic!("禁止重复写入"))
+                .is_err()
+        );
+        assert_eq!(writes.get(), 1);
+    }
+
+    #[test]
+    fn round33_literal_outcomes_distinguish_retryable_and_uncertain_writes() {
+        for outcome in [CommitOutcome::NotApplied, CommitOutcome::Unknown] {
+            let local = LocalHost::new(Host::new().unwrap()).unwrap();
+            type_text(&local, "nihao");
+            let action = local
+                .host
+                .capture_literal(&local.host.engine.borrow().frame())
+                .unwrap();
+            let writes = Cell::new(0);
+            let external = RefCell::new(String::new());
+            assert_eq!(
+                local
+                    .confirm_literal(&action, &|document| {
+                        assert_eq!(document, "nihao");
+                        writes.set(writes.get() + 1);
+                        if outcome == CommitOutcome::Unknown {
+                            *external.borrow_mut() = document.to_owned();
+                        }
+                        outcome
+                    })
+                    .unwrap(),
+                outcome
+            );
+            assert!(local.document.borrow().is_empty());
+            assert_eq!(local.host.engine.borrow().frame().preedit, "nihao");
+            assert!(
+                local
+                    .confirm_literal(&action, &|_| panic!("旧动作不能重新执行"))
+                    .is_err()
+            );
+            if outcome == CommitOutcome::Unknown {
+                assert!(local.host.quarantined.get());
+                assert!(local.retained.borrow().contains("待核对提交：nihao"));
+                assert!(
+                    local
+                        .process(InputEvent::RetryCommit, None, &|_| panic!("Unknown 不重放"))
+                        .is_err()
+                );
+                *local.document.borrow_mut() = external.take();
+                local.reset().unwrap();
+                assert!(
+                    local
+                        .confirm_literal(&action, &|_| panic!("旧会话不能重新执行"))
+                        .is_err()
+                );
+            } else {
+                assert!(!local.host.quarantined.get());
+                assert_eq!(
+                    local.host.engine.borrow().failed_commit().unwrap().text,
+                    "nihao"
+                );
+                let (_, sample) = local
+                    .process(InputEvent::RetryCommit, None, &|document| {
+                        assert_eq!(document, "nihao");
+                        CommitOutcome::Applied
+                    })
+                    .unwrap();
+                assert!(sample.selection.is_none());
+            }
+            assert_eq!(writes.get(), 1);
+            assert_eq!(local.document.borrow().as_str(), "nihao");
+        }
+    }
+
+    #[test]
+    fn round33_literal_checks_frame_and_session_after_key_focus_cancel_and_mode_change() {
+        use cloudleaf_types::InputMode;
+        for event in [
+            InputEvent::Key(Key::Backspace),
+            InputEvent::FocusLost,
+            InputEvent::Key(Key::Escape),
+            InputEvent::SetMode(InputMode::English),
+        ] {
+            let local = LocalHost::new(Host::new().unwrap()).unwrap();
+            type_text(&local, "nihao");
+            let old = local
+                .host
+                .capture_literal(&local.host.engine.borrow().frame())
+                .unwrap();
+            local
+                .process(event, None, &|_| panic!("这些事件不提交文本"))
+                .unwrap();
+            let frame = local.host.engine.borrow().frame();
+            assert!(
+                local
+                    .confirm_literal(&old, &|_| panic!("旧帧不写入"))
+                    .is_err()
+            );
+            assert_eq!(local.host.engine.borrow().frame(), frame);
+            if !matches!(event, InputEvent::Key(Key::Backspace)) {
+                assert!(local.host.capture_literal(&frame).is_none());
+            }
+        }
+        let first = LocalHost::new(Host::new().unwrap()).unwrap();
+        let second = LocalHost::new(Host::new().unwrap()).unwrap();
+        type_text(&first, "nihao");
+        type_text(&second, "nihao");
+        let frame = first.host.engine.borrow().frame();
+        assert_eq!(frame, second.host.engine.borrow().frame());
+        let action = first.host.capture_literal(&frame).unwrap();
+        assert!(
+            second
+                .confirm_literal(&action, &|_| panic!("不同会话不能写入"))
+                .is_err()
+        );
+        first.reset().unwrap();
+        assert!(
+            first
+                .confirm_literal(&action, &|_| panic!("旧 epoch 不能写入"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn round33_literal_refuses_stale_settings_dictionary_and_dual_engine_frames() {
+        let local = scheme_local();
+        type_text(&local, "nihao");
+        let frame = local.host.engine.borrow().frame();
+        let old = local.host.capture_literal(&frame).unwrap();
+        let mut wrong_lexicon = old.clone();
+        wrong_lexicon.lexicon = None;
+        let mut dirty = local.host.projection.borrow_mut();
+        dirty.handle(InputEvent::Key(Key::Backspace));
+        drop(dirty);
+        assert!(
+            local
+                .confirm_literal(&old, &|_| panic!("投影与执行帧不一致"))
+                .is_err()
+        );
+        assert_eq!(local.host.engine.borrow().frame(), frame);
+        local
+            .host
+            .projection
+            .borrow_mut()
+            .handle(InputEvent::Key(Key::Char('o')));
+        assert_eq!(
+            local.host.engine.borrow().frame().preedit,
+            local.host.projection.borrow().frame().preedit
+        );
+        assert!(
+            local
+                .confirm_literal(&wrong_lexicon, &|_| panic!("活动词典不一致"))
+                .is_err()
+        );
+
+        let settings = cloudleaf_settings::InputPreferences {
+            mixed_input: true,
+            page_size: 2,
+            max_candidates: 10,
+            ..Default::default()
+        };
+        assert!(settings::apply(&local, &settings).unwrap().is_none());
+        local
+            .switch_scheme(cloudleaf_input::SchemeConfig {
+                scheme: cloudleaf_input::PinyinScheme::AbbreviatedPinyin,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            local
+                .confirm_literal(&old, &|_| panic!("设置变更后的旧帧不能提交"))
+                .is_err()
+        );
+        local
+            .process(InputEvent::Key(Key::Escape), None, &|_| {
+                panic!("取消不写入")
+            })
+            .unwrap();
+        assert!(settings::apply(&local, &settings).unwrap().is_some());
+        type_text(&local, "nihao002.750kg");
+        let next = local
+            .host
+            .capture_literal(&local.host.engine.borrow().frame())
+            .unwrap();
+        local
+            .confirm_literal(&next, &|document| {
+                assert_eq!(document, "nihao002.750kg");
+                CommitOutcome::Applied
+            })
+            .unwrap();
+        assert_eq!(local.document.borrow().as_str(), "nihao002.750kg");
+    }
+
+    #[test]
+    #[ignore = "需要本地固定 CC-CEDICT 和 lexical 模型"]
+    fn round33_literal_fixed_review23_full_frame_and_preservation() {
+        use std::env::var;
+        let (host, _, count) = super::super::input_review::load_host_k(
+            &var("CLOUDLEAF_R33_LITERAL_RUNTIME").unwrap(),
+            "03891e9e7540fca778d02fcd5c468825a9c32b96dabb8dac6de54b21b72f1431",
+            Some((
+                &var("CLOUDLEAF_R33_LITERAL_LEXICAL").unwrap(),
+                "36dc4d9057bc70e3494fe397da09e8ab6f187c435bd735b66a7734f9d414fce5",
+            )),
+            10,
+        )
+        .unwrap();
+        assert_eq!(count, 123_544);
+        let local = LocalHost::new(host).unwrap();
+        let settings = cloudleaf_settings::InputPreferences {
+            mixed_input: true,
+            max_candidates: 10,
+            ..Default::default()
+        };
+        settings::apply(&local, &settings).unwrap().unwrap();
+        type_text(&local, "tiandaoETA");
+        let frame = local.host.engine.borrow().frame();
+        assert_eq!(frame.candidates.len(), 10);
+        assert!(frame.candidates.iter().all(|row| row.text != frame.preedit));
+        assert_eq!(frame.candidates[0].text, "天道ETA");
+        assert_eq!(frame.candidates[4].text, "填到ETA");
+        let old = local.host.capture_literal(&frame).unwrap();
+        let (_, selected) = local
+            .process(InputEvent::Key(Key::Enter), None, &|document| {
+                assert_eq!(document, "天道ETA");
+                CommitOutcome::Applied
+            })
+            .unwrap();
+        assert!(selected.selection.is_some());
+        assert!(
+            local
+                .confirm_literal(&old, &|_| panic!("不能提交已确认的帧"))
+                .is_err()
+        );
+        for raw in [
+            "tiandaoETA",
+            "nihao002.750kg",
+            "chaxunZX-42",
+            "a.b+c@example.org",
+        ] {
+            type_text(&local, raw);
+            let frame = local.host.engine.borrow().frame();
+            assert_eq!(frame.preedit, raw);
+            let action = local.host.capture_literal(&frame).unwrap();
+            let mut expected = local.document.borrow().clone();
+            expected.push_str(raw);
+            local
+                .confirm_literal(&action, &|document| {
+                    assert_eq!(document, expected);
+                    assert!(local.host.engine.borrow().pending_selection().is_none());
+                    CommitOutcome::Applied
+                })
+                .unwrap();
+            assert_eq!(local.document.borrow().as_str(), expected);
+        }
+    }
+
+    #[test]
     fn actual_host_controller_commit_once_stale_selection_and_original_fallback() {
         let local = LocalHost::new(Host::new().unwrap()).unwrap();
         assert!(local.host.context.borrow().is_none() && local.host.manager.borrow().is_none());
@@ -2262,6 +2606,7 @@ mod tests {
             .unwrap();
         let composing = local.host.engine.borrow().frame();
         let former_candidate = composing.candidates[0].id.clone();
+        let former_literal = local.host.capture_literal(&composing).unwrap();
         assert!(
             resources::install(&local, bound, &substituted, None, || {
                 panic!("有组合时不得确认新资源")
@@ -2318,6 +2663,11 @@ mod tests {
             &|_| panic!("旧候选不能写入新资源"),
         );
         assert!(selected.is_err());
+        assert!(
+            local
+                .confirm_literal(&former_literal, &|_| panic!("旧原文身份不能写入新词典会话"))
+                .is_err()
+        );
         assert!(local.document.borrow().is_empty());
     }
 

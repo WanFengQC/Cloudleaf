@@ -5,7 +5,7 @@ pub use scheme::{
     BaseMatch, ChangeKind, CorrectionConfig, DoublePinyinLayout, FuzzyDirection, FuzzyPair,
     FuzzyRule, InterpretationBudget, InterpretationLimits, InterpretationProfile, PhoneticArc,
     PhoneticChange, PhoneticHypotheses, PhoneticMatch, PinyinScheme, SchemeConfig,
-    XIAOHE_LAYOUT_VERSION, interpret, interpret_profiled,
+    XIAOHE_LAYOUT_VERSION, interpret, interpret_profiled, interpret_with_transposition_rescue,
 };
 
 pub fn legal_syllables() -> &'static [&'static str] {

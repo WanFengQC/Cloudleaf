@@ -433,6 +433,11 @@ fn structured_literal_exceptions_keep_urls_invalid_marks_and_code_protected() {
         "nihao+2.700",
         "nihao={V2-4}",
         "nihaoabc-004",
+        "nihaoV1.2.3",
+        "nihaoR7--USB",
+        "nihao-2.750kg",
+        "nihao2.75e+03",
+        "nihaoC:\\Temp\\V2-4.txt",
     ] {
         let mut engine = enabled();
         type_raw(&mut engine, raw);
