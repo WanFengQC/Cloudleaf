@@ -12,6 +12,7 @@ const STORE: &str = "language-resources.json";
 const RECEIPTS: &str = "resource-runtime";
 const CONFIG_BYTES: usize = 32 * 1024;
 const RESOURCE_BYTES: usize = 32 * 1024 * 1024;
+const INDEX_BYTES: usize = 192 * 1024 * 1024;
 const RECEIPT_BYTES: usize = 8192;
 const ACTIVE_MS: u64 = 10_000;
 
@@ -499,7 +500,7 @@ impl LanguageResourceManager {
         } else {
             None
         };
-        if base.estimated_bytes() > SearchSnapshot::MAX_ESTIMATED_BYTES {
+        if base.estimated_bytes() > INDEX_BYTES {
             return Err(ResourceError::Capacity);
         }
         identity.snapshot_sha256 = base.version().to_owned();

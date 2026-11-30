@@ -114,8 +114,6 @@ pub struct SchemeGraphDiagnostics {
     pub arc_attempts: usize,
     pub trie_byte_probes: usize,
     pub trie_arc_matches: usize,
-    pub indexed_arc_probes: usize,
-    pub indexed_arc_matches: usize,
     pub state_dedup_probes: usize,
     pub state_dedup_rejections: usize,
     pub dictionary_rows: usize,
@@ -526,22 +524,6 @@ impl<'a> Lattice<'a> {
             .iter()
             .map(InterpretationCost::arc)
             .collect();
-        let abbreviation_labels = (cache.is_none()
-            && scheme.scheme == PinyinScheme::AbbreviatedPinyin
-            && scheme.fuzzy.is_empty()
-            && scheme.correction.is_none()
-            && raw.bytes().all(|byte| byte.is_ascii_alphabetic())
-            && lexicon.has_abbreviation_index())
-        .then(|| {
-            hypotheses
-                .arcs
-                .iter()
-                .map(|arc| match arc.base {
-                    BaseMatch::Abbreviation => Lexicon::abbreviation_label(&arc.syllable),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        });
         let mut visits = 0;
         let mut diagnostics = SchemeGraphDiagnostics::default();
         // 相交预算独立于搜索展开，原搜索上限不因方案扩展而增加。
@@ -608,19 +590,7 @@ impl<'a> Lattice<'a> {
                     let target = if let Some(cache) = cache.as_mut() {
                         cache.follow(lexicon, state.node, &arc.syllable)
                     } else {
-                        let indexed = abbreviation_labels
-                            .as_ref()
-                            .and_then(|labels| labels[arc_index])
-                            .and_then(|label| lexicon.abbreviation_jump(state.node, label));
-                        if let Some(result) = indexed {
-                            if DIAGNOSTICS {
-                                diagnostics.indexed_arc_probes += 1;
-                                diagnostics.indexed_arc_matches += usize::from(result.is_some());
-                            }
-                            result
-                        } else {
-                            follow()
-                        }
+                        follow()
                     };
                     let Some(node) = target else {
                         continue;
