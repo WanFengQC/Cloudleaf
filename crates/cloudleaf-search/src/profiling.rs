@@ -132,10 +132,14 @@ pub enum SearchOperation {
     CopiedTextBytes,
     CopiedEntryIndices,
     CopiedEdgeIndices,
+    PositionEdgeVisits,
+    PositionLogicalExpansions,
+    PositionBoundChecks,
+    PositionSafelyExcluded,
 }
 
 impl SearchOperation {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 18] = [
         Self::ScoreAttempts,
         Self::FinishScores,
         Self::StaticFeatureReads,
@@ -150,6 +154,10 @@ impl SearchOperation {
         Self::CopiedTextBytes,
         Self::CopiedEntryIndices,
         Self::CopiedEdgeIndices,
+        Self::PositionEdgeVisits,
+        Self::PositionLogicalExpansions,
+        Self::PositionBoundChecks,
+        Self::PositionSafelyExcluded,
     ];
 
     pub fn name(self) -> &'static str {
@@ -168,6 +176,10 @@ impl SearchOperation {
             Self::CopiedTextBytes => "copied_text_bytes",
             Self::CopiedEntryIndices => "copied_entry_indices",
             Self::CopiedEdgeIndices => "copied_edge_indices",
+            Self::PositionEdgeVisits => "position_edge_visits",
+            Self::PositionLogicalExpansions => "position_logical_expansions",
+            Self::PositionBoundChecks => "position_bound_checks",
+            Self::PositionSafelyExcluded => "position_safely_excluded",
         }
     }
 }

@@ -73,6 +73,14 @@ struct Path {
     interpreted: bool,
 }
 
+const WORD_COST: i64 = 100;
+const PREFIX_COST: i64 = 300;
+const FREQUENCY_SCALE: i64 = 10;
+
+fn frequency_units(frequency: u32) -> i64 {
+    i64::from(63 - (u64::from(frequency) + 1).leading_zeros())
+}
+
 fn compare(a: &Path, b: &Path) -> Ordering {
     a.features
         .interpretation_cost
@@ -127,6 +135,74 @@ impl Scorer<'_> {
         (units >= 0).then_some(i64::from(units))
     }
 
+    fn extension_tie(&self, path: &Path, edge_index: usize, worst: &Path) -> Ordering {
+        let edge = &self.graph.edges[edge_index];
+        path.ids
+            .iter()
+            .copied()
+            .chain(std::iter::once(edge.entry))
+            .cmp(worst.ids.iter().copied())
+            .then_with(|| {
+                if self.graph.is_interpreted() {
+                    path.edges
+                        .iter()
+                        .copied()
+                        .chain(std::iter::once(edge_index))
+                        .cmp(worst.edges.iter().copied())
+                } else {
+                    Ordering::Equal
+                }
+            })
+    }
+
+    fn position_bound_excludes<O: Observer>(
+        &self,
+        path: &Path,
+        edge_index: usize,
+        worst: &Path,
+        observer: &mut O,
+    ) -> bool {
+        // 只有解释代价相同时才读偏好；仅当上一级相等时再读后续静态信息。
+        observer.count(SearchOperation::PositionBoundChecks, 1);
+        observer.count(SearchOperation::RankComparisons, 1);
+        observer.count(SearchOperation::StaticFeatureReads, 1);
+        let edge = &self.graph.edges[edge_index];
+        path.features
+            .interpretation_cost
+            .plus(self.graph.interpretation_cost(edge_index))
+            .cmp(&worst.features.interpretation_cost)
+            .then_with(|| {
+                observer.count(SearchOperation::StaticFeatureReads, 1);
+                worst.features.user_preference_units.cmp(
+                    &(path.features.user_preference_units
+                        + self.lexicon.user_preference(edge.entry)),
+                )
+            })
+            .then_with(|| {
+                observer.count(SearchOperation::StaticFeatureReads, 1);
+                let mut score = path.score - WORD_COST;
+                if edge.kind == MatchKind::Prefix {
+                    score -= PREFIX_COST;
+                }
+                if self.ranker == Ranker::Weighted
+                    && let Some(frequency) = self.lexicon.entries[edge.entry].frequency
+                {
+                    score += frequency_units(frequency) * FREQUENCY_SCALE;
+                }
+                worst.score.cmp(&score)
+            })
+            .then_with(|| {
+                let mut lexical = path.features.lexical_units;
+                if self.ranker == Ranker::Lexical {
+                    let id = &self.lexicon.entries[edge.entry].id;
+                    lexical += self.lexical_units(edge_index, id, observer).unwrap_or(0);
+                }
+                worst.features.lexical_units.cmp(&lexical)
+            })
+            .then_with(|| self.extension_tie(path, edge_index, worst))
+            == Ordering::Greater
+    }
+
     fn extend<O: Observer>(
         &self,
         path: &Path,
@@ -150,26 +226,26 @@ impl Scorer<'_> {
         observer.count(SearchOperation::StaticFeatureReads, 2);
         features.user_preference_units += self.lexicon.user_preference(edge.entry);
         let mut score = path.score;
-        features.structural_units -= 100;
+        features.structural_units -= WORD_COST;
         if self.ranker != Ranker::CharacterBigram {
-            score -= 100;
+            score -= WORD_COST;
         }
         features.words += 1;
         if edge.kind == MatchKind::Prefix {
             features.prefixes += 1;
-            features.structural_units -= 300;
+            features.structural_units -= PREFIX_COST;
             if self.ranker != Ranker::CharacterBigram {
-                score -= 300;
+                score -= PREFIX_COST;
             }
         }
         if let Some(frequency) = entry.frequency {
-            let units = i64::from(63 - (u64::from(frequency) + 1).leading_zeros());
+            let units = frequency_units(frequency);
             features.frequency_units += units;
             if matches!(
                 self.ranker,
                 Ranker::Weighted | Ranker::Bigram | Ranker::ContextRerank
             ) {
-                score += units * 10;
+                score += units * FREQUENCY_SCALE;
             }
         } else {
             features.missing_frequencies += 1;
@@ -225,24 +301,7 @@ impl Scorer<'_> {
                 })
                 .then_with(|| worst.score.cmp(&score))
                 .then_with(|| worst.features.lexical_units.cmp(&features.lexical_units))
-                .then_with(|| {
-                    path.ids
-                        .iter()
-                        .copied()
-                        .chain(std::iter::once(edge.entry))
-                        .cmp(worst.ids.iter().copied())
-                })
-                .then_with(|| {
-                    if self.graph.is_interpreted() {
-                        path.edges
-                            .iter()
-                            .copied()
-                            .chain(std::iter::once(edge_index))
-                            .cmp(worst.edges.iter().copied())
-                    } else {
-                        Ordering::Equal
-                    }
-                })
+                .then_with(|| self.extension_tie(path, edge_index, worst))
                 == Ordering::Greater
         }) {
             return None;
@@ -547,7 +606,7 @@ fn interpreted_dynamic<O: Observer>(
         .collect()
 }
 
-fn position_dynamic<O: Observer>(
+fn position_dynamic<O: Observer, const USE_BOUND: bool>(
     scorer: &Scorer<'_>,
     config: &Config,
     stats: &mut Statistics,
@@ -569,6 +628,7 @@ fn position_dynamic<O: Observer>(
                 if scorer.cancelled() {
                     return Vec::new();
                 }
+                observer.count(SearchOperation::PositionEdgeVisits, 1);
                 let edge = &scorer.graph.edges[*edge_index];
                 // 图仍保留局部边；没有后缀的局部边不能参与完整候选搜索。
                 if suffix.is_some_and(|reachable| !reachable.contains(edge.end)) {
@@ -577,13 +637,23 @@ fn position_dynamic<O: Observer>(
                 if !expand_allowed(stats, config) {
                     return Vec::new();
                 }
+                observer.count(SearchOperation::PositionLogicalExpansions, 1);
                 let bucket = &mut states[edge.end];
                 let old = bucket.len();
                 if !resident_allowed(stats, resident + 1, config) {
                     return Vec::new();
                 }
                 let cutoff = (old == k).then(|| bucket.last().unwrap());
-                if let Some(next) = scorer.extend(&path, *edge_index, cutoff, observer) {
+                if USE_BOUND
+                    && cutoff.is_some_and(|worst| {
+                        scorer.position_bound_excludes(&path, *edge_index, worst, observer)
+                    })
+                {
+                    observer.count(SearchOperation::PositionSafelyExcluded, 1);
+                    continue;
+                }
+                let unchecked_cutoff = if USE_BOUND { None } else { cutoff };
+                if let Some(next) = scorer.extend(&path, *edge_index, unchecked_cutoff, observer) {
                     insert_unique(bucket, next, k, observer);
                 }
                 resident = resident + bucket.len() - old;
@@ -1448,7 +1518,7 @@ pub(crate) fn search_controlled_observed<O: Observer>(
         interpreted_character_exact(&scorer, config, &mut statistics, k, observer)
     } else if config.method == Method::PositionDag && graph.max_edit_cost() == 0 {
         // 无历史评分、无编辑记账时，每个位置只有一个桶。仍按逐弧来源比较。
-        position_dynamic(&scorer, config, &mut statistics, k, observer)
+        position_dynamic::<_, true>(&scorer, config, &mut statistics, k, observer)
     } else if graph.is_interpreted() || lexicon.has_user_preferences() {
         interpreted_dynamic(&scorer, config, &mut statistics, k, observer)
     } else if config.method == Method::ExactDag && config.ranker == Ranker::CharacterBigram {
@@ -1552,6 +1622,104 @@ mod bucket_regression {
         assert_eq!(profile.operation(SearchOperation::ConstructedPaths), 1);
         assert_eq!(profile.operation(SearchOperation::CopiedTextBytes), 3);
         assert_eq!(profile.operation(SearchOperation::FinalDedupInputs), 1);
+    }
+
+    #[test]
+    fn position_bound_matches_original_with_ties_learning_and_budget_failures() {
+        use cloudleaf_pinyin::{PinyinScheme, SchemeConfig};
+        use std::collections::BTreeMap;
+        const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const HEADER: &str = "# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\n";
+        let source = format!(
+            "{HEADER}a\tni\t你\t7\tmanual\t\tfixture\ta\tMIT\n\
+             b\tni\t你\t1\tmanual\t\tfixture\tb\tMIT\n\
+             c\tni\t尼\t\tunknown\t\tfixture\tc\tMIT\n\
+             d\tni\t拟\t\tunknown\t\tfixture\td\tMIT\n\
+             e\thao\t好\t15\tmanual\t\tfixture\te\tMIT\n\
+             f\thao\t号\t\tunknown\t\tfixture\tf\tMIT\n\
+             g\tni hao\t你好\t31\tmanual\t\tfixture\tg\tMIT\n"
+        );
+        let artifact = format!(
+            "# cloudleaf-language-v1\nlexicon_sha256\t{SHA}\nsource_sha256\t{SHA}\nsource_id\tcloudleaf:mechanical\nlicense_id\tMIT\ntokenization\tstable-entry-ids\nusage\tmechanical\nkind\tlexical\ntraining_split\ttrain\nprevious\tnext\tcount\n\
+             <lexical>\ta\t31\n<lexical>\tb\t31\n<lexical>\te\t1\n"
+        );
+        let lexicon = Lexicon::from_tsv(&source)
+            .unwrap()
+            .with_user_layer(HEADER, &BTreeMap::from([("c".into(), 1), ("e".into(), 2)]))
+            .unwrap();
+        let snapshot = crate::LanguageModelSnapshot::from_tsv(&artifact, &lexicon, SHA).unwrap();
+        let mut observed_exclusions = 0;
+        for ranker in [Ranker::Structural, Ranker::Weighted, Ranker::Lexical] {
+            for input in ["n", "nnh", "nnnhh", "nihaoni", "ninih", "nihh", "hnhnh"] {
+                let scheme = SchemeConfig {
+                    scheme: PinyinScheme::AbbreviatedPinyin,
+                    ..SchemeConfig::default()
+                };
+                let config = Config {
+                    ranker,
+                    method: Method::PositionDag,
+                    ..Config::default()
+                };
+                let graph = Lattice::build_with_scheme(&lexicon, input, &config, &scheme).unwrap();
+                let scorer = Scorer {
+                    lexicon: &lexicon,
+                    graph: &graph,
+                    ranker,
+                    model: Some(snapshot.model()),
+                    cancellation: None,
+                    lexical_cache: None,
+                };
+                for k in [1, 2, 4] {
+                    for (expansions, resident) in [(1, 100), (1000, 1), (1000, 100)] {
+                        let config = Config {
+                            output_k: k,
+                            max_expansions: expansions,
+                            max_resident_paths: resident,
+                            ..config.clone()
+                        };
+                        let mut legacy = Statistics::default();
+                        let mut bounded = Statistics::default();
+                        let mut profile = crate::Profile::default();
+                        let expected = position_dynamic::<_, false>(
+                            &scorer,
+                            &config,
+                            &mut legacy,
+                            k,
+                            &mut Noop,
+                        );
+                        let actual = position_dynamic::<_, true>(
+                            &scorer,
+                            &config,
+                            &mut bounded,
+                            k,
+                            &mut profile,
+                        );
+                        assert_eq!(legacy, bounded, "{input}/{ranker:?}/{k}");
+                        assert_eq!(expected.len(), actual.len(), "{input}/{ranker:?}/{k}");
+                        for (a, b) in expected.iter().zip(&actual) {
+                            assert_eq!(a.text, b.text);
+                            assert_eq!(a.ids, b.ids);
+                            assert_eq!(a.edges, b.edges);
+                            assert_eq!(a.score, b.score);
+                            assert_eq!(a.features, b.features);
+                            assert_eq!(a.interpreted, b.interpreted);
+                        }
+                        let excluded = profile.operation(SearchOperation::PositionSafelyExcluded);
+                        observed_exclusions += excluded;
+                        assert_eq!(
+                            profile.operation(SearchOperation::PositionLogicalExpansions),
+                            bounded.expansions as u64
+                        );
+                        assert_eq!(
+                            profile.operation(SearchOperation::ScoreAttempts) + excluded,
+                            bounded.expansions as u64
+                                - u64::from(bounded.budget == Some(Budget::ResidentPaths))
+                        );
+                    }
+                }
+            }
+        }
+        assert!(observed_exclusions > 0);
     }
 
     #[test]
