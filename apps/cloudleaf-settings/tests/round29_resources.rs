@@ -6,6 +6,7 @@ use cloudleaf_settings::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BASE: &str = "03891e9e7540fca778d02fcd5c468825a9c32b96dabb8dac6de54b21b72f1431";
@@ -21,8 +22,17 @@ impl Temp {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("cloudleaf-r29-res-{}-{nonce}", std::process::id()));
+        Self::with_nonce(nonce)
+    }
+
+    fn with_nonce(nonce: u128) -> Self {
+        // 同一进程里的并行测试可能读到同一个时钟刻度。
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "cloudleaf-r29-res-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
         std::fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -36,6 +46,18 @@ impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn fixtures_with_the_same_clock_tick_use_distinct_directories() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let first = Temp::with_nonce(nonce);
+    let second = Temp::with_nonce(nonce);
+    assert_ne!(first.0, second.0);
+    assert!(first.0.is_dir() && second.0.is_dir());
 }
 
 #[test]
