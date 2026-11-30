@@ -131,3 +131,11 @@ Windows/Linux job、四份工件及原始 CI 日志的可信记录，以包含�
 Round 31 同机器 171 与 243 键全拼倍率为 1.255× 和 1.865×，达标分母为 6/12 和 5/12。简拼的普通 Release 另见搜索报告。Windows 线程 CPU 为事件线程观测值，Worker 为抽样期间进程累计 CPU。Windows 低分辨率 CPU 观测可出现 15.625 ms 量化。墙钟减 CPU 不等于调度等待，ETW 就绪时间与缓存争用在本轮没有直接观测。
 
 原始命令、输出、CPU、队列与进程身份见 `.local/round32-worker-final`、`.local/round32-worker-243-final` 和同名条件记录。
+
+## 首次 Windows push CI 的测试夹具修复
+
+首次交付 `8f0a089bc401353eb53296d6cf78fd09180496a9` 的 Windows job 141688246293 在既有资源测试创建临时目录时收到 OS 183 `AlreadyExists`。同进程测试共享 PID，同一系统时钟刻度能生成相同路径。用同一时间戳同时保留两份夹具稳定复现，测试返回 101。修复在目录名追加进程内原子序号，保留独占创建、清理及原断言。修复后资源测试 4 通过、1 条条件忽略。生产源码、数据与先前性能二进制保持同一实现。[首次 push CI 原始任务](https://github.com/WanFengQC/Cloudleaf/actions/runs/46371222206/job/141688246293)
+
+原始 CI 日志 SHA-256 `d447f89e1079e72b3ffbbdfa49349d020a1cdb391340c1287c03edd3a50435d4`，保存在 `.local/round32-ci/job-141688246293/raw.txt`。复现与修复命令、返回码和完整输出分别在 `.local/round21-runs/round32-ci-resource-collision-red` 和 `.local/round21-runs/round32-ci-resource-collision-green`。修复提交 `0e14d5719114bb13d9d607d5f72a24ae71ed8386` 的 16 项本地复验全部返回 0，Rust 494 项通过、7 项条件忽略，Python 217 项通过。最终 push CI 单独核验。
+
+全 workspace Release 复验在原目标目录重建 CLI 与 Worker。两次构建的哈希分列，固定 Worker 配对仍使用当时保留的二进制。初次本机 CLI 字节已被 Cargo 替换，保留原哈希、入口日志及后续重建二进制。精确 push CI 的下载产物以独立哈希校验。
