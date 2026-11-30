@@ -106,9 +106,38 @@ pub(crate) enum Plan {
     Mixed(Vec<Range<usize>>),
 }
 
+fn permits_mixed_planning(raw: &[u8]) -> bool {
+    let mut decimal_point = false;
+    let code_byte = |byte: &u8| byte.is_ascii_uppercase() || byte.is_ascii_digit();
+    for (index, &byte) in raw.iter().enumerate() {
+        if byte.is_ascii_digit() {
+            continue;
+        }
+        if byte.is_ascii_alphabetic() {
+            decimal_point = false;
+            continue;
+        }
+        let Some((left, right)) = index
+            .checked_sub(1)
+            .and_then(|previous| raw.get(previous).zip(raw.get(index + 1)))
+        else {
+            return false;
+        };
+        match byte {
+            // 点号仅在同一个数字串中出现一次，避免把 IP 或版本号拆开。
+            b'.' if !decimal_point && left.is_ascii_digit() && right.is_ascii_digit() => {
+                decimal_point = true;
+            }
+            b'-' if code_byte(left) && code_byte(right) => decimal_point = false,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// 只有完整词条端点进入可达位图；同音词条数量不影响解释计算量。
 pub(crate) fn plan(raw: &str, lexicon: &Lexicon) -> Plan {
-    if raw.bytes().any(|byte| !(byte.is_ascii_alphanumeric())) {
+    if !permits_mixed_planning(raw.as_bytes()) {
         return if raw
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')

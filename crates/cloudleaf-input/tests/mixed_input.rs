@@ -46,6 +46,11 @@ fn engine_with(config: Config) -> InputEngine {
         ("secure", "an", "安"),
         ("amend", "gai", "改"),
         ("lou", "lou", "楼"),
+        ("fill-1", "tian dao", "添到"),
+        ("fill-2", "tian dao", "天道"),
+        ("fill-3", "tian dao", "天岛"),
+        ("fill-4", "tian dao", "天刀"),
+        ("fill-5", "tian dao", "填到"),
     ] {
         tsv.push_str(&format!(
             "{id}\t{pinyin}\t{text}\t\tunknown\t\tcloudleaf:test\t{id}\tMIT\n"
@@ -372,4 +377,133 @@ fn mixed_budget_failure_keeps_all_bytes_without_learning() {
     let commit = key(&mut engine, Key::Enter).commit.unwrap();
     assert_eq!(commit.text, original);
     assert!(engine.pending_selection().is_none());
+}
+
+#[test]
+fn structured_literals_keep_their_bytes_beside_chinese() {
+    for (raw, expected, chinese_spans) in [
+        ("nihao002.750kg", "你好002.750kg", vec![(0, 5)]),
+        ("009.40nihao", "009.40你好", vec![(6, 11)]),
+        ("zhegeMB-007", "这个MB-007", vec![(0, 5)]),
+        (
+            "nihaoR7-USB04xitong",
+            "你好R7-USB04系统",
+            vec![(0, 5), (13, 19)],
+        ),
+    ] {
+        let mut engine = enabled();
+        type_raw(&mut engine, raw);
+        let frame = engine.frame();
+        assert_eq!(frame.candidates[0].text, expected, "{raw}");
+        assert!(
+            frame
+                .candidates
+                .iter()
+                .any(|candidate| candidate.text == raw)
+        );
+        let path = &engine.search_diagnostic().unwrap().paths[0];
+        assert_eq!(
+            path.edges
+                .iter()
+                .map(|edge| (edge.raw_start, edge.raw_end))
+                .collect::<Vec<_>>(),
+            chinese_spans
+        );
+        let commit = key(&mut engine, Key::Enter).commit.unwrap();
+        assert_eq!(commit.text, expected, "{raw}");
+        assert_eq!(
+            engine.pending_selection().unwrap().entries.len(),
+            chinese_spans.len()
+        );
+        let applied = engine.handle(InputEvent::CommitSucceeded { id: commit.id });
+        assert!(applied.frame.preedit.is_empty());
+    }
+}
+
+#[test]
+fn structured_literal_exceptions_keep_urls_invalid_marks_and_code_protected() {
+    for raw in [
+        "R7-USB04",
+        "192.168.01.01",
+        "009.400",
+        "nihao1.2.3kg",
+        "nihao.org",
+        "an.li@Example.net",
+        "https://Example.net/nihao?x=2.7",
+        "nihao+2.700",
+        "nihao={V2-4}",
+        "nihaoabc-004",
+    ] {
+        let mut engine = enabled();
+        type_raw(&mut engine, raw);
+        let frame = engine.frame();
+        assert_eq!(frame.candidates.len(), 1, "{raw}");
+        assert_eq!(frame.candidates[0].text, raw, "{raw}");
+        let commit = key(&mut engine, Key::Enter).commit.unwrap();
+        assert_eq!(commit.text, raw);
+        assert!(engine.pending_selection().is_none());
+    }
+}
+
+#[test]
+fn mixed_commit_actions_bind_the_current_candidate_or_explicit_literal() {
+    for action in 0..6 {
+        let mut engine = enabled();
+        let raw = "tiandaoETA";
+        type_raw(&mut engine, raw);
+        let frame = engine.frame();
+        assert_eq!(frame.candidates[4].text, "填到ETA");
+        let fifth = frame.candidates[4].id.clone();
+        let first_text = frame.candidates[0].text.clone();
+        let commit = match action {
+            0 => {
+                let commit = engine.confirm_literal(frame.revision, "").commit.unwrap();
+                assert_eq!(commit.text, raw);
+                assert!(engine.pending_selection().is_none());
+                commit
+            }
+            1 => {
+                let commit = key(&mut engine, Key::Space).commit.unwrap();
+                assert_eq!(commit.text, format!("{first_text} "));
+                commit
+            }
+            2 => {
+                key(&mut engine, Key::Down);
+                let commit = key(&mut engine, Key::Char('5')).commit.unwrap();
+                assert_eq!(commit.text, "填到ETA");
+                commit
+            }
+            3 => {
+                for _ in 0..4 {
+                    key(&mut engine, Key::Down);
+                }
+                let commit = key(&mut engine, Key::Enter).commit.unwrap();
+                assert_eq!(commit.text, "填到ETA");
+                commit
+            }
+            4 => {
+                key(&mut engine, Key::Backspace);
+                let changed = engine.frame();
+                let stale = engine.select_candidate(frame.revision, &fifth);
+                assert_eq!(stale.error.unwrap().code, ErrorCode::StaleCandidate);
+                assert!(stale.commit.is_none());
+                assert_eq!(engine.frame(), changed);
+                continue;
+            }
+            _ => {
+                let cancelled = key(&mut engine, Key::Escape);
+                assert!(cancelled.commit.is_none());
+                assert!(cancelled.frame.preedit.is_empty());
+                assert!(engine.pending_selection().is_none());
+                continue;
+            }
+        };
+        let applied = engine.handle(InputEvent::CommitSucceeded { id: commit.id });
+        assert!(applied.frame.preedit.is_empty());
+    }
+    let mut engine = enabled();
+    type_raw(&mut engine, "tiandaoETA");
+    let expected = engine.frame().candidates[0].text.clone();
+    let commit = key(&mut engine, Key::Enter).commit.unwrap();
+    assert_eq!(commit.text, expected);
 }
