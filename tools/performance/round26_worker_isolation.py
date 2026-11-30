@@ -147,13 +147,13 @@ def pair_schedule(repeats, seed):
     return first
 
 
-def matrix(variants, policies, repeats, lifecycle, current_171=False, schedule=None):
+def matrix(variants, policies, repeats, lifecycle, current_trajectory=None, schedule=None):
     comparable = [('idle', 'normal'), ('infer', 'normal')]
     diagnostics = ('ready', 'loading', 'warm', 'full', 'cancel-next', 'direction-switch',
                    'store', 'after-exit', 'repeat-release')
     for iteration in range(repeats):
-        sizes = ('171',) if current_171 else TRACES
-        modes = ('lexical',) if current_171 else ('lexical', 'word')
+        sizes = (current_trajectory,) if current_trajectory else TRACES
+        modes = ('lexical',) if current_trajectory else ('lexical', 'word')
         cases = [(size, mode, stage, policy, version) for size in sizes for mode in modes
                  for stage, policy in comparable for version in variants]
         if 'round26' in variants:
@@ -211,11 +211,11 @@ def measure(args):
     assert [record['sha256'] for record in (runtime, lexical, catalog, word)] == [
         RUNTIME_SHA, LANGUAGE_SHA, CATALOG_SHA, WORD_SHA]
     frozen = args.baseline_round26_quiet
-    if args.current_171:
+    if args.current_trajectory:
         receipt = read_json(args.build_receipt)
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
         if receipt['returncode'] != 0 or receipt['head'] != head:
-            raise ValueError('171 键专用配对需要当前提交的成功 Release 构建')
+            raise ValueError('专用轨迹配对需要当前提交的成功 Release 构建')
         folder = out / 'current-bin'
         folder.mkdir()
         worker = folder / WORKER_NAME
@@ -239,7 +239,7 @@ def measure(args):
     event_counts = {name: previous.expanded_events(path) for name, path in TRACES.items()}
     assert event_counts == {'171': 171, '243': 243}
     report = {'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-              'baseline_head': None if args.current_171 else (ROUND26 if frozen else BASELINE),
+              'baseline_head': None if args.current_trajectory else (ROUND26 if frozen else BASELINE),
               'started_utc': datetime.now(UTC).isoformat(),
               'environment': platform.platform(), 'processor': platform.processor(), 'topology': layout,
               'resources': {'runtime': runtime, 'lexical': lexical, 'catalog': catalog, 'word': word,
@@ -256,7 +256,7 @@ def measure(args):
     groups = defaultdict(lambda: {'all': [], 'window': [], 'loading': [], 'runs': [],
                                   'models': [], 'cancels': [], 'ready': [], 'sample_cpu': []})
     for iteration, size, mode, stage, policy, version in matrix(
-            list(exes), policies, args.repeats, args.lifecycle, args.current_171, schedule):
+            list(exes), policies, args.repeats, args.lifecycle, args.current_trajectory, schedule):
         name = f'{size}-{iteration}-{mode}-{stage}-{policy}-{version}'
         try:
             with tempfile.TemporaryDirectory(prefix='cloudleaf-r26-worker-') as tmp:
@@ -350,7 +350,9 @@ def main():
     parser.add_argument('--build-receipt', type=Path)
     parser.add_argument('--repeats', type=int, choices=range(1, 25), default=3)
     parser.add_argument('--no-pin', action='store_true')
-    parser.add_argument('--current-171', action='store_true')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--current-171', dest='current_trajectory', action='store_const', const='171')
+    selection.add_argument('--current-trajectory', choices=TRACES)
     parser.add_argument('--pair-seed', type=int)
     parser.add_argument('--lifecycle', action='store_true')
     parser.add_argument('--stated-quiet', action='store_true')
@@ -362,11 +364,11 @@ def main():
     if args.baseline_round26_quiet and (not args.release or not args.normal_only
                                        or args.exact_baseline_release):
         parser.error('Round 26 冻结配对使用新 Release 构建与 --normal-only')
-    if args.current_171 and (not args.release or not args.normal_only or args.repeats < 8
+    if args.current_trajectory and (not args.release or not args.normal_only or args.repeats < 8
                              or args.baseline_round26_quiet or args.exact_baseline_release or args.lifecycle):
-        parser.error('171 键专用配对至少八轮，使用本提交 Release、--normal-only，且不混入其它场景')
-    if args.pair_seed is not None and (not args.current_171 or args.repeats < 12 or args.repeats % 2):
-        parser.error('--pair-seed requires --current-171 and an even repeat count of at least 12')
+        parser.error('专用轨迹配对至少八轮，使用本提交 Release、--normal-only，且不混入其它场景')
+    if args.pair_seed is not None and (not args.current_trajectory or args.repeats < 12 or args.repeats % 2):
+        parser.error('--pair-seed requires a fixed current trajectory and an even repeat count of at least 12')
     if args.release is not None:
         args.release = args.release.resolve()
         args.build_receipt = args.build_receipt.resolve()

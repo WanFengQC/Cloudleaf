@@ -57,7 +57,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round30-windows
+          name: integration-round31-windows
           path: |
             target/release/cloudleaf-cli.exe
             target/release/cloudleaf-ime.exe
@@ -123,13 +123,14 @@ jobs:
             docs/integration-round29-search-design.md
             docs/integration-round29-dictionary-design.md
             docs/integration-round30-design.md
+            docs/integration-round31-design.md
             docs/testing/round22-native-translation-manual.md
           if-no-files-found: error
       - name: Upload Linux headless integration tools
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round30-linux
+          name: integration-round31-linux
           path: |
             target/release/cloudleaf-cli
             target/release/cloudleaf-bridge-headless
@@ -180,6 +181,7 @@ jobs:
             docs/integration-round29-search-design.md
             docs/integration-round29-dictionary-design.md
             docs/integration-round30-design.md
+            docs/integration-round31-design.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

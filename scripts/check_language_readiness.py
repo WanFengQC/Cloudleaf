@@ -124,6 +124,9 @@ def known_seen_inputs() -> set[str]:
                 # 只合并纯文本键，不用猜测中途编辑、取消等控制键的语义。
                 if "<" not in keys:
                     excluded.add(normalized_digest("".join(keys.split())))
+    # 公开待审材料的键已经暴露，进入正式划分前一起排除。
+    worksheet = read_json(ROOT / "docs/acceptance/round31-ime-review/worksheet.json")
+    excluded.update(normalized_digest("".join(row["key_trace"])) for row in worksheet["cases"])
     excluded.update(frozen_research_seen()["normalized_input_sha256"])
     return excluded
 

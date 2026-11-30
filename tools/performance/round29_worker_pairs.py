@@ -18,7 +18,7 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def summarize(directory, baseline, conditions_path):
+def summarize(directory, baseline, conditions_path, trajectory=171):
     raw_path = directory / "summary.json"
     report = read(raw_path)
     conditions = read(conditions_path)
@@ -37,7 +37,7 @@ def summarize(directory, baseline, conditions_path):
         raise ValueError("Round 30 schedule does not match the recorded seed and balance")
     resources = report["resources"]
     identity = {
-        "trace_sha256": resources["traces"]["171"]["sha256"],
+        "trace_sha256": resources["traces"][str(trajectory)]["sha256"],
         "runtime_sha256": resources["runtime"]["sha256"],
         "lexical_sha256": resources["lexical"]["sha256"],
         "catalog_sha256": resources["catalog"]["sha256"],
@@ -61,7 +61,7 @@ def summarize(directory, baseline, conditions_path):
             stage = run["stage"]
             if (run["repetition"], run["version"], run["trajectory"], run["mode"],
                 run["policy"], run["events"], run["actual_compute"]) != (
-                    number, "current", "171", "lexical", "normal", 171, 1):
+                    number, "current", str(trajectory), "lexical", "normal", trajectory, 1):
                 raise ValueError(f"第 {number} 轮运行条件不符")
             if run["candidate_sha256"] != baseline["candidate_sha256"]:
                 raise ValueError(f"第 {number} 轮候选、提交或统计投影发生变化")
@@ -73,7 +73,7 @@ def summarize(directory, baseline, conditions_path):
             if raw["returncode"] != 0 or sha256(text) != raw["stdout"]["sha256"]:
                 raise ValueError(f"第 {number} 轮标准输出或返回码不符")
             lines = text.read_text(encoding="utf-8").splitlines()
-            events, _, models, *_ = parse(lines, 171)
+            events, _, models, *_ = parse(lines, trajectory)
             cycles = {int(fields[1]): int(fields[2]) for fields in map(lambda ln: ln.split("\t"), lines)
                       if fields[0] == "CYCLE"}
             for event in events:
@@ -83,7 +83,7 @@ def summarize(directory, baseline, conditions_path):
                 if not model or "worker" not in run["actual"]:
                     raise ValueError(f"第 {number} 轮未观察到真实模型工作进程")
                 events = attach_windows(events, model)["infer"]
-            if (len(events) != 171
+            if (len(events) != trajectory
                     or any(field["before"] != field["actual"] or field["priority"] != 32
                            for field in run["actual"].values())):
                 raise ValueError(f"第 {number} 轮事件窗口或实际调度不符")
@@ -99,18 +99,21 @@ def summarize(directory, baseline, conditions_path):
                 "resources": run["resources"], "infer_window_events": run["infer_window_events"],
                 "load_window_events": run["load_window_events"],
             }
-        row["ratio"] = row["infer"]["wall_ns"]["p95"] / row["idle"]["wall_ns"]["p95"]
+        busy_p95, idle_p95 = (row[stage]["wall_ns"]["p95"] for stage in ("infer", "idle"))
+        row["ratio"] = busy_p95 / idle_p95
+        row["p95_delta_ns"] = busy_p95 - idle_p95
         pairs.append(row)
     idle, infer = (latency(result_groups[key])["wall_ns"] for key in ("idle", "infer"))
     ratio = infer["p95"] / idle["p95"]
-    aggregate = report["aggregate"]["current/171/lexical/infer/normal"]
+    aggregate = report["aggregate"][f"current/{trajectory}/lexical/infer/normal"]
     ordered = {}
     for initial, stages in by_order.items():
         left, right = (latency(stages[stage])["wall_ns"] for stage in ("idle", "infer"))
-        ordered[initial] = {"pairs": len(stages["idle"]) // 171, "idle": left, "infer": right,
+        ordered[initial] = {"pairs": len(stages["idle"]) // trajectory, "idle": left, "infer": right,
                             "ratio": right["p95"] / left["p95"]}
     return {
-        "head": report["head"], **identity, "samples": len(pairs),
+        "head": report["head"], **identity, "samples": len(pairs), "trajectory_events": trajectory,
+        "p95_delta_ns": infer["p95"] - idle["p95"],
         "candidate_sha256": baseline["candidate_sha256"],
         "binary_sha256": {key: report["executables"]["current"][key]["sha256"]
                           for key in ("probe", "worker")},
@@ -125,7 +128,7 @@ def summarize(directory, baseline, conditions_path):
         "second_wall_ns": {key: percentiles([event["wall_ns"] for event in value]) for key, value in second.items()},
         "translation": aggregate["translation"], "steps_per_second": aggregate["steps_per_second"],
         "system_cpu_fraction": aggregate["system_cpu_fraction"],
-        "memory": {phase: report["aggregate"][f"current/171/lexical/{phase}/normal"]["peak_observed_memory"]
+        "memory": {phase: report["aggregate"][f"current/{trajectory}/lexical/{phase}/normal"]["peak_observed_memory"]
                    for phase in ("idle", "infer")},
     }
 
@@ -136,8 +139,9 @@ def main():
     args.add_argument("baseline", type=Path)
     args.add_argument("conditions", type=Path)
     args.add_argument("out", type=Path)
+    args.add_argument("--trajectory", type=int, choices=(171, 243), default=171)
     options = args.parse_args()
-    data = summarize(options.directory, read(options.baseline), options.conditions)
+    data = summarize(options.directory, read(options.baseline), options.conditions, options.trajectory)
     with options.out.open("x", encoding="utf-8") as stream:
         json.dump(data, stream, indent=2, ensure_ascii=False)
         stream.write("\n")

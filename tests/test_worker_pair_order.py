@@ -13,7 +13,7 @@ class PairOrderTests(unittest.TestCase):
         self.assertEqual(stages, pair_schedule(12, 302711))
         self.assertEqual(Counter(stages), {"idle": 6, "infer": 6})
         self.assertNotEqual(stages, ["idle", "infer"] * 6)
-        runs = list(matrix(["current"], ["normal"], 12, False, True, stages))
+        runs = list(matrix(["current"], ["normal"], 12, False, "171", stages))
         self.assertEqual(len(runs), 24)
         self.assertEqual([run[3] for run in runs[::2]], stages)
         for number, (first, second) in enumerate(zip(runs[::2], runs[1::2], strict=True), 1):
@@ -23,8 +23,15 @@ class PairOrderTests(unittest.TestCase):
             self.assertEqual(first[4:], second[4:])
             self.assertEqual({first[3], second[3]}, {"idle", "infer"})
 
+    def test_extended_trace_keeps_the_same_pair_contract(self):
+        stages = pair_schedule(12, 311127)
+        runs = list(matrix(["current"], ["normal"], 12, False, "243", stages))
+        self.assertEqual([run[3] for run in runs[::2]], stages)
+        self.assertEqual(len(runs), 24)
+        self.assertTrue(all(run[1:3] == ("243", "lexical") for run in runs))
+
     def test_previous_order_without_seed(self):
-        runs = list(matrix(["current"], ["normal"], 8, False, True))
+        runs = list(matrix(["current"], ["normal"], 8, False, "171"))
         self.assertEqual([run[3] for run in runs[::2]], ["idle", "infer"] * 4)
 
 

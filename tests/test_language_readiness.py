@@ -113,6 +113,19 @@ class ReadinessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "历史已见开发输入"):
             MODULE.split_index(self.changed_index(rows), self.folder, sources)
 
+    def test_public_review_worksheet_cannot_reenter_formal_evaluation(self):
+        worksheet = MODULE.read_json(ROOT / "docs/acceptance/round31-ime-review/worksheet.json")
+        self.assertTrue(worksheet["source"]["synthetic"])
+        self.assertFalse(worksheet["source"]["heldout_eligible"])
+        keys = {MODULE.normalized_digest("".join(row["key_trace"])) for row in worksheet["cases"]}
+        self.assertTrue(keys)
+        self.assertTrue(keys <= MODULE.known_seen_inputs())
+        rows = copy.deepcopy(self.rows)
+        rows[-1]["normalized_input_sha256"] = MODULE.normalized_digest("shoujk")
+        sources = {source["id"]: source for source in self.plan["sources"]}
+        with self.assertRaisesRegex(ValueError, "历史已见开发输入"):
+            MODULE.split_index(self.changed_index(rows), self.folder, sources)
+
     def test_cross_source_near_duplicate_groups_cannot_cross_any_split(self):
         # 近重复组在整份清单中全局标识，转载不能靠改来源绕过隔离。
         for earlier, later in (("train", "dev"), ("train", "heldout"), ("dev", "heldout")):

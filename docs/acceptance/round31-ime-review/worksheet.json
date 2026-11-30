@@ -1,0 +1,379 @@
+{
+  "usage": "pending-maintainer-review",
+  "corpus_role": "unassigned-review-proposals",
+  "formal_metrics": {
+    "top1": null,
+    "top5": null,
+    "mrr": null
+  },
+  "source": {
+    "id": "cloudleaf:round31:original-review-proposals",
+    "version": "round31-v1",
+    "family": "round31-batch-1",
+    "origin": "由本轮开发代理直接编写的场景和输入意图。无真实人物、私有输入或外部原句。",
+    "authorization_status": "pending-maintainer",
+    "human_gold": false,
+    "synthetic": true,
+    "dictionary_derived": false,
+    "training_use": false,
+    "heldout_eligible": false
+  },
+  "cases": [
+    {
+      "id": "review-01",
+      "group": "日常中文整句",
+      "scheme": "full",
+      "key_trace": ["m", "e", "n", "k", "o", "u", "y", "o", "u", "y", "i", "b", "a", "l", "a", "n", "s", "a", "n"],
+      "pinyin": "men kou you yi ba lan san",
+      "intent": "给晚回家的室友留便条，指门口靠墙的那把蓝伞。",
+      "acceptable_outputs": [
+        "门口有一把蓝伞"
+      ],
+      "error_focus": "整句召回及分词",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-02",
+      "group": "日常中文整句",
+      "scheme": "full",
+      "key_trace": ["m", "i", "n", "g", "z", "a", "o", "j", "i", "d", "e", "d", "a", "i", "f", "a", "n"],
+      "pinyin": "ming zao ji de dai fan",
+      "intent": "提醒家人第二天把午饭带走。",
+      "acceptable_outputs": [
+        "明早记得带饭"
+      ],
+      "error_focus": "整句召回及轻声",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-03",
+      "group": "商务及办公中文",
+      "scheme": "full",
+      "key_trace": ["q", "i", "n", "g", "x", "i", "a", "n", "h", "e", "d", "u", "i", "f", "u", "k", "u", "a", "n", "z", "h", "a", "n", "g", "h", "u"],
+      "pinyin": "qing xian he dui fu kuan zhang hu",
+      "intent": "给出纳的付款前复核便条，允许两种常见写法。",
+      "acceptable_outputs": [
+        "请先核对付款账户",
+        "请先核对付款帐户"
+      ],
+      "error_focus": "术语及同音字",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-04",
+      "group": "商务及办公中文",
+      "scheme": "full",
+      "key_trace": ["q", "i", "n", "g", "y", "u", "z", "h", "o", "u", "w", "u", "t", "i", "j", "i", "a", "o", "b", "a", "o", "j", "i", "a"],
+      "pinyin": "qing yu zhou wu ti jiao bao jia",
+      "intent": "在询价回复中约定提交报价的最后一天。",
+      "acceptable_outputs": [
+        "请于周五提交报价"
+      ],
+      "error_focus": "长句排序及分段",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-05",
+      "group": "同音歧义",
+      "scheme": "full",
+      "key_trace": ["z", "u", "o", "w", "e", "i"],
+      "pinyin": "zuo wei",
+      "intent": "剧场值班员填的是观众坐的位置。",
+      "acceptable_outputs": [
+        "座位"
+      ],
+      "error_focus": "同音异义，比较作为",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-06",
+      "group": "同音歧义",
+      "scheme": "full",
+      "key_trace": ["z", "u", "o", "w", "e", "i"],
+      "pinyin": "zuo wei",
+      "intent": "工作评价小标题，指一个人的表现与行动。",
+      "acceptable_outputs": [
+        "作为"
+      ],
+      "error_focus": "同音异义，比较座位",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-07",
+      "group": "同音歧义",
+      "scheme": "full",
+      "key_trace": ["q", "i", "a", "n", "m", "i", "n", "g"],
+      "pinyin": "qian ming",
+      "intent": "提醒申请人于文件末尾写下姓名。",
+      "acceptable_outputs": [
+        "签名"
+      ],
+      "error_focus": "同音异义，比较千名",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-08",
+      "group": "同音歧义",
+      "scheme": "full",
+      "key_trace": ["q", "i", "a", "n", "m", "i", "n", "g"],
+      "pinyin": "qian ming",
+      "intent": "报道中紧接在数词一之后的数量表达。",
+      "acceptable_outputs": [
+        "千名"
+      ],
+      "error_focus": "同键不同意图",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-09",
+      "group": "多音字",
+      "scheme": "full",
+      "key_trace": ["y", "i", "n", "h", "a", "n", "g", "h", "a", "n", "g", "z", "h", "a", "n", "g"],
+      "pinyin": "yin hang hang zhang",
+      "intent": "通讯录中记录银行负责人的职务，两处行均读 hang。",
+      "acceptable_outputs": [
+        "银行行长"
+      ],
+      "error_focus": "多音词读音",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-10",
+      "group": "多音字",
+      "scheme": "full",
+      "key_trace": ["x", "i", "n", "g", "c", "h", "e", "n", "g"],
+      "pinyin": "xing cheng",
+      "intent": "组织者说明天的出差安排，行读 xing。",
+      "acceptable_outputs": [
+        "行程"
+      ],
+      "error_focus": "多音字与同音词",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-11",
+      "group": "多音字",
+      "scheme": "full",
+      "key_trace": ["c", "h", "o", "n", "g", "x", "i", "n", "s", "h", "e", "n", "g", "c", "h", "e", "n", "g"],
+      "pinyin": "chong xin sheng cheng",
+      "intent": "要求同事在失败后重做生成动作，重读 chong。",
+      "acceptable_outputs": [
+        "重新生成"
+      ],
+      "error_focus": "多音字及重音",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-12",
+      "group": "简拼与混合全拼",
+      "scheme": "abbreviated",
+      "key_trace": ["h", "d", "d", "h"],
+      "pinyin": "hui da dian hua",
+      "intent": "给错过来电的同事留简短提醒，记录回拨动作。",
+      "acceptable_outputs": [
+        "回打电话"
+      ],
+      "error_focus": "多路简拼及边界",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-13",
+      "group": "简拼与混合全拼",
+      "scheme": "abbreviated",
+      "key_trace": ["s", "h", "o", "u", "j", "k"],
+      "pinyin": "shou ji qi",
+      "intent": "购物备忘录里用全拼 shou 加简拼 jk 输入手机壳。",
+      "acceptable_outputs": [
+        "手机壳"
+      ],
+      "error_focus": "混合解释竞争",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-14",
+      "group": "简拼与混合全拼",
+      "scheme": "abbreviated",
+      "key_trace": ["s", "h", "a", "n", "g", "f", "j"],
+      "pinyin": "shang fei ji",
+      "intent": "告诉接机的人自己刚登机，第一音节用全拼。",
+      "acceptable_outputs": [
+        "上飞机"
+      ],
+      "error_focus": "混合解释竞争",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-15",
+      "group": "双拼",
+      "scheme": "xiaohe",
+      "key_trace": ["p", "k", "a", "n"],
+      "pinyin": "ping an",
+      "intent": "报平安短消息收尾。",
+      "acceptable_outputs": [
+        "平安"
+      ],
+      "error_focus": "小鹤双拼兼零声母",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-16",
+      "group": "双拼",
+      "scheme": "xiaohe",
+      "key_trace": ["i", "y", "f", "g"],
+      "pinyin": "chun feng",
+      "intent": "按季节为一张春天照片写两个字的标题。",
+      "acceptable_outputs": [
+        "春风"
+      ],
+      "error_focus": "小鹤双拼复合声韵",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-17",
+      "group": "错拼及模糊音",
+      "scheme": "correction",
+      "key_trace": ["p", "a", "i", "o"],
+      "pinyin": "piao",
+      "intent": "回车站消息时手滑交换 i 与 a，希望仍能选择票。",
+      "acceptable_outputs": [
+        "票"
+      ],
+      "error_focus": "单音节邻键顺序纠错",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-18",
+      "group": "错拼及模糊音",
+      "scheme": "correction",
+      "key_trace": ["x", "i", "a", "n", "g", "f", "a"],
+      "pinyin": "xiang fa",
+      "intent": "在纠错开启时正常回复对方案的看法。",
+      "acceptable_outputs": [
+        "想法"
+      ],
+      "error_focus": "干净输入保护",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-19",
+      "group": "错拼及模糊音",
+      "scheme": "fuzzy-nl",
+      "key_trace": ["l", "a", "l", "i"],
+      "pinyin": "na li",
+      "intent": "向同事询问在哪一站下车，首音节按方言 n/l 输入。",
+      "acceptable_outputs": [
+        "哪里"
+      ],
+      "error_focus": "模糊音召回",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-20",
+      "group": "人名及产品名",
+      "scheme": "full",
+      "key_trace": ["x", "u", "c", "h", "e", "n", "g"],
+      "pinyin": "xu cheng",
+      "intent": "为小说人物填设定表，使用虚构语境中的姓名，固定写法。",
+      "acceptable_outputs": [
+        "许澄"
+      ],
+      "error_focus": "同音专名召回",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-21",
+      "group": "人名及产品名",
+      "scheme": "mixed",
+      "key_trace": ["b", "a", "i", "l", "i", "n", "g", "Q", "7"],
+      "pinyin": "bai ling",
+      "intent": "给测试清单写虚构样机名，型号 Q7 保留大小写。",
+      "acceptable_outputs": [
+        "白翎Q7"
+      ],
+      "error_focus": "中英边界及固定型号",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-22",
+      "group": "中英混排",
+      "scheme": "mixed",
+      "key_trace": ["b", "a", "o", "c", "u", "n", "C", "S", "V", "w", "e", "n", "j", "i", "a", "n"],
+      "pinyin": "bao cun wen jian",
+      "intent": "指导同事另存表格，CSV 字样保持大写，可有分词空格。",
+      "acceptable_outputs": [
+        "保存CSV文件",
+        "保存 CSV 文件"
+      ],
+      "error_focus": "拉丁缩写及中英文连接",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-23",
+      "group": "中英混排",
+      "scheme": "mixed",
+      "key_trace": ["t", "i", "a", "n", "d", "a", "o", "E", "T", "A"],
+      "pinyin": "tian dao",
+      "intent": "在工单摘要里填到 ETA 栏，保留字段英文全大写。",
+      "acceptable_outputs": [
+        "填到ETA"
+      ],
+      "error_focus": "末尾英文片段",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-24",
+      "group": "数字、金额、单位、代码和URL",
+      "scheme": "mixed",
+      "key_trace": ["1", "2", "8", ".", "5", "0", "y", "u", "a", "n"],
+      "pinyin": "yuan",
+      "intent": "记录报销总额，金额为 128.50，保留两位小数，可有分隔空格。",
+      "acceptable_outputs": [
+        "128.50元",
+        "128.50 元"
+      ],
+      "error_focus": "金额数字保护",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-25",
+      "group": "数字、金额、单位、代码和URL",
+      "scheme": "mixed",
+      "key_trace": ["j", "i", "n", "g", "z", "h", "o", "n", "g", "2", ".", "7", "5", "k", "g"],
+      "pinyin": "jing zhong",
+      "intent": "抄录包裹净重，保留数值与单位，空格样式可选。",
+      "acceptable_outputs": [
+        "净重2.75kg",
+        "净重 2.75 kg"
+      ],
+      "error_focus": "数字与单位保护",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-26",
+      "group": "数字、金额、单位、代码和URL",
+      "scheme": "mixed",
+      "key_trace": ["c", "h", "a", "x", "u", "n", "Z", "X", "-", "4", "2"],
+      "pinyin": "cha xun",
+      "intent": "在测试台查一个虚构物料编号，保留大写和连字符。",
+      "acceptable_outputs": [
+        "查询ZX-42",
+        "查询 ZX-42"
+      ],
+      "error_focus": "代码原文保护",
+      "review_status": "pending"
+    },
+    {
+      "id": "review-27",
+      "group": "数字、金额、单位、代码和URL",
+      "scheme": "mixed",
+      "key_trace": ["h", "t", "t", "p", "s", ":", "/", "/", "E", "x", "a", "m", "p", "l", "e", ".", "n", "e", "t", ":", "8", "4", "4", "3", "/", "P", "r", "e", "p", "?", "Q", "=", "2", "#", "P", "a", "r", "t"],
+      "pinyin": null,
+      "intent": "保持保留示例域名的地址字节，供离线解析测试。",
+      "acceptable_outputs": [
+        "https://Example.net:8443/Prep?Q=2#Part"
+      ],
+      "error_focus": "URL 大小写、端口和查询保护",
+      "review_status": "pending"
+    }
+  ]
+}
