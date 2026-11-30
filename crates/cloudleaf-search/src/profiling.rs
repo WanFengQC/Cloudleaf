@@ -115,10 +115,68 @@ pub struct Measurement {
     pub calls: u64,
 }
 
+/// 显式剖析中，普通路径评分、比较和物化的操作计数。
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum SearchOperation {
+    ScoreAttempts,
+    FinishScores,
+    StaticFeatureReads,
+    LexicalModelLookups,
+    LexicalMemoHits,
+    WordModelLookups,
+    CharacterModelLookups,
+    RankComparisons,
+    BucketTextComparisons,
+    FinalDedupInputs,
+    ConstructedPaths,
+    CopiedTextBytes,
+    CopiedEntryIndices,
+    CopiedEdgeIndices,
+}
+
+impl SearchOperation {
+    const ALL: [Self; 14] = [
+        Self::ScoreAttempts,
+        Self::FinishScores,
+        Self::StaticFeatureReads,
+        Self::LexicalModelLookups,
+        Self::LexicalMemoHits,
+        Self::WordModelLookups,
+        Self::CharacterModelLookups,
+        Self::RankComparisons,
+        Self::BucketTextComparisons,
+        Self::FinalDedupInputs,
+        Self::ConstructedPaths,
+        Self::CopiedTextBytes,
+        Self::CopiedEntryIndices,
+        Self::CopiedEdgeIndices,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ScoreAttempts => "score_attempts",
+            Self::FinishScores => "finish_scores",
+            Self::StaticFeatureReads => "static_feature_reads",
+            Self::LexicalModelLookups => "lexical_model_lookups",
+            Self::LexicalMemoHits => "lexical_memo_hits",
+            Self::WordModelLookups => "word_model_lookups",
+            Self::CharacterModelLookups => "character_model_lookups",
+            Self::RankComparisons => "rank_comparisons",
+            Self::BucketTextComparisons => "bucket_text_comparisons",
+            Self::FinalDedupInputs => "final_dedup_inputs",
+            Self::ConstructedPaths => "constructed_paths",
+            Self::CopiedTextBytes => "copied_text_bytes",
+            Self::CopiedEntryIndices => "copied_entry_indices",
+            Self::CopiedEdgeIndices => "copied_edge_indices",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Profile {
     phases: BTreeMap<Phase, Measurement>,
     clock_reads: u64,
+    operations: [u64; SearchOperation::ALL.len()],
 }
 
 impl Profile {
@@ -128,6 +186,16 @@ impl Profile {
     pub fn measurements(&self) -> impl Iterator<Item = (&Phase, &Measurement)> {
         self.phases.iter()
     }
+    pub fn operation(&self, operation: SearchOperation) -> u64 {
+        self.operations[operation as usize]
+    }
+
+    pub fn operations(&self) -> impl Iterator<Item = (SearchOperation, u64)> + '_ {
+        SearchOperation::ALL
+            .into_iter()
+            .map(|operation| (operation, self.operation(operation)))
+    }
+
     pub fn clock_reads(&self) -> u64 {
         self.clock_reads
     }
@@ -137,6 +205,8 @@ pub(crate) trait Observer {
     type Stamp;
     fn start(&mut self, phase: Phase) -> Self::Stamp;
     fn stop(&mut self, phase: Phase, stamp: Self::Stamp);
+    #[inline(always)]
+    fn count(&mut self, _operation: SearchOperation, _amount: usize) {}
 }
 
 pub(crate) struct Noop;
@@ -160,6 +230,10 @@ impl Observer for Profile {
         let measurement = self.phases.entry(phase).or_default();
         measurement.nanos += nanos;
         measurement.calls += 1;
+    }
+
+    fn count(&mut self, operation: SearchOperation, amount: usize) {
+        self.operations[operation as usize] += amount as u64;
     }
 }
 

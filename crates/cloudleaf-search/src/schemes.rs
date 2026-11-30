@@ -110,7 +110,21 @@ pub struct SchemeStatistics {
 /// 显式剖析取得的候选格账本，触顶时只统计实际处理的起点和条目。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SchemeGraphDiagnostics {
+    pub state_pops: usize,
+    pub arc_attempts: usize,
+    pub trie_byte_probes: usize,
+    pub trie_arc_matches: usize,
+    pub state_dedup_probes: usize,
+    pub state_dedup_rejections: usize,
     pub dictionary_rows: usize,
+    pub edge_dedup_probes: usize,
+    pub edge_updates: usize,
+    pub cap_proposals: usize,
+    pub initial_rank_entries: usize,
+    pub cap_evictions: usize,
+    pub cap_rejections: usize,
+    pub published_edges: usize,
+    pub published_arc_references: usize,
     pub boundary_rejected: usize,
     pub duplicate_edges: usize,
     pub better_representatives: usize,
@@ -201,8 +215,9 @@ type WordTrace = (InterpretationCost, ArcTrace);
 struct AdmissionRank {
     missing_suffix: bool,
     cost: InterpretationCost,
-    covered: Reverse<usize>,
-    key: WordKey,
+    covered: Reverse<u16>,
+    end: u16,
+    entry: u32,
 }
 
 impl AdmissionRank {
@@ -210,9 +225,15 @@ impl AdmissionRank {
         Self {
             missing_suffix: !suffix[key.0],
             cost: value.0,
-            covered: Reverse(key.0 - start),
-            key,
+            // 音节终点最多 512。词典及用户层的词条数量均在 32 位内。
+            covered: Reverse(u16::try_from(key.0 - start).expect("覆盖范围受输入长度限制")),
+            end: u16::try_from(key.0).expect("终点受输入长度限制"),
+            entry: u32::try_from(key.1).expect("词条索引受词典容量限制"),
         }
+    }
+
+    fn word_key(self) -> WordKey {
+        (usize::from(self.end), self.entry as usize)
     }
 }
 
@@ -244,6 +265,12 @@ impl WordBucket {
             ranks.insert(AdmissionRank::new(start, key, value, suffix));
         }
     }
+}
+
+enum AdmissionOutcome {
+    Added,
+    Replaced,
+    Rejected,
 }
 
 struct AdmissionTable {
@@ -290,9 +317,10 @@ impl AdmissionTable {
         }
     }
 
-    fn admit(&mut self, start: usize, key: WordKey, value: WordTrace) {
-        if self.occupied < self.capacity {
+    fn admit(&mut self, start: usize, key: WordKey, value: WordTrace) -> AdmissionOutcome {
+        let outcome = if self.occupied < self.capacity {
             self.occupied += 1;
+            AdmissionOutcome::Added
         } else {
             let priority = self.priority.get_or_insert_with(|| {
                 self.buckets
@@ -314,23 +342,25 @@ impl AdmissionTable {
             } else if let Some(local) = local.filter(|&(_, worst, _)| arrival < worst) {
                 local
             } else {
-                return;
+                return AdmissionOutcome::Rejected;
             };
             let (_, worst, position) = displaced;
             let bucket = &mut self.buckets[position];
             priority.remove(&displaced);
-            bucket.rows.remove(&worst.key);
+            bucket.rows.remove(&worst.word_key());
             bucket.ranks.as_mut().unwrap().remove(&worst);
             if position == start {
                 bucket.set(start, key, value, &self.suffix);
                 priority.insert(Self::rank(bucket, start).expect("本轮写入了一条边"));
-                return;
+                return AdmissionOutcome::Replaced;
             }
             if let Some(rank) = Self::rank(bucket, position) {
                 priority.insert(rank);
             }
-        }
+            AdmissionOutcome::Replaced
+        };
         self.set(start, key, value);
+        outcome
     }
 
     fn retained_suffix(&self) -> SuffixReachability {
@@ -522,6 +552,9 @@ impl<'a> Lattice<'a> {
             let mut first_seen = DIAGNOSTICS.then(BTreeMap::<WordKey, WordTrace>::new);
             'intersection: while let Some(state) = pending.pop() {
                 visits += 1;
+                if DIAGNOSTICS {
+                    diagnostics.state_pops += 1;
+                }
                 if visits > max_states {
                     graph.budget = Some(Budget::Intersection);
                     break 'starts;
@@ -532,6 +565,9 @@ impl<'a> Lattice<'a> {
                 let arcs = &hypotheses.arcs[start_arc..end_arc];
                 for (offset, (arc, &arc_cost)) in arcs.iter().zip(costs).enumerate() {
                     visits += 1;
+                    if DIAGNOSTICS {
+                        diagnostics.arc_attempts += 1;
+                    }
                     if visits > max_states {
                         graph.budget = Some(Budget::Intersection);
                         break 'starts;
@@ -541,9 +577,12 @@ impl<'a> Lattice<'a> {
                     if cost.edits > max_edits {
                         continue;
                     }
-                    let follow = || {
+                    let mut follow = || {
                         let mut node = state.node;
                         for key in arc.syllable.bytes() {
+                            if DIAGNOSTICS {
+                                diagnostics.trie_byte_probes += 1;
+                            }
                             node = *lexicon.trie[node].next.get(&key)?;
                         }
                         Some(node)
@@ -556,6 +595,9 @@ impl<'a> Lattice<'a> {
                     let Some(node) = target else {
                         continue;
                     };
+                    if DIAGNOSTICS {
+                        diagnostics.trie_arc_matches += 1;
+                    }
                     let trie_node = &lexicon.trie[node];
                     let source_arcs = state.arcs.appended(arc_index);
                     let canonical_len = state.canonical_len + arc.syllable.len();
@@ -586,8 +628,14 @@ impl<'a> Lattice<'a> {
                                 }
                             }
                         }
+                        if DIAGNOSTICS {
+                            diagnostics.edge_dedup_probes += 1;
+                        }
                         if let Some(&previous) = table.buckets[start].rows.get(&key) {
                             if value < previous {
+                                if DIAGNOSTICS {
+                                    diagnostics.edge_updates += 1;
+                                }
                                 table.set(start, key, value);
                             }
                             continue;
@@ -604,7 +652,20 @@ impl<'a> Lattice<'a> {
                                 break 'intersection;
                             }
                         }
-                        table.admit(start, key, value);
+                        if DIAGNOSTICS && table.occupied == config.max_edges {
+                            diagnostics.cap_proposals += 1;
+                            if table.priority.is_none() {
+                                diagnostics.initial_rank_entries = table.occupied;
+                            }
+                        }
+                        let outcome = table.admit(start, key, value);
+                        if DIAGNOSTICS {
+                            match outcome {
+                                AdmissionOutcome::Added => {}
+                                AdmissionOutcome::Replaced => diagnostics.cap_evictions += 1,
+                                AdmissionOutcome::Rejected => diagnostics.cap_rejections += 1,
+                            }
+                        }
                         if admission == SchemeAdmission::ReachableSuffix {
                             table.suffix[start] |= table.suffix[arc.end];
                         }
@@ -618,8 +679,16 @@ impl<'a> Lattice<'a> {
                         boundaries.insert(canonical_len);
                         let value = (cost, source_arcs);
                         let key = (arc.end, node, cost.edits, boundaries);
+                        if DIAGNOSTICS {
+                            diagnostics.state_dedup_probes += 1;
+                        }
                         match seen.entry(key) {
-                            Entry::Occupied(old) if value >= *old.get() => continue,
+                            Entry::Occupied(old) if value >= *old.get() => {
+                                if DIAGNOSTICS {
+                                    diagnostics.state_dedup_rejections += 1;
+                                }
+                                continue;
+                            }
                             Entry::Occupied(mut old) => {
                                 old.insert(value);
                             }
@@ -653,14 +722,20 @@ impl<'a> Lattice<'a> {
             // 旧相交预算只发布处理完整的起点；图边触顶已在内部退出。
             table.buckets[start].rows.clear();
         }
-        if graph.has_reachable_suffix_graph_cap() {
+        // 准入已经结束。释放独立排名索引，再为保留边及解释分配发布空间。
+        if table.priority.take().is_some() {
+            for bucket in &mut table.buckets {
+                drop(bucket.ranks.take());
+            }
+        }
+        let reserve_outgoing = graph.has_reachable_suffix_graph_cap();
+        if reserve_outgoing {
             let interpreted = graph.interpreted.as_mut().unwrap();
             interpreted.retained_suffix = Some(table.retained_suffix());
             // 触顶的逆序图已知保留边数，发布时一次预留对应空间。
             graph.edges.reserve_exact(table.occupied);
             interpreted.evidence.reserve_exact(table.occupied);
         }
-        let reserve_outgoing = graph.has_reachable_suffix_graph_cap();
         for (start, bucket) in table.buckets.into_iter().enumerate() {
             if reserve_outgoing {
                 graph.outgoing[start].reserve_exact(bucket.rows.len());
@@ -683,6 +758,8 @@ impl<'a> Lattice<'a> {
         interpreted.phonetics = hypotheses.arcs;
         interpreted.statistics.intersection_states = visits;
         if DIAGNOSTICS {
+            diagnostics.published_edges = graph.edges.len();
+            diagnostics.published_arc_references = interpreted.source_indices.len();
             interpreted.diagnostics = Some(diagnostics);
         }
         Ok(graph)
@@ -731,6 +808,54 @@ impl<'a> Lattice<'a> {
 mod tests {
     use super::*;
     use cloudleaf_pinyin::PinyinScheme;
+
+    #[test]
+    fn compact_ranks_keep_original_order_across_buckets() {
+        let suffix: Vec<_> = (0..=512).map(|end| end % 3 == 0).collect();
+        let mut ranked = Vec::new();
+        let mut original = Vec::new();
+        for start in [0, 1, 63, 510, 511] {
+            for end in [2, 64, 127, 511, 512]
+                .into_iter()
+                .filter(|&end| end > start)
+            {
+                for entry in [0, 1, 255, 65_536, 5_000_000] {
+                    for edits in [0, 1] {
+                        let cost = InterpretationCost {
+                            edits,
+                            abbreviations: (entry % 7) as u16,
+                            ..InterpretationCost::default()
+                        };
+                        let key = (end, entry);
+                        ranked.push((
+                            AdmissionRank::new(start, key, (cost, ArcTrace::default()), &suffix),
+                            start,
+                        ));
+                        original.push((!suffix[end], cost, Reverse(end - start), key, start));
+                    }
+                }
+            }
+        }
+        ranked.sort_unstable();
+        original.sort_unstable();
+        let projection: Vec<_> = ranked
+            .into_iter()
+            .map(|(rank, start)| {
+                (
+                    rank.missing_suffix,
+                    rank.cost,
+                    Reverse(usize::from(rank.covered.0)),
+                    rank.word_key(),
+                    start,
+                )
+            })
+            .collect();
+        assert_eq!(projection, original);
+        assert!(
+            std::mem::size_of::<AdmissionRank>()
+                < std::mem::size_of::<(bool, InterpretationCost, Reverse<usize>, WordKey)>()
+        );
+    }
 
     fn paths_to_end(rows: &[Vec<WordKey>], start: usize) -> bool {
         if start == rows.len() {

@@ -1,4 +1,4 @@
-use crate::profiling::{Noop, Observer, Phase};
+use crate::profiling::{Noop, Observer, Phase, SearchOperation};
 use crate::{
     BigramModel, Budget, Cancellation, Config, ErrorKind, InterpretationCost, Lattice, Lexicon,
     MatchKind, Method, Ranker, SearchError,
@@ -108,17 +108,21 @@ impl Scorer<'_> {
         self.cancellation.is_some_and(Cancellation::is_cancelled)
     }
 
-    fn lexical_units(&self, edge: usize, id: &str) -> Option<i64> {
+    fn lexical_units<O: Observer>(&self, edge: usize, id: &str, observer: &mut O) -> Option<i64> {
         let model = self.model?;
         let Some(cache) = &self.lexical_cache else {
+            observer.count(SearchOperation::LexicalModelLookups, 1);
             return model.lexical_units(id);
         };
         let cell = &cache[edge];
         let mut units = cell.get();
         if units == i32::MIN {
             // 单条词汇分至多 40 个二进制数量级，负值仅表示缺少观测。
+            observer.count(SearchOperation::LexicalModelLookups, 1);
             units = model.lexical_units(id).map_or(-1, |value| value as i32);
             cell.set(units);
+        } else {
+            observer.count(SearchOperation::LexicalMemoHits, 1);
         }
         (units >= 0).then_some(i64::from(units))
     }
@@ -133,6 +137,8 @@ impl Scorer<'_> {
         let edge = &self.graph.edges[edge_index];
         let entry = &self.lexicon.entries[edge.entry];
         let stamp = observer.start(Phase::Scoring);
+        observer.count(SearchOperation::ScoreAttempts, 1);
+        observer.count(SearchOperation::StaticFeatureReads, 1);
         let mut features = path.features.clone();
         features.interpretation_cost = features
             .interpretation_cost
@@ -141,6 +147,7 @@ impl Scorer<'_> {
             observer.stop(Phase::Scoring, stamp);
             return None;
         }
+        observer.count(SearchOperation::StaticFeatureReads, 2);
         features.user_preference_units += self.lexicon.user_preference(edge.entry);
         let mut score = path.score;
         features.structural_units -= 100;
@@ -168,7 +175,7 @@ impl Scorer<'_> {
             features.missing_frequencies += 1;
         }
         if self.ranker == Ranker::Lexical {
-            if let Some(units) = self.lexical_units(edge_index, &entry.id) {
+            if let Some(units) = self.lexical_units(edge_index, &entry.id, observer) {
                 features.lexical_units += units;
                 features.lexical_observed += 1;
             } else {
@@ -183,6 +190,7 @@ impl Scorer<'_> {
                 .ids
                 .last()
                 .map(|index| self.lexicon.entries[*index].id.as_str());
+            observer.count(SearchOperation::WordModelLookups, 1);
             let units = model.transition(previous, Some(&entry.id));
             features.bigram_units += units;
             score += units;
@@ -190,6 +198,7 @@ impl Scorer<'_> {
         let mut last_character = path.last_character;
         if self.ranker == Ranker::CharacterBigram {
             let model = self.model.unwrap().character.as_ref().unwrap();
+            observer.count(SearchOperation::CharacterModelLookups, 1);
             let entry_score = model.entry(edge.entry);
             let units = model.transition(
                 path.last_character.unwrap_or(crate::character::BOS),
@@ -204,6 +213,7 @@ impl Scorer<'_> {
         observer.stop(Phase::Scoring, stamp);
         // 满桶中严格劣于末项的扩展必被丢弃，先比较借用ID，避免复制整条路径。
         if cutoff.is_some_and(|worst| {
+            observer.count(SearchOperation::RankComparisons, 1);
             features
                 .interpretation_cost
                 .cmp(&worst.features.interpretation_cost)
@@ -237,6 +247,13 @@ impl Scorer<'_> {
         }) {
             return None;
         }
+        observer.count(SearchOperation::ConstructedPaths, 1);
+        observer.count(
+            SearchOperation::CopiedTextBytes,
+            path.text.len() + entry.text.len(),
+        );
+        observer.count(SearchOperation::CopiedEntryIndices, path.ids.len());
+        observer.count(SearchOperation::CopiedEdgeIndices, path.edges.len());
         let mut text = String::with_capacity(path.text.len() + entry.text.len());
         text.push_str(&path.text);
         text.push_str(&entry.text);
@@ -259,6 +276,7 @@ impl Scorer<'_> {
 
     fn finish<O: Observer>(&self, mut path: Path, observer: &mut O) -> Path {
         let stamp = observer.start(Phase::Scoring);
+        observer.count(SearchOperation::FinishScores, 1);
         if let Some(model) = self
             .model
             .filter(|_| matches!(self.ranker, Ranker::Bigram | Ranker::ContextRerank))
@@ -267,11 +285,13 @@ impl Scorer<'_> {
                 .ids
                 .last()
                 .map(|index| self.lexicon.entries[*index].id.as_str());
+            observer.count(SearchOperation::WordModelLookups, 1);
             let units = model.transition(previous, None);
             path.features.bigram_units += units;
             path.score += units;
         }
         if self.ranker == Ranker::CharacterBigram {
+            observer.count(SearchOperation::CharacterModelLookups, 1);
             let units = self
                 .model
                 .unwrap()
@@ -289,7 +309,11 @@ impl Scorer<'_> {
 
 fn retain_unique<O: Observer>(paths: &mut Vec<Path>, k: usize, observer: &mut O, phase: Phase) {
     let stamp = observer.start(phase);
-    paths.sort_by(compare);
+    paths.sort_by(|a, b| {
+        observer.count(SearchOperation::RankComparisons, 1);
+        compare(a, b)
+    });
+    observer.count(SearchOperation::FinalDedupInputs, paths.len());
     let mut texts = std::collections::BTreeSet::new();
     paths.retain(|path| texts.insert(path.text.clone()));
     paths.truncate(k);
@@ -298,7 +322,11 @@ fn retain_unique<O: Observer>(paths: &mut Vec<Path>, k: usize, observer: &mut O,
 
 fn insert_unique<O: Observer>(paths: &mut Vec<Path>, next: Path, k: usize, observer: &mut O) {
     let stamp = observer.start(Phase::BucketSortDedup);
-    if let Some(index) = paths.iter().position(|path| path.text == next.text) {
+    if let Some(index) = paths.iter().position(|path| {
+        observer.count(SearchOperation::BucketTextComparisons, 1);
+        path.text == next.text
+    }) {
+        observer.count(SearchOperation::RankComparisons, 1);
         // 桶始终有序且正文唯一；相等时保留先到路径，含其原edge与features。
         if compare(&next, &paths[index]) != Ordering::Less {
             observer.stop(Phase::BucketSortDedup, stamp);
@@ -306,7 +334,10 @@ fn insert_unique<O: Observer>(paths: &mut Vec<Path>, next: Path, k: usize, obser
         }
         paths.remove(index);
     }
-    let index = paths.partition_point(|path| compare(path, &next) != Ordering::Greater);
+    let index = paths.partition_point(|path| {
+        observer.count(SearchOperation::RankComparisons, 1);
+        compare(path, &next) != Ordering::Greater
+    });
     paths.insert(index, next);
     paths.truncate(k);
     observer.stop(Phase::BucketSortDedup, stamp);
@@ -1493,6 +1524,34 @@ mod bucket_regression {
 
     fn insert(bucket: &mut Vec<Path>, next: Path, k: usize) {
         insert_unique(bucket, next, k, &mut Noop);
+    }
+
+    #[test]
+    fn observation_counts_exactly_one_constructed_position_path() {
+        let lexicon = Lexicon::from_tsv(concat!(
+            "# cloudleaf-lexicon-v2\n",
+            "id\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\n",
+            "n\tni\t你\t7\tmanual\t\tfixture\tn\tMIT\n",
+        ))
+        .unwrap();
+        let config = Config {
+            method: Method::PositionDag,
+            ranker: Ranker::Structural,
+            ..Config::default()
+        };
+        let (result, profile) = crate::profile_query(&lexicon, "ni", &config, None, None);
+        let (graph, result) = result.unwrap();
+        assert_eq!(
+            search_graph(&lexicon, &graph, &config, None, None).unwrap(),
+            result
+        );
+        assert_eq!(result.candidates[0].text, "你");
+        assert_eq!(result.statistics.expansions, 1);
+        assert_eq!(profile.operation(SearchOperation::ScoreAttempts), 1);
+        assert_eq!(profile.operation(SearchOperation::StaticFeatureReads), 3);
+        assert_eq!(profile.operation(SearchOperation::ConstructedPaths), 1);
+        assert_eq!(profile.operation(SearchOperation::CopiedTextBytes), 3);
+        assert_eq!(profile.operation(SearchOperation::FinalDedupInputs), 1);
     }
 
     #[test]

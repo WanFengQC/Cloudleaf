@@ -17,7 +17,7 @@ pub use layer::Entries;
 pub use lexicon::{Entry, FrequencyKind, Lexicon, LexiconMemory, LoadLimits};
 pub use model::{BigramModel, LanguageModelSnapshot, ModelMetadata};
 pub use profiling::{
-    Measurement, Phase, Profile, profile_query, profile_scheme_query,
+    Measurement, Phase, Profile, SearchOperation, profile_query, profile_scheme_query,
     profile_scheme_query_with_admission,
 };
 pub use schemes::{
