@@ -82,6 +82,38 @@ struct Path {
     interpreted: bool,
 }
 
+// 单次查询最多留下一份已清空的物理缓冲；逻辑驻留路径仍由搜索预算计数。
+const POSITION_SPARE_BYTES: usize = 16 * 1024;
+
+#[derive(Default)]
+struct PathBuffers {
+    text: String,
+    ids: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+impl PathBuffers {
+    fn reserved_bytes(&self) -> usize {
+        self.text.capacity()
+            + (self.ids.capacity() + self.edges.capacity()) * std::mem::size_of::<usize>()
+    }
+
+    fn reclaim(&mut self, path: Path) {
+        let mut incoming = Self {
+            text: path.text,
+            ids: path.ids,
+            edges: path.edges,
+        };
+        let bytes = incoming.reserved_bytes();
+        if bytes >= self.reserved_bytes() && bytes <= POSITION_SPARE_BYTES {
+            incoming.text.clear();
+            incoming.ids.clear();
+            incoming.edges.clear();
+            *self = incoming;
+        }
+    }
+}
+
 const WORD_COST: i64 = 100;
 const PREFIX_COST: i64 = 300;
 const FREQUENCY_SCALE: i64 = 10;
@@ -230,6 +262,18 @@ impl Scorer<'_> {
         observer: &mut O,
         transitions: Option<&mut context_pool::CharacterTransitions>,
     ) -> Option<Path> {
+        self.extend_with_buffers(path, edge_index, cutoff, observer, transitions, None)
+    }
+
+    fn extend_with_buffers<O: Observer>(
+        &self,
+        path: &Path,
+        edge_index: usize,
+        cutoff: Option<&Path>,
+        observer: &mut O,
+        transitions: Option<&mut context_pool::CharacterTransitions>,
+        spare: Option<&mut PathBuffers>,
+    ) -> Option<Path> {
         let edge = &self.graph.edges[edge_index];
         let entry = &self.lexicon.entries[edge.entry];
         let stamp = observer.start(Phase::Scoring);
@@ -346,13 +390,52 @@ impl Scorer<'_> {
         );
         observer.count(SearchOperation::CopiedEntryIndices, path.ids.len());
         observer.count(SearchOperation::CopiedEdgeIndices, path.edges.len());
-        let mut text = String::with_capacity(path.text.len() + entry.text.len());
+        let text_len = path.text.len() + entry.text.len();
+        let ids_len = path.ids.len() + 1;
+        let edges_len = path.edges.len() + 1;
+        let (mut text, mut ids, mut edges) = if let Some(spare) = spare {
+            observer.count(
+                SearchOperation::PositionBufferReuses,
+                usize::from(spare.reserved_bytes() != 0),
+            );
+            let PathBuffers {
+                mut text,
+                mut ids,
+                mut edges,
+            } = std::mem::take(spare);
+            observer.count(
+                SearchOperation::PathTextReservations,
+                usize::from(text.capacity() < text_len),
+            );
+            observer.count(
+                SearchOperation::PathEntryReservations,
+                usize::from(ids.capacity() < ids_len),
+            );
+            observer.count(
+                SearchOperation::PathEdgeReservations,
+                usize::from(edges.capacity() < edges_len),
+            );
+            text.reserve_exact(text_len);
+            ids.reserve_exact(ids_len);
+            edges.reserve_exact(edges_len);
+            (text, ids, edges)
+        } else {
+            observer.count(
+                SearchOperation::PathTextReservations,
+                usize::from(text_len != 0),
+            );
+            observer.count(SearchOperation::PathEntryReservations, 1);
+            observer.count(SearchOperation::PathEdgeReservations, 1);
+            (
+                String::with_capacity(text_len),
+                Vec::with_capacity(ids_len),
+                Vec::with_capacity(edges_len),
+            )
+        };
         text.push_str(&path.text);
         text.push_str(&entry.text);
-        let mut ids = Vec::with_capacity(path.ids.len() + 1);
         ids.extend_from_slice(&path.ids);
         ids.push(edge.entry);
-        let mut edges = Vec::with_capacity(path.edges.len() + 1);
         edges.extend_from_slice(&path.edges);
         edges.push(edge_index);
         observer.stop(Phase::PathMaterialize, stamp);
@@ -414,6 +497,16 @@ fn retain_unique<O: Observer>(paths: &mut Vec<Path>, k: usize, observer: &mut O,
 }
 
 fn insert_unique<O: Observer>(paths: &mut Vec<Path>, next: Path, k: usize, observer: &mut O) {
+    insert_unique_with_discard(paths, next, k, observer, drop);
+}
+
+fn insert_unique_with_discard<O: Observer>(
+    paths: &mut Vec<Path>,
+    next: Path,
+    k: usize,
+    observer: &mut O,
+    mut discard: impl FnMut(Path),
+) {
     let stamp = observer.start(Phase::BucketSortDedup);
     let text_stamp = observer.start(Phase::TextDedup);
     let duplicate = paths.iter().position(|path| {
@@ -426,16 +519,19 @@ fn insert_unique<O: Observer>(paths: &mut Vec<Path>, next: Path, k: usize, obser
         // 桶始终有序且正文唯一；相等时保留先到路径，含其原edge与features。
         if compare(&next, &paths[index]) != Ordering::Less {
             observer.stop(Phase::BucketSortDedup, stamp);
+            discard(next);
             return;
         }
-        paths.remove(index);
+        discard(paths.remove(index));
     }
     let index = paths.partition_point(|path| {
         observer.count(SearchOperation::RankComparisons, 1);
         compare(path, &next) != Ordering::Greater
     });
     paths.insert(index, next);
-    paths.truncate(k);
+    if paths.len() > k {
+        discard(paths.pop().unwrap());
+    }
     observer.stop(Phase::BucketSortDedup, stamp);
 }
 
@@ -643,7 +739,7 @@ fn interpreted_dynamic<O: Observer>(
         .collect()
 }
 
-fn position_dynamic<O: Observer, const USE_BOUND: bool>(
+fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool>(
     scorer: &Scorer<'_>,
     config: &Config,
     stats: &mut Statistics,
@@ -653,6 +749,7 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool>(
     // 仅无历史评分可合并最后词条状态；相同位置具有相同后缀集合和后续增分。
     let positions = scorer.graph.letters.len() + 1;
     let suffix = scorer.graph.retained_suffix();
+    let mut spare = PathBuffers::default();
     let mut states: Vec<Vec<Path>> = vec![Vec::new(); positions];
     states[0].push(Path::default());
     let mut resident = 1;
@@ -690,10 +787,27 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool>(
                     continue;
                 }
                 let unchecked_cutoff = if USE_BOUND { None } else { cutoff };
-                if let Some(next) = scorer.extend(&path, *edge_index, unchecked_cutoff, observer) {
-                    insert_unique(bucket, next, k, observer);
+                let next = scorer.extend_with_buffers(
+                    &path,
+                    *edge_index,
+                    unchecked_cutoff,
+                    observer,
+                    None,
+                    RECYCLE.then_some(&mut spare),
+                );
+                if let Some(next) = next {
+                    if RECYCLE {
+                        insert_unique_with_discard(bucket, next, k, observer, |path| {
+                            spare.reclaim(path);
+                        });
+                    } else {
+                        insert_unique(bucket, next, k, observer);
+                    }
                 }
                 resident = resident + bucket.len() - old;
+            }
+            if RECYCLE {
+                spare.reclaim(path);
             }
             resident -= 1;
         }
@@ -1555,7 +1669,13 @@ pub(crate) fn search_controlled_observed<O: Observer>(
         interpreted_character_exact(&scorer, config, &mut statistics, k, observer)
     } else if config.method == Method::PositionDag && graph.max_edit_cost() == 0 {
         // 无历史评分、无编辑记账时，每个位置只有一个桶。仍按逐弧来源比较。
-        position_dynamic::<_, true>(&scorer, config, &mut statistics, k, observer)
+        position_dynamic::<_, true, { cfg!(feature = "position-recycle-research") }>(
+            &scorer,
+            config,
+            &mut statistics,
+            k,
+            observer,
+        )
     } else if graph.is_interpreted() || lexicon.has_user_preferences() {
         interpreted_dynamic(&scorer, config, &mut statistics, k, observer)
     } else if config.method == Method::ExactDag && config.ranker == Ranker::CharacterBigram {
@@ -1717,29 +1837,40 @@ mod bucket_regression {
                         let mut legacy = Statistics::default();
                         let mut bounded = Statistics::default();
                         let mut profile = crate::Profile::default();
-                        let expected = position_dynamic::<_, false>(
+                        let expected = position_dynamic::<_, false, false>(
                             &scorer,
                             &config,
                             &mut legacy,
                             k,
                             &mut Noop,
                         );
-                        let actual = position_dynamic::<_, true>(
+                        let actual = position_dynamic::<_, true, false>(
                             &scorer,
                             &config,
                             &mut bounded,
                             k,
                             &mut profile,
                         );
+                        let mut recycled = Statistics::default();
+                        let reused = position_dynamic::<_, true, true>(
+                            &scorer,
+                            &config,
+                            &mut recycled,
+                            k,
+                            &mut Noop,
+                        );
                         assert_eq!(legacy, bounded, "{input}/{ranker:?}/{k}");
-                        assert_eq!(expected.len(), actual.len(), "{input}/{ranker:?}/{k}");
-                        for (a, b) in expected.iter().zip(&actual) {
-                            assert_eq!(a.text, b.text);
-                            assert_eq!(a.ids, b.ids);
-                            assert_eq!(a.edges, b.edges);
-                            assert_eq!(a.score, b.score);
-                            assert_eq!(a.features, b.features);
-                            assert_eq!(a.interpreted, b.interpreted);
+                        assert_eq!(legacy, recycled, "{input}/{ranker:?}/{k}");
+                        for candidates in [&actual, &reused] {
+                            assert_eq!(expected.len(), candidates.len(), "{input}/{ranker:?}/{k}");
+                            for (a, b) in expected.iter().zip(candidates) {
+                                assert_eq!(a.text, b.text);
+                                assert_eq!(a.ids, b.ids);
+                                assert_eq!(a.edges, b.edges);
+                                assert_eq!(a.score, b.score);
+                                assert_eq!(a.features, b.features);
+                                assert_eq!(a.interpreted, b.interpreted);
+                            }
                         }
                         let excluded = profile.operation(SearchOperation::PositionSafelyExcluded);
                         observed_exclusions += excluded;
@@ -1757,6 +1888,106 @@ mod bucket_regression {
             }
         }
         assert!(observed_exclusions > 0);
+    }
+
+    #[test]
+    fn position_spare_has_a_physical_bound_and_never_retains_content() {
+        let mut spare = PathBuffers::default();
+        spare.reclaim(path("实际候选", 5, &[1, 2], 2));
+        let reserved = spare.reserved_bytes();
+        assert!(reserved > 0);
+        assert!(spare.text.is_empty() && spare.ids.is_empty() && spare.edges.is_empty());
+        spare.reclaim(Path {
+            text: String::with_capacity(POSITION_SPARE_BYTES + 1),
+            ..Default::default()
+        });
+        assert_eq!(spare.reserved_bytes(), reserved);
+        spare.reclaim(Path::default());
+        assert_eq!(spare.reserved_bytes(), reserved);
+    }
+
+    #[cfg(feature = "position-recycle-research")]
+    #[test]
+    fn recycling_matches_reference_avoids_allocations_and_cancels_active_search() {
+        const TEXT: &str = concat!(
+            "# cloudleaf-lexicon-v2\n",
+            "id\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\n",
+            "a\tni\t你\t3\tmanual\t\tfixture\ta\tMIT\n",
+            "b\tni\t尼\t7\tmanual\t\tfixture\tb\tMIT\n",
+            "c\thao\t好\t10\tmanual\t\tfixture\tc\tMIT\n",
+            "d\thao\t号\t20\tmanual\t\tfixture\td\tMIT\n",
+            "e\tni hao\t你好\t6\tmanual\t\tfixture\te\tMIT\n",
+            "f\tni hao\t你好\t6\tmanual\t\tfixture\tf\tMIT\n",
+        );
+        let config = Config {
+            method: Method::PositionDag,
+            output_k: 3,
+            ..Config::default()
+        };
+        let lexicon = Lexicon::from_tsv(TEXT).unwrap();
+        let input = "nihaonihaonihao";
+        let (observed, totals) = crate::profile_query(&lexicon, input, &config, None, None);
+        let (graph, result) = observed.unwrap();
+        let reference = search_graph(
+            &lexicon,
+            &graph,
+            &Config {
+                method: Method::Reference,
+                ..config.clone()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(result.guaranteed && reference.guaranteed);
+        assert_eq!(result.candidates, reference.candidates);
+        assert_eq!(result.raw_fallback, reference.raw_fallback);
+        assert!(totals.operation(SearchOperation::PositionBufferReuses) > 0);
+        let materialized = totals.operation(SearchOperation::ConstructedPaths);
+        for metric in [
+            SearchOperation::PathTextReservations,
+            SearchOperation::PathEntryReservations,
+            SearchOperation::PathEdgeReservations,
+        ] {
+            assert!(totals.operation(metric) < materialized, "{metric:?}");
+        }
+
+        struct CancelDuringReuse<'a> {
+            cancellation: &'a Cancellation,
+            count: usize,
+        }
+        impl Observer for CancelDuringReuse<'_> {
+            type Stamp = ();
+            fn start(&mut self, _: Phase) {}
+            fn stop(&mut self, _: Phase, _: ()) {}
+            fn count(&mut self, operation: SearchOperation, amount: usize) {
+                if operation == SearchOperation::PositionBufferReuses && amount > 0 {
+                    self.count += amount;
+                    self.cancellation.cancel();
+                }
+            }
+        }
+        let control = Cancellation::default();
+        let mut observer = CancelDuringReuse {
+            cancellation: &control,
+            count: 0,
+        };
+        let error = search_controlled_observed(
+            &lexicon,
+            &graph,
+            &config,
+            None,
+            None,
+            Some(&control),
+            &mut observer,
+        )
+        .unwrap_err();
+        assert_eq!(observer.count, 1);
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert_eq!(
+            search_graph(&lexicon, &graph, &config, None, None).unwrap(),
+            result
+        );
     }
 
     #[test]

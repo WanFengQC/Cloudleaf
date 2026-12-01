@@ -612,3 +612,93 @@ fn realtime_deep_is_single_use_cancelled_and_explicitly_published() {
     );
     assert!(engine.prepare_deep_candidates().is_err());
 }
+
+#[test]
+fn researched_fusion_protects_ordinary_ids_by_revision_and_commits_later_page() {
+    use cloudleaf_input::{ExperimentalStrategy, LightweightRerank};
+    use cloudleaf_search::{Cancellation, augmentation::DeepFusion};
+    let (snapshot, lexical) = fixtures(true);
+    let source = format!(
+        "# cloudleaf-language-v1\nlexicon_sha256\t{}\nsource_sha256\t{}\nsource_id\tmechanical\nlicense_id\tMIT\ntokenization\tunicode-scalar-v1\nusage\tmechanical\nkind\tcharacter_bigram\ntraining_split\ttrain\nprevious\tnext\tcount\n<bos>\t甲\t100\n<bos>\t乙\t1\n甲\t<eos>\t100\n乙\t<eos>\t1\n",
+        snapshot.version(),
+        "a".repeat(64)
+    );
+    let character =
+        Arc::new(LanguageSnapshot::from_verified_tsv(&source, &hash(&source), &snapshot).unwrap());
+    for policy in [
+        DeepFusion::Protected,
+        DeepFusion::Evidence,
+        DeepFusion::Adaptive,
+    ] {
+        let mut engine = InputEngine::with_language(
+            snapshot.clone(),
+            Config {
+                output_k: 1,
+                ..cfg()
+            },
+            lexical.clone(),
+            None,
+            InputConfig {
+                page_size: 1,
+                max_candidates: 2,
+            },
+        )
+        .unwrap();
+        engine
+            .configure_experimental_strategy(ExperimentalStrategy::Realtime {
+                character: character.clone(),
+                rerank: LightweightRerank::Confidence,
+            })
+            .unwrap();
+        engine.handle(InputEvent::Activate);
+        for ch in "ma".chars() {
+            engine.handle(InputEvent::Key(Key::Char(ch)));
+        }
+        let ordinary = engine.frame();
+        assert_eq!(ordinary.candidates[0].text, "乙");
+        let cancellation = Cancellation::default();
+        let ready = engine
+            .prepare_deep_candidates()
+            .unwrap()
+            .compute_with_fusion(&cancellation, policy)
+            .unwrap();
+        assert_eq!(ready.fusion_diagnostic().unwrap().protected, 1);
+        assert_eq!(engine.frame(), ordinary);
+        let published = engine
+            .publish_deep_candidates(ordinary.revision, &ready)
+            .unwrap();
+        assert_eq!(published.candidates.len(), 2);
+        assert_eq!(published.candidates[0].text, "乙");
+        assert_eq!(published.candidates[1].text, "甲");
+        assert_ne!(published.candidates[0].id, ordinary.candidates[0].id);
+        assert_eq!(
+            engine
+                .select_candidate(ordinary.revision, &ordinary.candidates[0].id)
+                .error
+                .unwrap()
+                .code,
+            ErrorCode::StaleCandidate
+        );
+        assert!(
+            !engine
+                .handle(InputEvent::Key(Key::PageDown))
+                .frame
+                .candidates
+                .is_empty()
+        );
+        let page = engine.frame();
+        assert_eq!(page.page_start, 1);
+        let selected = engine
+            .select_candidate(page.revision, &page.candidates[1].id)
+            .commit
+            .unwrap();
+        assert_eq!(selected.text, "甲");
+        assert!(engine.pending_selection().is_none());
+        assert!(
+            engine
+                .handle(InputEvent::CommitSucceeded { id: selected.id })
+                .error
+                .is_none()
+        );
+    }
+}

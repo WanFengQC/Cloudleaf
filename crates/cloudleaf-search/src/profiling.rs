@@ -161,10 +161,14 @@ pub enum SearchOperation {
     RescueEdgeVisits,
     FusionComparisons,
     FusionBodyProbes,
+    PathTextReservations,
+    PathEntryReservations,
+    PathEdgeReservations,
+    PositionBufferReuses,
 }
 
 impl SearchOperation {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 29] = [
         Self::ScoreAttempts,
         Self::FinishScores,
         Self::StaticFeatureReads,
@@ -190,6 +194,10 @@ impl SearchOperation {
         Self::RescueEdgeVisits,
         Self::FusionComparisons,
         Self::FusionBodyProbes,
+        Self::PathTextReservations,
+        Self::PathEntryReservations,
+        Self::PathEdgeReservations,
+        Self::PositionBufferReuses,
     ];
 
     pub fn name(self) -> &'static str {
@@ -219,6 +227,10 @@ impl SearchOperation {
             Self::RescueEdgeVisits => "rescue_edge_visits",
             Self::FusionComparisons => "fusion_comparisons",
             Self::FusionBodyProbes => "fusion_body_probes",
+            Self::PathTextReservations => "path_text_reservations",
+            Self::PathEntryReservations => "path_entry_reservations",
+            Self::PathEdgeReservations => "path_edge_reservations",
+            Self::PositionBufferReuses => "position_buffer_reuses",
         }
     }
 }

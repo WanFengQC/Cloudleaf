@@ -646,6 +646,7 @@ pub(crate) struct SentenceBackend {
     left_word: Option<String>,
     scheme: cloudleaf_pinyin::SchemeConfig,
     transitions: cloudleaf_search::TransitionCache,
+    prefix_cache: Option<Box<cloudleaf_pinyin::PrefixInterpretationCache>>,
     capture_deep: bool,
     deep_owner: Option<Arc<()>>,
     pub(crate) profile_candidates: bool,
@@ -711,6 +712,7 @@ impl SentenceBackend {
             left_word,
             scheme: cloudleaf_pinyin::SchemeConfig::default(),
             transitions,
+            prefix_cache: None,
             capture_deep: true,
             deep_owner: None,
             profile_candidates: false,
@@ -773,6 +775,7 @@ impl SentenceBackend {
             matches!(strategy, ExperimentalStrategy::Realtime { .. }).then(|| Arc::new(()));
         self.experiment = strategy;
         self.prepared_deep = None;
+        self.clear_prefix_cache();
         Ok(())
     }
 
@@ -824,6 +827,7 @@ impl SentenceBackend {
         replacement
             .transitions
             .set_enabled(self.transitions.is_enabled());
+        replacement.set_prefix_enabled(self.prefix_cache.is_some());
         Ok(replacement)
     }
 
@@ -852,6 +856,7 @@ impl SentenceBackend {
         replacement
             .transitions
             .set_enabled(self.transitions.is_enabled());
+        replacement.set_prefix_enabled(self.prefix_cache.is_some());
         Ok(replacement)
     }
 
@@ -883,6 +888,7 @@ impl SentenceBackend {
         replacement
             .transitions
             .set_enabled(self.transitions.is_enabled());
+        replacement.set_prefix_enabled(self.prefix_cache.is_some());
         Ok(replacement)
     }
 
@@ -924,6 +930,25 @@ impl SentenceBackend {
     pub(crate) fn clear_cache(&mut self) {
         self.transitions.clear();
         self.prepared_deep = None;
+        self.clear_prefix_cache();
+    }
+
+    pub(crate) fn set_prefix_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.prefix_cache = None;
+        } else if self.prefix_cache.is_none() {
+            self.prefix_cache = Some(Box::default());
+        }
+    }
+
+    pub(crate) fn clear_prefix_cache(&mut self) {
+        if let Some(cache) = &mut self.prefix_cache {
+            cache.clear();
+        }
+    }
+
+    pub(crate) fn prefix_statistics(&self) -> Option<cloudleaf_pinyin::PrefixCacheStatistics> {
+        self.prefix_cache.as_deref().map(|cache| cache.statistics())
     }
 
     pub(crate) fn cache_statistics(&self) -> cloudleaf_search::TransitionCacheStatistics {
@@ -953,8 +978,12 @@ impl SentenceBackend {
         &mut self,
         input: &str,
         revision: u64,
+        end_cursor: bool,
     ) -> (Vec<Candidate>, SearchDiagnostic) {
-        self.query_with_config(input, revision, None)
+        if !end_cursor {
+            self.clear_prefix_cache();
+        }
+        self.query_with_config(input, revision, None, end_cursor)
     }
 
     pub(crate) fn query_mixed(
@@ -963,6 +992,7 @@ impl SentenceBackend {
         revision: u64,
         frame_limit: usize,
     ) -> mixed::Output {
+        self.clear_prefix_cache();
         let (input, punctuation) = mixed::body_and_punctuation(raw);
         if mixed::protected(raw) {
             return mixed::Output::literal(raw, None);
@@ -988,7 +1018,8 @@ impl SentenceBackend {
         match plan {
             mixed::Plan::Literal => mixed::Output::literal(raw, None),
             mixed::Plan::Chinese => {
-                let (mut candidates, mut diagnostic) = self.query(input, revision);
+                let (mut candidates, mut diagnostic) =
+                    self.query_with_config(input, revision, None, false);
                 if candidates.is_empty() {
                     diagnostic.raw_input = raw.into();
                     return mixed::Output::literal(raw, Some(diagnostic));
@@ -1037,8 +1068,12 @@ impl SentenceBackend {
                         diagnostic.statistics = statistics;
                         return mixed::Output::literal(raw, Some(diagnostic));
                     }
-                    let (candidates, subquery) =
-                        self.query_with_config(&raw[span.clone()], revision, Some(&remaining));
+                    let (candidates, subquery) = self.query_with_config(
+                        &raw[span.clone()],
+                        revision,
+                        Some(&remaining),
+                        false,
+                    );
                     statistics.graph_edges += subquery.statistics.graph_edges;
                     statistics.expansions += subquery.statistics.expansions;
                     statistics.beam_pruned += subquery.statistics.beam_pruned;
@@ -1109,22 +1144,38 @@ impl SentenceBackend {
         input: &str,
         revision: u64,
         limited: Option<&Config>,
+        allow_prefix: bool,
     ) -> (Vec<Candidate>, SearchDiagnostic) {
         let mut diagnostic = self.empty_diagnostic(input, revision);
         let config = limited.unwrap_or(&self.config);
         let started = self.profile_candidates.then(Instant::now);
-        let graph =
-            if limited.is_some() || self.scheme.is_default() || !self.transitions.is_enabled() {
-                Lattice::build_with_scheme(&self.snapshot.lexicon, input, config, &self.scheme)
-            } else {
-                Lattice::build_with_scheme_cached(
-                    &self.snapshot.lexicon,
-                    input,
-                    config,
-                    &self.scheme,
-                    &mut self.transitions,
-                )
-            };
+        let graph = if allow_prefix
+            && limited.is_none()
+            && let Some(prefix) = &mut self.prefix_cache
+        {
+            let transitions = self
+                .transitions
+                .is_enabled()
+                .then_some(&mut self.transitions);
+            Lattice::build_with_scheme_prefix(
+                &self.snapshot.lexicon,
+                input,
+                config,
+                &self.scheme,
+                transitions,
+                prefix,
+            )
+        } else if limited.is_some() || self.scheme.is_default() || !self.transitions.is_enabled() {
+            Lattice::build_with_scheme(&self.snapshot.lexicon, input, config, &self.scheme)
+        } else {
+            Lattice::build_with_scheme_cached(
+                &self.snapshot.lexicon,
+                input,
+                config,
+                &self.scheme,
+                &mut self.transitions,
+            )
+        };
         let graph = match graph {
             Ok(graph) => graph,
             Err(error) => {

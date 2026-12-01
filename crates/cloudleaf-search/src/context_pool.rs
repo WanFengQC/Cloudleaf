@@ -222,6 +222,7 @@ fn character_paths<O: Observer>(
     result: &mut CharacterPool,
     observer: &mut O,
     mut transitions: Option<&mut CharacterTransitions>,
+    word_evidence: &[Option<i64>],
 ) -> Vec<Path> {
     let end = scorer.graph.letters().len();
     let mut buckets: Vec<Vec<Path>> = (0..end).map(|_| Vec::new()).collect();
@@ -247,7 +248,8 @@ fn character_paths<O: Observer>(
                 if !resident_allowed(&mut result.work, resident + 1, config) {
                     return complete;
                 }
-                let cutoff = (reject_before_materializing
+                let cutoff = (word_evidence.is_empty()
+                    && reject_before_materializing
                     && target != end
                     && buckets[target].len() == config.beam_width
                     && prefix
@@ -258,7 +260,7 @@ fn character_paths<O: Observer>(
                         <= scorer.graph.max_edit_cost())
                 .then(|| buckets[target].last().unwrap());
                 // 使用同一比较规则排除严格较差的记录；句末 EOS 评分仍完整执行。
-                let Some(next) = scorer.extend_observed(
+                let Some(mut next) = scorer.extend_observed(
                     &prefix,
                     edge,
                     cutoff,
@@ -270,6 +272,9 @@ fn character_paths<O: Observer>(
                     observer.count(SearchOperation::CharacterWidthRejections, rejected);
                     continue;
                 };
+                if let Some(evidence) = word_evidence.get(edge) {
+                    apply_word_evidence(&mut next, *evidence);
+                }
                 let target_bucket = if target == end {
                     &mut complete
                 } else {
@@ -307,6 +312,7 @@ pub fn research_character_pool(
         false,
         &mut Noop,
         None,
+        None,
     )
 }
 
@@ -320,6 +326,7 @@ pub(super) fn bounded_character_pool<O: Observer>(
     reject_before_materializing: bool,
     observer: &mut O,
     transitions: Option<&mut CharacterTransitions>,
+    lexical: Option<&BigramModel>,
 ) -> Result<CharacterPool, SearchError> {
     cancellation.check()?;
     let model = bindings(graph, config, character)?;
@@ -330,6 +337,17 @@ pub(super) fn bounded_character_pool<O: Observer>(
         observer.stop(Phase::SuffixReachability, suffix);
         let reachable = reachable?;
         if reachable.first() == Some(&true) {
+            let word_evidence = word_evidence(
+                graph,
+                config,
+                lexical,
+                &mut result.work,
+                cancellation,
+                observer,
+            )?;
+            if result.work.budget.is_some() {
+                return Ok(result);
+            }
             let scorer = Scorer {
                 lexicon: graph.lexicon,
                 graph,
@@ -349,6 +367,7 @@ pub(super) fn bounded_character_pool<O: Observer>(
                 &mut result,
                 observer,
                 transitions,
+                &word_evidence,
             );
             observer.stop(Phase::CharacterTraversal, traversal);
             let materialize = observer.start(Phase::Materialize);
@@ -374,6 +393,46 @@ pub(super) fn bounded_character_pool<O: Observer>(
         && result.work.beam_pruned == 0
         && result.width_cutoff_rejections == 0;
     Ok(result)
+}
+
+/// 词级观测是一项额外证据，不把词频缺失值解释成低频。
+pub(super) fn word_evidence<O: Observer>(
+    graph: &Lattice<'_>,
+    config: &Config,
+    lexical: Option<&BigramModel>,
+    work: &mut Statistics,
+    cancellation: &Cancellation,
+    observer: &mut O,
+) -> Result<Vec<Option<i64>>, SearchError> {
+    let Some(model) = lexical.filter(|model| model.has_lexical_signal()) else {
+        return Ok(Vec::new());
+    };
+    let mut evidence = Vec::with_capacity(graph.edges().len());
+    for edge in graph.edges() {
+        cancellation.check()?;
+        if !expand_allowed(work, config) {
+            return Ok(Vec::new());
+        }
+        let term = &graph.lexicon.entries[edge.entry];
+        observer.count(SearchOperation::LexicalModelLookups, 1);
+        // 只给明确收录的多字词提供有限权重，避免逐字切分累积正分。
+        let units = model
+            .lexical_units(&term.id)
+            .filter(|_| term.text.chars().nth(1).is_some());
+        evidence.push(units);
+    }
+    Ok(evidence)
+}
+
+pub(super) fn apply_word_evidence(path: &mut Path, evidence: Option<i64>) {
+    match evidence {
+        Some(units) => {
+            path.features.lexical_observed += 1;
+            path.features.lexical_units += units;
+            path.score += units / 4;
+        }
+        None => path.features.lexical_missing += 1,
+    }
 }
 
 fn display_ranks(lexical: &[Candidate], character: &[Candidate]) -> Vec<FusionRank> {
@@ -535,6 +594,7 @@ mod cancellation_tests {
             true,
             &mut observer,
             Some(&mut CharacterTransitions::default()),
+            None,
         );
         assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
         assert_eq!(observer.visits, 1);

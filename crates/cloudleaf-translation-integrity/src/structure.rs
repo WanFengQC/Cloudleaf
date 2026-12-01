@@ -42,6 +42,13 @@ pub(crate) fn append_findings(
         named_labels(source.0, chinese),
         named_labels(output.0, !chinese),
     ];
+    if let (Some((earlier, later, left)), Some((other_earlier, other_later, right))) = (
+        temporal_order(source.0, &labels[0], chinese),
+        temporal_order(output.0, &labels[1], !chinese),
+    ) && (earlier, later) == (other_later, other_earlier)
+    {
+        findings.push(uncertain(Kind::TemporalOrder, left, Some(right)));
+    }
     if condition.is_some()
         && distinct_labels(&labels[0]) >= 2
         && let Some(label) = labels[0]
@@ -151,6 +158,14 @@ fn markers(chinese: bool) -> Markers {
             &["如果", "倘若", "除非", "假如", "若"],
             &["否则", "不然", "否則"],
             &[
+                "先于",
+                "先於",
+                "早于",
+                "早於",
+                "晚于",
+                "晚於",
+                "后于",
+                "後於",
                 "到达后",
                 "抵达后",
                 "完成后",
@@ -257,6 +272,39 @@ fn prefix_len(text: &str, word: &str) -> Option<usize> {
 struct Label {
     key: u8,
     span: Range<usize>,
+}
+
+fn temporal_order(text: &str, labels: &[Label], chinese: bool) -> Option<(u8, u8, Range<usize>)> {
+    let [a, b] = labels else { return None };
+    // 只读独立的双标签关系，避免把从句、否定或一般叙述当成可对齐的顺序断言。
+    if a.key == b.key
+        || !text[..a.span.start].trim().is_empty()
+        || !text[b.span.end..]
+            .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '.' | '。' | '!' | '！'))
+            .is_empty()
+    {
+        return None;
+    }
+    let marker = text[a.span.end..b.span.start].trim();
+    let (before, after): (&[&str], &[&str]) = if chinese {
+        (
+            &["先于", "先於", "早于", "早於"],
+            &["晚于", "晚於", "后于", "後於"],
+        )
+    } else {
+        (
+            &["comes before", "runs before"],
+            &["comes after", "runs after"],
+        )
+    };
+    let span = a.span.start..b.span.end;
+    if before.iter().any(|word| marker.eq_ignore_ascii_case(word)) {
+        Some((a.key, b.key, span))
+    } else if after.iter().any(|word| marker.eq_ignore_ascii_case(word)) {
+        Some((b.key, a.key, span))
+    } else {
+        None
+    }
 }
 
 fn named_labels(text: &str, chinese: bool) -> Vec<Label> {

@@ -3,7 +3,7 @@ use cloudleaf_input::{
     CorrectionConfig, ExperimentalStrategy, FuzzyDirection, FuzzyPair, FuzzyRule, InputConfig,
     InputEngine, LanguageSnapshot, LightweightRerank, PinyinScheme, SchemeConfig, SearchSnapshot,
 };
-use cloudleaf_search::{Cancellation, Config, Method, Ranker};
+use cloudleaf_search::{Cancellation, Config, Method, Ranker, augmentation::DeepFusion};
 use cloudleaf_types::{InputEvent, Key};
 use std::time::Instant;
 use std::{error::Error, sync::Arc};
@@ -78,6 +78,27 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
             ),
             (
+                "deep-protected",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Confidence,
+                },
+            ),
+            (
+                "deep-evidence",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Confidence,
+                },
+            ),
+            (
+                "deep-adaptive",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Confidence,
+                },
+            ),
+            (
                 "context",
                 ExperimentalStrategy::Context {
                     character: character.clone(),
@@ -99,9 +120,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
             ),
         ] {
+            let policy = match label {
+                "deep-protected" => Some(DeepFusion::Protected),
+                "deep-evidence" => Some(DeepFusion::Evidence),
+                "deep-adaptive" => Some(DeepFusion::Adaptive),
+                _ => None,
+            };
             if match selector {
-                Some(mode) => mode != "all" && mode != label,
-                None => matches!(label, "fast-character" | "fast-confidence" | "deep"),
+                Some("all") => policy.is_some(),
+                Some("round36") => policy.is_none() && !matches!(label, "stable" | "deep"),
+                Some(mode) => mode != label,
+                None => {
+                    policy.is_some()
+                        || matches!(label, "fast-character" | "fast-confidence" | "deep")
+                }
             } {
                 continue;
             }
@@ -184,7 +216,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     println!("KEY\t{id}\t{label}\t{offset}\t{elapsed}\t0\t0\t0\tNone\t0\t0");
                 }
             }
-            if label == "deep" {
+            if label == "deep" || policy.is_some() {
                 let before = engine.frame();
                 let start = Instant::now();
                 match engine.prepare_deep_candidates() {
@@ -192,7 +224,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                         let prepared = start.elapsed().as_nanos();
                         let bytes = request.estimated_bytes();
                         let start = Instant::now();
-                        let output = request.compute(&Cancellation::default())?;
+                        let cancellation = Cancellation::default();
+                        let output = if let Some(policy) = policy {
+                            request.compute_with_fusion(&cancellation, policy)?
+                        } else {
+                            request.compute(&cancellation)?
+                        };
                         let finished = start.elapsed().as_nanos();
                         assert_eq!(engine.frame(), before);
                         let mark = output.diagnostic();
@@ -204,6 +241,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                             mark.work.resident_high_water,
                             output.is_publishable()
                         );
+                        if let Some(trace) = output.fusion_diagnostic() {
+                            println!(
+                                "FUSION\t{id}\t{label}\t{}\t{:?}\t{}\t{}",
+                                trace.protected,
+                                trace.mixed,
+                                trace.mixed_work.expansions,
+                                trace.mixed_work.resident_high_water
+                            );
+                        }
                         if output.is_publishable() {
                             let start = Instant::now();
                             let updated =
@@ -276,8 +322,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             let Some(rank) = choice else {
                 continue;
             };
+            let candidate = &frame.candidates[rank];
+            let mut selection = frame.clone();
+            if policy.is_some() {
+                while rank >= selection.page_start.saturating_add(selection.page_size) {
+                    let previous = selection.page_start;
+                    selection = engine.handle(InputEvent::Key(Key::PageDown)).frame;
+                    assert!(selection.page_start > previous);
+                }
+                assert_eq!(selection.candidates[rank].id, candidate.id);
+                println!(
+                    "SELECT_PAGE\t{id}\t{label}\t{}\t{}",
+                    rank + 1,
+                    selection.page_start
+                );
+            }
             let start = Instant::now();
-            let selected = engine.select_candidate(frame.revision, &frame.candidates[rank].id);
+            let selected = engine.select_candidate(selection.revision, &candidate.id);
             let select_elapsed = start.elapsed().as_nanos();
             let request = selected.commit.ok_or("固定候选应该生成提交请求")?;
             let learning = engine.pending_selection().is_some();

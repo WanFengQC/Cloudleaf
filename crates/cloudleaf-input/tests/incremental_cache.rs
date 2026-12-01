@@ -174,3 +174,54 @@ fn user_revision_preference_model_and_resource_changes_cannot_reuse_old_candidat
     event(&mut on, &mut off, InputEvent::Key(Key::Escape));
     assert_eq!(on.search_cache_statistics().unwrap().resident_entries, 0);
 }
+
+#[test]
+fn prefix_reuse_preserves_frames_and_is_invalidated_by_edit_focus_and_resources() {
+    let (mut on, mut off) = pair();
+    assert!(on.prefix_interpretation_statistics().is_none());
+    let scheme = SchemeConfig {
+        scheme: PinyinScheme::AbbreviatedPinyin,
+        ..Default::default()
+    };
+    on.set_prefix_interpretation_enabled(true);
+    on.reconfigure_scheme(scheme.clone()).unwrap();
+    off.reconfigure_scheme(scheme).unwrap();
+    event(&mut on, &mut off, InputEvent::Activate);
+    for ch in "nihaonihao".chars() {
+        event(&mut on, &mut off, InputEvent::Key(Key::Char(ch)));
+    }
+    let stats = on.prefix_interpretation_statistics().unwrap();
+    assert!(stats.hits > 0 && stats.reused_arcs > 0 && stats.retained_bytes > 0);
+    event(&mut on, &mut off, InputEvent::Key(Key::Backspace));
+    assert!(on.prefix_interpretation_statistics().unwrap().hits > stats.hits);
+    event(&mut on, &mut off, InputEvent::Key(Key::Left));
+    let after_move = on.prefix_interpretation_statistics().unwrap();
+    assert_eq!(after_move.retained_bytes, 0);
+    event(&mut on, &mut off, InputEvent::Key(Key::Char('i')));
+    assert_eq!(on.prefix_interpretation_statistics().unwrap(), after_move);
+    let (snapshot, model) = on.search_resources().unwrap();
+    let users = format!(
+        "{HEADER}user:2\tni hao\t拟好\t\tunknown\t\tuser\tuser:2\tLicenseRef-User-Private\n"
+    );
+    let layered = Arc::new(snapshot.with_user_layer(&users, &BTreeMap::new()).unwrap());
+    let model = Arc::new(model.unwrap().for_user_layer(&snapshot, &layered).unwrap());
+    on.replace_search_resources(layered.clone(), Some(model.clone()))
+        .unwrap();
+    off.replace_search_resources(layered, Some(model)).unwrap();
+    assert_eq!(on.frame(), off.frame());
+    assert_eq!(on.prefix_interpretation_statistics().unwrap().hits, 0);
+    event(&mut on, &mut off, InputEvent::FocusLost);
+    assert_eq!(
+        on.prefix_interpretation_statistics()
+            .unwrap()
+            .retained_bytes,
+        0
+    );
+    on.set_prefix_interpretation_enabled(false);
+    assert!(on.prefix_interpretation_statistics().is_none());
+    event(&mut on, &mut off, InputEvent::Activate);
+    for ch in "ninhao".chars() {
+        event(&mut on, &mut off, InputEvent::Key(Key::Char(ch)));
+    }
+    event(&mut on, &mut off, InputEvent::Key(Key::Space));
+}

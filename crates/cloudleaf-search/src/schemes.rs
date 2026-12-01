@@ -436,7 +436,7 @@ impl<'a> Lattice<'a> {
         config: &Config,
         scheme: &SchemeConfig,
     ) -> Result<Self, SearchError> {
-        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, None)
+        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, None, None)
     }
 
     pub fn build_with_scheme_cached(
@@ -446,7 +446,19 @@ impl<'a> Lattice<'a> {
         scheme: &SchemeConfig,
         cache: &mut crate::TransitionCache,
     ) -> Result<Self, SearchError> {
-        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, Some(cache))
+        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, Some(cache), None)
+    }
+
+    /// 显式研究入口，仅复用拼音弧，词格和搜索仍使用当前输入重建。
+    pub fn build_with_scheme_prefix(
+        lexicon: &'a Lexicon,
+        raw: &str,
+        config: &Config,
+        scheme: &SchemeConfig,
+        transitions: Option<&mut crate::TransitionCache>,
+        prefix: &mut cloudleaf_pinyin::PrefixInterpretationCache,
+    ) -> Result<Self, SearchError> {
+        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, transitions, Some(prefix))
     }
 
     fn build_with_scheme_controlled(
@@ -455,6 +467,7 @@ impl<'a> Lattice<'a> {
         config: &Config,
         scheme: &SchemeConfig,
         cache: Option<&mut crate::TransitionCache>,
+        prefix: Option<&mut cloudleaf_pinyin::PrefixInterpretationCache>,
     ) -> Result<Self, SearchError> {
         if scheme.is_default() {
             return Self::build(lexicon, raw, config);
@@ -466,8 +479,11 @@ impl<'a> Lattice<'a> {
                 "原始输入超过搜索预算",
             ));
         }
-        let hypotheses = interpret(raw, scheme)
-            .map_err(|_| SearchError::new(ErrorKind::InvalidInput, "输入方案配置或按键无效"))?;
+        let hypotheses = match prefix {
+            Some(prefix) => prefix.interpret(raw, scheme),
+            None => interpret(raw, scheme),
+        }
+        .map_err(|_| SearchError::new(ErrorKind::InvalidInput, "输入方案配置或按键无效"))?;
         Self::from_phonetic_controlled::<false>(
             lexicon,
             raw,

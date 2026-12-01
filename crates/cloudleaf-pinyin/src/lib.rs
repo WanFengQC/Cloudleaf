@@ -1,6 +1,8 @@
 //! 自研全拼分段；仅在最后一个音节允许前缀，不做模糊音或简拼猜测。
 
+mod prefix_cache;
 mod scheme;
+pub use prefix_cache::{MAX_PREFIX_CACHE_BYTES, PrefixCacheStatistics, PrefixInterpretationCache};
 pub use scheme::{
     BaseMatch, ChangeKind, CorrectionConfig, DoublePinyinLayout, FuzzyDirection, FuzzyPair,
     FuzzyRule, InterpretationBudget, InterpretationLimits, InterpretationProfile, PhoneticArc,

@@ -337,7 +337,14 @@ impl InputEngine {
         }
         self.sentence
             .as_mut()
-            .and_then(|backend| backend.take_deep(&self.preedit, &self.candidates, self.revision))
+            .and_then(|backend| {
+                backend.take_deep(
+                    &self.preedit,
+                    &self.candidates,
+                    self.revision,
+                    self.config.max_candidates,
+                )
+            })
             .ok_or_else(|| CoreError::new(ErrorCode::InvalidInput, "当前修订没有可用的深度快照"))
     }
 
@@ -373,6 +380,7 @@ impl InputEngine {
             || self.revision == u64::MAX
             || self.state != InputState::CandidatesVisible
             || !deep.is_publishable()
+            || deep.candidates.len() > self.config.max_candidates
             || !self.sentence.as_ref().is_some_and(|backend| {
                 backend.matches_deep(deep, self.revision, &self.preedit, &self.candidates)
             })
@@ -462,6 +470,7 @@ impl InputEngine {
             sentence::SentenceBackend::configured(snapshot, search_config, character, None)?
                 .with_research(research)?;
         replacement.set_scheme(current.scheme().clone());
+        replacement.set_prefix_enabled(current.prefix_statistics().is_some());
         self.sentence = Some(replacement);
         let inactive = self.state == InputState::Inactive;
         self.refresh();
@@ -518,6 +527,21 @@ impl InputEngine {
         if let Some(backend) = &mut self.sentence {
             backend.set_cache_enabled(enabled);
         }
+    }
+
+    /// 仅用于显式研究，启停不改变任何可见候选或当前修订。
+    pub fn set_prefix_interpretation_enabled(&mut self, enabled: bool) {
+        if let Some(backend) = &mut self.sentence {
+            backend.set_prefix_enabled(enabled);
+        }
+    }
+
+    pub fn prefix_interpretation_statistics(
+        &self,
+    ) -> Option<cloudleaf_pinyin::PrefixCacheStatistics> {
+        self.sentence
+            .as_ref()
+            .and_then(sentence::SentenceBackend::prefix_statistics)
     }
 
     pub fn search_capacity_bounds(&self) -> Option<SearchCapacityBounds> {
@@ -1049,6 +1073,9 @@ impl InputEngine {
                     (self.cursor + 1).min(self.preedit.len())
                 };
                 if previous != self.cursor {
+                    if let Some(backend) = &mut self.sentence {
+                        backend.clear_prefix_cache();
+                    }
                     self.advance_revision();
                 }
                 self.result(true, None, None)
@@ -1326,7 +1353,11 @@ impl InputEngine {
             self.mixed_trailing_literal = output.trailing_literal;
             output.candidates
         } else if let Some(backend) = &mut self.sentence {
-            let (candidates, diagnostic) = backend.query(&self.preedit, self.revision);
+            let (candidates, diagnostic) = backend.query(
+                &self.preedit,
+                self.revision,
+                self.cursor == self.preedit.len(),
+            );
             self.search_diagnostic = Some(diagnostic);
             candidates
         } else {

@@ -57,6 +57,65 @@ fn punctuation_inside_literal_does_not_create_a_sentence() {
 }
 
 #[test]
+fn explicit_before_after_reversal_of_same_labels_requires_review() {
+    for (direction, source, reversed, equivalent) in [
+        (
+            Direction::ChineseToEnglish,
+            "A 批先于 B 批。",
+            "Batch A comes after batch B.",
+            "Batch B comes after batch A.",
+        ),
+        (
+            Direction::EnglishToChinese,
+            "Group C comes before group D.",
+            "丙组晚于丁组。",
+            "丁组晚于丙组。",
+        ),
+    ] {
+        let found = advisory(direction, source, reversed, "TemporalOrder");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].status, FindingStatus::Unverifiable);
+        for (text, range) in [(source, &found[0].source), (reversed, &found[0].output)] {
+            assert!(!text[range.clone().unwrap()].is_empty());
+        }
+        assert!(
+            !check_translation(source, equivalent, direction, &Glossary::default())
+                .requires_acknowledgement()
+        );
+    }
+}
+
+#[test]
+fn order_probe_does_not_treat_prose_or_an_unknown_label_as_a_reversal() {
+    let source = "A 批先于 B 批。";
+    for output in [
+        "Batch C comes before batch A.",
+        "Batch B was documented before we discussed the need for batch A.",
+        "Batch B does not come before batch A.",
+        "Batch B comes before batch A, according to batch C.",
+        "Batch B came before a discussion of batch A.",
+        "Batch B, after qualification, comes before batch A.",
+    ] {
+        assert!(advisory(Direction::ChineseToEnglish, source, output, "TemporalOrder").is_empty());
+    }
+}
+
+#[test]
+fn equivalent_explicit_order_uses_the_same_temporal_markers() {
+    for equivalent in ["丙组早于丁组。", "丙組早於丁組。"] {
+        assert!(
+            !check_translation(
+                "Group C comes before group D.",
+                equivalent,
+                Direction::EnglishToChinese,
+                &Glossary::default()
+            )
+            .requires_acknowledgement()
+        );
+    }
+}
+
+#[test]
 fn condition_and_named_subject_gaps_remain_unverifiable() {
     let source = "如果 A 箱比 B 箱轻，就先取 A 箱，否则先取 B 箱。";
     let output = "If a box is lighter, take that box first.";

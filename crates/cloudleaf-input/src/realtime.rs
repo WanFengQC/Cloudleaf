@@ -6,7 +6,10 @@ use super::{
 use cloudleaf_pinyin::SchemeConfig;
 use cloudleaf_search::{
     Cancellation, LatticeSnapshot, SearchResult,
-    augmentation::{LightweightResult, augment_candidates_realtime, rerank_ordinary},
+    augmentation::{
+        DeepFusion, DeepFusionDiagnostics, LightweightResult, augment_candidates_realtime,
+        augment_candidates_with_fusion, rerank_ordinary,
+    },
 };
 use cloudleaf_types::{CoreError, ErrorCode};
 use std::sync::Arc;
@@ -72,6 +75,7 @@ pub struct DeepCandidateRequest {
     binding: DeepBinding,
     preparation: DeepPreparation,
     config: Config,
+    display_limit: usize,
 }
 
 impl DeepCandidateRequest {
@@ -80,10 +84,27 @@ impl DeepCandidateRequest {
     }
 
     pub fn compute(self, cancellation: &Cancellation) -> Result<DeepCandidateResult, CoreError> {
+        self.compute_with_policy(cancellation, None)
+    }
+
+    pub fn compute_with_fusion(
+        self,
+        cancellation: &Cancellation,
+        fusion: DeepFusion,
+    ) -> Result<DeepCandidateResult, CoreError> {
+        self.compute_with_policy(cancellation, Some(fusion))
+    }
+
+    fn compute_with_policy(
+        self,
+        cancellation: &Cancellation,
+        fusion: Option<DeepFusion>,
+    ) -> Result<DeepCandidateResult, CoreError> {
         let Self {
             binding,
             preparation,
             mut config,
+            display_limit,
         } = self;
         let DeepPreparation {
             graph,
@@ -95,26 +116,52 @@ impl DeepCandidateRequest {
         let graph = graph
             .attach(&binding.snapshot.lexicon)
             .map_err(|_| CoreError::new(ErrorCode::InvalidConfig, "深度词格与词典身份不符"))?;
-        let augmented = augment_candidates_realtime(
-            &graph,
-            &ordinary,
-            &config,
-            &binding.scheme,
-            Some(binding.lexical.snapshot.model()),
-            Some(binding.character.snapshot.model()),
-            AugmentationMode::Context,
-            cancellation,
-        );
+        let lexical_model = binding.lexical.snapshot.model();
+        let character_model = binding.character.snapshot.model();
+        let augmented = if let Some(policy) = fusion {
+            augment_candidates_with_fusion(
+                &graph,
+                &ordinary,
+                &config,
+                &binding.scheme,
+                lexical_model,
+                character_model,
+                policy,
+                display_limit,
+                cancellation,
+            )
+        } else {
+            augment_candidates_realtime(
+                &graph,
+                &ordinary,
+                &config,
+                &binding.scheme,
+                Some(lexical_model),
+                Some(character_model),
+                AugmentationMode::Context,
+                cancellation,
+            )
+        };
         if cancellation.is_cancelled() {
             return Err(CoreError::new(ErrorCode::StaleCandidate, "深度候选已取消"));
         }
         let mut experiment =
             ExperimentalDiagnostic::new(AugmentationMode::Context, Some(&binding.character));
-        experiment.version = STRATEGY_VERSION;
+        experiment.version = match fusion {
+            None => STRATEGY_VERSION,
+            Some(DeepFusion::Protected) => "cloudleaf-deep-protected-v1",
+            Some(DeepFusion::Evidence) => "cloudleaf-deep-evidence-v1",
+            Some(DeepFusion::Adaptive) => "cloudleaf-deep-adaptive-v1",
+        };
         let publish = matches!(
             augmented.context,
             LaneStatus::Complete | LaneStatus::Approximate
-        );
+        ) || (fusion == Some(DeepFusion::Adaptive)
+            && matches!(
+                augmented.assisted,
+                LaneStatus::Complete | LaneStatus::Approximate
+            ));
+        let fusion_diagnostic = augmented.research_fusion.clone();
         let (candidates, paths) = project_augmentation(
             &binding.snapshot,
             Some(binding.lexical.version()),
@@ -132,6 +179,7 @@ impl DeepCandidateRequest {
             candidates,
             paths,
             cancellation: cancellation.clone(),
+            fusion_diagnostic,
         })
     }
 }
@@ -142,6 +190,7 @@ pub struct DeepCandidateResult {
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) paths: Vec<SearchPath>,
     cancellation: Cancellation,
+    fusion_diagnostic: Option<DeepFusionDiagnostics>,
 }
 
 impl DeepCandidateResult {
@@ -151,6 +200,10 @@ impl DeepCandidateResult {
 
     pub fn diagnostic(&self) -> &ExperimentalDiagnostic {
         &self.experiment
+    }
+
+    pub fn fusion_diagnostic(&self) -> Option<&DeepFusionDiagnostics> {
+        self.fusion_diagnostic.as_ref()
     }
 }
 
@@ -224,6 +277,7 @@ impl SentenceBackend {
         raw: &str,
         candidates: &[Candidate],
         revision: u64,
+        display_limit: usize,
     ) -> Option<DeepCandidateRequest> {
         let ExperimentalStrategy::Realtime { character, rerank } = &self.experiment else {
             return None;
@@ -249,6 +303,7 @@ impl SentenceBackend {
             },
             preparation,
             config: self.config.clone(),
+            display_limit,
         })
     }
 
