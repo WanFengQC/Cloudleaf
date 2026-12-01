@@ -7,7 +7,10 @@ use super::{
     watchdog::{Detection, Watchdog},
 };
 use cloudleaf_dictionary::{Dictionary, PROTOTYPE_TSV};
-use cloudleaf_input::{InputConfig, InputEngine, SearchCapacityBounds, SearchSnapshot};
+use cloudleaf_input::{
+    ExperimentalStrategy, InputConfig, InputEngine, LanguageSnapshot, SearchCapacityBounds,
+    SearchSnapshot,
+};
 use cloudleaf_types::{
     CommitOutcome, EventResult, InputEvent, InputFrame, InputMode, Key, KeyDisposition,
     utf8_to_utf16_offset,
@@ -244,16 +247,40 @@ impl Host {
     pub fn with_language(
         snapshot: Arc<SearchSnapshot>,
         search_config: cloudleaf_search::Config,
-        language: Arc<cloudleaf_input::LanguageSnapshot>,
+        language: Arc<LanguageSnapshot>,
         config: InputConfig,
         managed_resources: bool,
     ) -> Result<Shared> {
+        Self::with_experiment(
+            snapshot,
+            search_config,
+            language,
+            config,
+            managed_resources,
+            ExperimentalStrategy::Stable,
+        )
+    }
+
+    pub fn with_experiment(
+        snapshot: Arc<SearchSnapshot>,
+        search_config: cloudleaf_search::Config,
+        language: Arc<LanguageSnapshot>,
+        config: InputConfig,
+        managed_resources: bool,
+        experiment: ExperimentalStrategy,
+    ) -> Result<Shared> {
+        let research_bytes = match &experiment {
+            ExperimentalStrategy::Context { character, .. }
+            | ExperimentalStrategy::Combined { character } => character.estimated_bytes(),
+            ExperimentalStrategy::Stable | ExperimentalStrategy::Assisted => 0,
+        };
         let fixed_bytes = checked_cost(
             snapshot
                 .estimated_bytes()
-                .checked_add(language.estimated_bytes()),
+                .checked_add(language.estimated_bytes())
+                .and_then(|bytes| bytes.checked_add(research_bytes)),
         )?;
-        let engine = InputEngine::with_language(
+        let mut engine = InputEngine::with_language(
             snapshot.clone(),
             search_config.clone(),
             language.clone(),
@@ -261,9 +288,17 @@ impl Host {
             config,
         )
         .map_err(|_| Error::new(E_FAIL, "输入语言配置无效"))?;
-        let projection =
+        let mut projection =
             InputEngine::with_language(snapshot, search_config, language, None, config)
                 .map_err(|_| Error::new(E_FAIL, "投影语言配置无效"))?;
+        if !matches!(experiment, ExperimentalStrategy::Stable) {
+            engine
+                .configure_experimental_strategy(experiment.clone())
+                .map_err(|_| Error::new(E_FAIL, "输入实验策略配置无效"))?;
+            projection
+                .configure_experimental_strategy(experiment)
+                .map_err(|_| Error::new(E_FAIL, "投影实验策略配置无效"))?;
+        }
         Self::from_search_engines(engine, projection, fixed_bytes, managed_resources)
     }
 

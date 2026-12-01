@@ -8,6 +8,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
+#[path = "augmentation.rs"]
+pub mod augmentation;
 #[path = "context_pool.rs"]
 mod context_pool;
 pub use context_pool::{

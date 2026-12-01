@@ -378,3 +378,137 @@ fn resource_switch_keeps_complete_provenance_and_rejects_old_transactions() {
     }
     assert_eq!(engine.frame().candidates[0].text, "乙");
 }
+
+#[test]
+fn optional_candidates_reuse_frame_selection_without_learning_or_stale_replay() {
+    use cloudleaf_input::ExperimentalStrategy;
+    use cloudleaf_search::augmentation::{CandidateSource, LaneStatus};
+
+    let (snapshot, lexical) = fixtures(true);
+    let text = format!(
+        "# cloudleaf-language-v1\nlexicon_sha256\t{}\nsource_sha256\t{}\nsource_id\tmechanical\nlicense_id\tMIT\ntokenization\tunicode-scalar-v1\nusage\tmechanical\nkind\tcharacter_bigram\ntraining_split\ttrain\nprevious\tnext\tcount\n<bos>\t甲\t100\n<bos>\t乙\t1\n甲\t<eos>\t100\n乙\t<eos>\t1\n",
+        snapshot.version(),
+        "a".repeat(64)
+    );
+    let character =
+        Arc::new(LanguageSnapshot::from_verified_tsv(&text, &hash(&text), &snapshot).unwrap());
+    let mut engine = InputEngine::with_language(
+        snapshot.clone(),
+        cfg(),
+        lexical.clone(),
+        None,
+        InputConfig::default(),
+    )
+    .unwrap();
+    engine.handle(InputEvent::Activate);
+    for ch in "ma".chars() {
+        engine.handle(InputEvent::Key(Key::Char(ch)));
+    }
+    let stable = engine.frame();
+    assert_eq!(stable.candidates[0].text, "乙");
+    assert!(
+        engine
+            .configure_experimental_strategy(ExperimentalStrategy::Context {
+                character: lexical.clone(),
+                promote: false,
+            })
+            .is_err()
+    );
+    assert_eq!(engine.frame(), stable);
+    let strategy = ExperimentalStrategy::Context {
+        character,
+        promote: false,
+    };
+    engine
+        .configure_experimental_strategy(strategy.clone())
+        .unwrap();
+    let experimental = engine.frame();
+    let diagnostic = engine.search_diagnostic().unwrap();
+    let experiment = diagnostic.experiment.as_ref().unwrap();
+    assert!(matches!(
+        experiment.context,
+        LaneStatus::Complete | LaneStatus::Approximate
+    ));
+    assert!(!experiment.promoted);
+    assert_ne!(experimental.candidates[0].id, stable.candidates[0].id);
+    let target = experimental
+        .candidates
+        .iter()
+        .find(|row| row.text == "甲")
+        .unwrap();
+    let index = experimental
+        .candidates
+        .iter()
+        .position(|row| row.id == target.id)
+        .unwrap();
+    let evidence = diagnostic
+        .paths
+        .iter()
+        .find(|row| row.candidate_id == target.id)
+        .unwrap();
+    assert_eq!(evidence.edges[0].entry_id, "a");
+    assert!(
+        evidence
+            .provenance
+            .as_ref()
+            .unwrap()
+            .sources
+            .contains(&CandidateSource::Character)
+    );
+    assert_eq!(
+        engine
+            .select_candidate(stable.revision, &stable.candidates[0].id)
+            .error
+            .unwrap()
+            .code,
+        ErrorCode::StaleCandidate,
+    );
+    let digit = char::from_digit((index + 1) as u32, 10).unwrap();
+    let request = engine
+        .handle(InputEvent::Key(Key::Char(digit)))
+        .commit
+        .unwrap();
+    assert_eq!(request.text, "甲");
+    assert!(engine.pending_selection().is_none());
+    assert_eq!(
+        engine
+            .configure_experimental_strategy(ExperimentalStrategy::Stable)
+            .unwrap_err()
+            .code,
+        ErrorCode::CommitPending
+    );
+    assert_eq!(
+        engine.handle(InputEvent::RetryCommit).error.unwrap().code,
+        ErrorCode::CommitPending
+    );
+    assert!(
+        engine
+            .handle(InputEvent::CommitSucceeded { id: request.id })
+            .error
+            .is_none()
+    );
+    assert_eq!(
+        engine
+            .handle(InputEvent::CommitSucceeded { id: request.id })
+            .error
+            .unwrap()
+            .code,
+        ErrorCode::StaleCommit
+    );
+    for ch in "ma".chars() {
+        engine.handle(InputEvent::Key(Key::Char(ch)));
+    }
+    assert!(engine.search_diagnostic().unwrap().experiment.is_some());
+    let old = engine.frame();
+    engine
+        .replace_search_resources(snapshot, Some(lexical))
+        .unwrap();
+    assert_eq!(engine.frame().candidates, stable.candidates);
+    assert!(engine.search_diagnostic().unwrap().experiment.is_none());
+    assert!(
+        engine
+            .select_candidate(old.revision, &old.candidates[0].id)
+            .commit
+            .is_none()
+    );
+}

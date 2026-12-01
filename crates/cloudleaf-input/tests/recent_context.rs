@@ -185,3 +185,20 @@ fn external_edits_sensitive_input_mode_and_literal_transactions_clear_state() {
     probe.handle(InputEvent::Deactivate);
     assert_eq!(probe.previous_character(), None);
 }
+
+#[test]
+fn passthrough_key_invalidates_confirmed_continuity_until_rebound() {
+    let mut probe = session();
+    let first = choose(&mut probe, "xuanze");
+    probe
+        .acknowledge(1, first.id, CommitOutcome::Applied)
+        .unwrap();
+    assert_eq!(probe.previous_character(), Some('择'));
+    assert!(!probe.handle(InputEvent::Key(Key::Left)).handled);
+    assert_eq!(probe.previous_character(), None);
+    let second = choose(&mut probe, "daibiao");
+    probe
+        .acknowledge(1, second.id, CommitOutcome::Applied)
+        .unwrap();
+    assert_eq!(probe.previous_character(), None);
+}

@@ -226,6 +226,28 @@ impl CharacterModel {
         }
     }
 
+    pub(crate) fn direct_support(&self, text: &str) -> Option<(usize, usize, i64)> {
+        let mut length = 0;
+        let mut observed = 0;
+        let mut score = 0;
+        let mut previous = BOS;
+        let eos = (self.vocabulary.len() - 2) as u32;
+        let unknown = eos + 1;
+        for next in text.chars().map(|value| self.known(value)).chain([eos]) {
+            let rows = self.transition_row(previous);
+            if let Ok(index) = rows.binary_search_by_key(&next, |row| row.key as u32)
+                && previous != unknown
+                && next != unknown
+            {
+                observed += usize::from(rows[index].count != 0);
+            }
+            score += self.transition(previous, next);
+            previous = next;
+            length += usize::from(next != eos);
+        }
+        (length != 0).then_some((length, observed, score))
+    }
+
     pub(crate) fn finish(&self, previous: u32) -> i64 {
         self.transition(previous, (self.vocabulary.len() - 2) as u32)
     }

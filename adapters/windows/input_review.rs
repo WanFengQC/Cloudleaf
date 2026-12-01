@@ -1,6 +1,21 @@
 //! 显式只读研发入口；不获取TSF manager，不启动平台资源，也不注册服务。
 use super::*;
+use cloudleaf_input::{ExperimentalStrategy, LanguageSnapshot};
 use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CandidateExperiment<'a> {
+    Context {
+        path: &'a str,
+        sha: &'a str,
+        promote: bool,
+    },
+}
+
+const APPROVED_CHARACTER_SHAS: [&str; 2] = [
+    "5f28834165fcf83b22458e701b3608b403cb9bf7a9be8ba3c686fd158c53d6b9",
+    "516d78a23786470c5ba7c1c7ee45e82c80eaaccd7eb1e3b541faf55d8f93b44b",
+];
 
 pub(crate) fn run(runtime: &str, expected_sha256: &str) -> Result<()> {
     run_options(runtime, expected_sha256, None)
@@ -101,6 +116,7 @@ pub(super) fn load_host_k(
         output_k,
         InputConfig::default(),
         false,
+        None,
     )
 }
 
@@ -111,7 +127,11 @@ pub(super) fn load_host_config(
     output_k: usize,
     input: InputConfig,
     managed_resources: bool,
+    experiment: Option<CandidateExperiment<'_>>,
 ) -> Result<(Shared, String, usize)> {
+    if model.is_none() && experiment.is_some() {
+        return Err(Error::new(E_FAIL, "实验候选需要固定 lexical 模型"));
+    }
     let text = std::fs::read_to_string(Path::new(runtime))
         .map_err(|_| Error::new(E_FAIL, "无法读取指定研发词典"))?;
     let snapshot = Arc::new(
@@ -132,18 +152,7 @@ pub(super) fn load_host_config(
         ..cloudleaf_search::Config::default()
     };
     let host = if let Some((path, expected)) = model {
-        let text = std::fs::read_to_string(path)
-            .map_err(|_| Error::new(E_FAIL, "无法读取研发语言模型"))?;
-        let language = Arc::new(
-            cloudleaf_input::LanguageSnapshot::from_verified_tsv(&text, expected, &snapshot)
-                .map_err(|_| Error::new(E_FAIL, "语言模型快照校验失败"))?,
-        );
-        println!(
-            "model={} metadata={:?} estimated_bytes={}",
-            language.version(),
-            language.metadata(),
-            language.estimated_bytes()
-        );
+        let language = load_language(path, expected, &snapshot)?;
         if language.metadata().kind == "lexical" {
             config.ranker = cloudleaf_search::Ranker::Lexical;
         } else if language.metadata().kind.starts_with("character_bigram") {
@@ -153,9 +162,55 @@ pub(super) fn load_host_config(
             config.ranker = cloudleaf_search::Ranker::Bigram;
             config.method = cloudleaf_search::Method::ExactDag;
         }
-        Host::with_language(snapshot, config, language, input, managed_resources)?
+        let experiment = match experiment {
+            Some(CandidateExperiment::Context { path, sha, promote }) => {
+                if language.metadata().kind != "lexical" || !APPROVED_CHARACTER_SHAS.contains(&sha)
+                {
+                    return Err(Error::new(
+                        E_FAIL,
+                        "实验候选需要 lexical 和已审核的字符模型",
+                    ));
+                }
+                Some(ExperimentalStrategy::Context {
+                    character: load_language(path, sha, &snapshot)?,
+                    promote,
+                })
+            }
+            None => None,
+        };
+        match experiment {
+            Some(experiment) => Host::with_experiment(
+                snapshot,
+                config,
+                language,
+                input,
+                managed_resources,
+                experiment,
+            )?,
+            None => Host::with_language(snapshot, config, language, input, managed_resources)?,
+        }
     } else {
         Host::with_search(snapshot, config, input, managed_resources)?
     };
     Ok((host, version, entries))
+}
+
+fn load_language(
+    path: &str,
+    expected: &str,
+    snapshot: &SearchSnapshot,
+) -> Result<Arc<LanguageSnapshot>> {
+    let text =
+        std::fs::read_to_string(path).map_err(|_| Error::new(E_FAIL, "无法读取研发语言模型"))?;
+    let language = Arc::new(
+        LanguageSnapshot::from_verified_tsv(&text, expected, snapshot)
+            .map_err(|_| Error::new(E_FAIL, "语言模型快照校验失败"))?,
+    );
+    println!(
+        "model={} metadata={:?} estimated_bytes={}",
+        language.version(),
+        language.metadata(),
+        language.estimated_bytes()
+    );
+    Ok(language)
 }

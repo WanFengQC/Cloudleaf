@@ -24,6 +24,7 @@ pub struct CharacterPool {
     pub complete_for_score: bool,
     pub prefix_merges: usize,
     pub unreachable_extensions: usize,
+    pub width_cutoff_rejections: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +102,7 @@ fn prepared(graph: &Lattice<'_>) -> CharacterPool {
         complete_for_score: false,
         prefix_merges: 0,
         unreachable_extensions: 0,
+        width_cutoff_rejections: 0,
     }
 }
 
@@ -160,6 +162,7 @@ fn character_paths(
     config: &Config,
     previous: u32,
     reachable: &[bool],
+    reject_before_materializing: bool,
     result: &mut CharacterPool,
 ) -> Vec<Path> {
     let end = scorer.graph.letters().len();
@@ -185,7 +188,19 @@ fn character_paths(
                 if !resident_allowed(&mut result.work, resident + 1, config) {
                     return complete;
                 }
-                let Some(next) = scorer.extend(&prefix, edge, None, &mut Noop) else {
+                let cutoff = (reject_before_materializing
+                    && target != end
+                    && buckets[target].len() == config.beam_width
+                    && prefix
+                        .features
+                        .interpretation_cost
+                        .plus(scorer.graph.interpretation_cost(edge))
+                        .edits
+                        <= scorer.graph.max_edit_cost())
+                .then(|| buckets[target].last().unwrap());
+                // 使用同一比较规则排除严格较差的记录；句末 EOS 评分仍完整执行。
+                let Some(next) = scorer.extend(&prefix, edge, cutoff, &mut Noop) else {
+                    result.width_cutoff_rejections += usize::from(cutoff.is_some());
                     continue;
                 };
                 let target_bucket = if target == end {
@@ -220,6 +235,24 @@ pub fn research_character_pool(
     previous_character: Option<char>,
     cancellation: &Cancellation,
 ) -> Result<CharacterPool, SearchError> {
+    bounded_character_pool(
+        graph,
+        config,
+        character,
+        previous_character,
+        cancellation,
+        false,
+    )
+}
+
+pub(super) fn bounded_character_pool(
+    graph: &Lattice<'_>,
+    config: &Config,
+    character: &BigramModel,
+    previous_character: Option<char>,
+    cancellation: &Cancellation,
+    reject_before_materializing: bool,
+) -> Result<CharacterPool, SearchError> {
     cancellation.check()?;
     let model = bindings(graph, config, character)?;
     let mut result = prepared(graph);
@@ -235,24 +268,33 @@ pub fn research_character_pool(
                 lexical_cache: None,
             };
             let previous = previous_character.map_or(BOS, |value| model.known(value));
-            result.candidates = character_paths(&scorer, config, previous, &reachable, &mut result)
-                .into_iter()
-                .map(|path| Candidate {
-                    text: path.text,
-                    score: path.score,
-                    entry_ids: path
-                        .ids
-                        .into_iter()
-                        .map(|id| graph.lexicon.entries[id].id.clone())
-                        .collect(),
-                    edge_indices: path.edges,
-                    features: path.features,
-                })
-                .collect();
+            result.candidates = character_paths(
+                &scorer,
+                config,
+                previous,
+                &reachable,
+                reject_before_materializing,
+                &mut result,
+            )
+            .into_iter()
+            .map(|path| Candidate {
+                text: path.text,
+                score: path.score,
+                entry_ids: path
+                    .ids
+                    .into_iter()
+                    .map(|id| graph.lexicon.entries[id].id.clone())
+                    .collect(),
+                edge_indices: path.edges,
+                features: path.features,
+            })
+            .collect();
         }
     }
     cancellation.check()?;
-    result.complete_for_score = result.work.budget.is_none() && result.work.beam_pruned == 0;
+    result.complete_for_score = result.work.budget.is_none()
+        && result.work.beam_pruned == 0
+        && result.width_cutoff_rejections == 0;
     Ok(result)
 }
 

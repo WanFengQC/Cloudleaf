@@ -1,0 +1,614 @@
+//! 复用普通候选，研究通道只占用本次按键修订的剩余预算。
+use super::context_pool::bounded_character_pool;
+use super::{Noop, Path, Scorer, expand_allowed, insert_unique, resident_allowed};
+use crate::rescue::build_rescue_graph;
+use crate::{
+    BigramModel, Budget, Cancellation, Candidate, Config, Edge, EdgeInterpretation, Lattice,
+    SearchResult, Statistics,
+};
+use cloudleaf_pinyin::{ChangeKind, PinyinScheme, SchemeConfig};
+use std::collections::BTreeMap;
+
+pub const AUGMENTATION_VERSION: &str = "round34-shared-candidates-v1";
+pub const CONFIDENCE_VERSION: &str = "round34-observed-character-margin-v1";
+const CONTEXT_EXPANSIONS: usize = 120_000;
+const ASSISTED_EXPANSIONS: usize = 30_000;
+const EXPERIMENT_EDGES: usize = 8_192;
+const EXPERIMENT_RESIDENT: usize = 8_192;
+const ASSISTED_SLOTS: usize = 2;
+const ASSISTED_WIDTH: usize = 16;
+const CONFIDENCE_MIN_LENGTH: usize = 4;
+// 定点分值每 bit 为 1024；门槛是等长正文的总优势。
+const CONFIDENCE_MARGIN: i64 = 3_072;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AugmentationMode {
+    Context,
+    ContextConfidence,
+    Assisted,
+    Combined,
+}
+
+impl AugmentationMode {
+    fn uses_context(self) -> bool {
+        self != Self::Assisted
+    }
+
+    fn uses_assisted(self) -> bool {
+        matches!(self, Self::Assisted | Self::Combined)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LaneStatus {
+    #[default]
+    NotRun,
+    Complete,
+    Approximate,
+    BudgetExhausted(Budget),
+    Cancelled,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CandidateSource {
+    Lexical,
+    Character,
+    Transposition,
+    Fuzzy,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AugmentedEdge {
+    pub edge: Edge,
+    pub interpretation: Option<EdgeInterpretation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AugmentedCandidate {
+    pub candidate: Candidate,
+    /// 使用生成该候选的实际图边；不得在另一张图中复用 candidate.edge_indices。
+    pub edges: Vec<AugmentedEdge>,
+    pub source: CandidateSource,
+    pub sources: Vec<CandidateSource>,
+}
+
+impl AugmentedCandidate {
+    fn from_graph(graph: &Lattice<'_>, candidate: Candidate, source: CandidateSource) -> Self {
+        let edges = candidate
+            .edge_indices
+            .iter()
+            .map(|&index| AugmentedEdge {
+                edge: graph.edges[index].clone(),
+                interpretation: graph.interpretation(index).cloned(),
+            })
+            .collect();
+        Self {
+            candidate,
+            edges,
+            source,
+            sources: vec![source],
+        }
+    }
+
+    fn merge_sources(&mut self, other: &[CandidateSource]) {
+        for &source in other {
+            if !self.sources.contains(&source) {
+                self.sources.push(source);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConfidenceEvidence {
+    pub characters: usize,
+    pub ordinary_observed: usize,
+    pub proposed_observed: usize,
+    pub margin: i64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Augmentation {
+    /// 完整显示次序。空列表表示直接复用普通显示，避免资源触顶时复制路径。
+    pub candidates: Vec<AugmentedCandidate>,
+    pub context: LaneStatus,
+    pub assisted: LaneStatus,
+    /// 总工作量同时包含普通通道、两个研究通道和候选融合。
+    pub work: Statistics,
+    pub context_work: Statistics,
+    pub assisted_work: Statistics,
+    pub assisted_interpreter_work: usize,
+    pub fusion_work: usize,
+    pub width_cutoff_rejections: usize,
+    pub prefix_merges: usize,
+    pub unreachable_extensions: usize,
+    pub promoted: bool,
+    pub confidence: Option<ConfidenceEvidence>,
+    pub displaced_ordinary: Vec<String>,
+}
+
+/// 普通结果必须由同一张图及同一组资源上限生成，普通通道始终优先使用预算。
+#[allow(clippy::too_many_arguments)]
+pub fn augment_candidates(
+    graph: &Lattice<'_>,
+    ordinary: &SearchResult,
+    config: &Config,
+    scheme: &SchemeConfig,
+    lexical_model: Option<&BigramModel>,
+    character_model: Option<&BigramModel>,
+    mode: AugmentationMode,
+    cancellation: &Cancellation,
+) -> Augmentation {
+    let mut result = Augmentation {
+        work: ordinary.statistics.clone(),
+        ..Augmentation::default()
+    };
+    if graph.waiting() || graph.letters().is_empty() || config.output_k == 0 {
+        return result;
+    }
+    let limits = Config {
+        max_edges: config.max_edges.min(16_384),
+        max_expansions: config.max_expansions.min(200_000),
+        max_resident_paths: config.max_resident_paths.min(50_000),
+        ..config.clone()
+    };
+    let ordinary_budget = ordinary.statistics.budget.or(graph.budget()).or({
+        if graph.edges.len() > limits.max_edges {
+            Some(Budget::GraphEdges)
+        } else if ordinary.statistics.expansions > limits.max_expansions {
+            Some(Budget::Expansions)
+        } else if ordinary.statistics.resident_high_water > limits.max_resident_paths {
+            Some(Budget::ResidentPaths)
+        } else {
+            None
+        }
+    });
+    if let Some(budget) = ordinary_budget {
+        result.set_requested(mode, LaneStatus::BudgetExhausted(budget));
+        return result;
+    }
+    if cancellation.is_cancelled() {
+        result.set_requested(mode, LaneStatus::Cancelled);
+        return result;
+    }
+    // 融合每个正文最多检查一次普通与字符候选、两个救援来源和一次显示投影。
+    let fusion_reservation = 6 * (config.context_pool + config.output_k + 2 * ASSISTED_SLOTS);
+    let mut remaining = Config {
+        max_edges: limits.max_edges,
+        max_expansions: limits
+            .max_expansions
+            .saturating_sub(result.work.expansions + fusion_reservation),
+        max_resident_paths: limits
+            .max_resident_paths
+            .saturating_sub(ordinary.candidates.len() + limits.output_k),
+        ..config.clone()
+    };
+    let mut characters = Vec::new();
+    if mode.uses_context() {
+        let context_config = Config {
+            output_k: config.context_pool.min(50),
+            beam_width: config.beam_width.min(256),
+            max_expansions: remaining.max_expansions.min(CONTEXT_EXPANSIONS),
+            max_resident_paths: remaining.max_resident_paths.min(EXPERIMENT_RESIDENT),
+            ..remaining.clone()
+        };
+        result.context = if let Some(status) = no_capacity(&context_config) {
+            status
+        } else if let Some(model) = character_model {
+            match bounded_character_pool(graph, &context_config, model, None, cancellation, true) {
+                Ok(pool) => {
+                    remaining.max_expansions -= pool.work.expansions;
+                    result.prefix_merges = pool.prefix_merges;
+                    result.unreachable_extensions = pool.unreachable_extensions;
+                    result.width_cutoff_rejections = pool.width_cutoff_rejections;
+                    result.context_work = pool.work;
+                    if cancellation.is_cancelled() {
+                        LaneStatus::Cancelled
+                    } else if let Some(budget) = result.context_work.budget {
+                        LaneStatus::BudgetExhausted(budget)
+                    } else {
+                        characters = pool.candidates;
+                        if pool.complete_for_score {
+                            LaneStatus::Complete
+                        } else {
+                            LaneStatus::Approximate
+                        }
+                    }
+                }
+                Err(_) => LaneStatus::Unavailable,
+            }
+        } else {
+            LaneStatus::Unavailable
+        };
+    }
+    let mut rescued = Vec::new();
+    if mode.uses_assisted() {
+        let assisted_config = Config {
+            max_edges: remaining
+                .max_edges
+                .saturating_sub(graph.edges.len())
+                .min(EXPERIMENT_EDGES),
+            max_expansions: remaining.max_expansions.min(ASSISTED_EXPANSIONS),
+            max_resident_paths: remaining
+                .max_resident_paths
+                .saturating_sub(characters.len())
+                .min(EXPERIMENT_RESIDENT),
+            ..remaining
+        };
+        (result.assisted, rescued) = assisted(
+            graph,
+            &assisted_config,
+            scheme,
+            lexical_model,
+            cancellation,
+            &mut result,
+        );
+    }
+    let base_resident = ordinary.candidates.len();
+    result.work.graph_edges = graph.edges.len() + result.assisted_work.graph_edges;
+    result.work.expansions += result.context_work.expansions + result.assisted_work.expansions;
+    result.work.resident_high_water = result
+        .work
+        .resident_high_water
+        .max(base_resident + result.context_work.resident_high_water)
+        .max(base_resident + characters.len() + result.assisted_work.resident_high_water);
+    result.work.beam_pruned += result.context_work.beam_pruned
+        + result.width_cutoff_rejections
+        + result.assisted_work.beam_pruned;
+    if cancellation.is_cancelled() {
+        result.set_requested(mode, LaneStatus::Cancelled);
+        return result;
+    }
+    if characters.is_empty() && rescued.is_empty() {
+        return result;
+    }
+    let retained = base_resident + characters.len() + rescued.len();
+    result.work.resident_high_water = result
+        .work
+        .resident_high_water
+        .max(retained + limits.output_k);
+    fuse(
+        graph,
+        ordinary,
+        &characters,
+        rescued,
+        limits.output_k,
+        character_model.filter(|_| mode == AugmentationMode::ContextConfidence),
+        &mut result,
+    );
+    result.work.expansions += result.fusion_work;
+    result
+}
+
+impl Augmentation {
+    fn set_requested(&mut self, mode: AugmentationMode, status: LaneStatus) {
+        if mode.uses_context() {
+            self.context = status;
+        }
+        if mode.uses_assisted() {
+            self.assisted = status;
+        }
+    }
+}
+
+fn no_capacity(config: &Config) -> Option<LaneStatus> {
+    let budget = if config.max_edges == 0 {
+        Budget::GraphEdges
+    } else if config.max_expansions == 0 {
+        Budget::Expansions
+    } else if config.max_resident_paths == 0 {
+        Budget::ResidentPaths
+    } else {
+        return None;
+    };
+    Some(LaneStatus::BudgetExhausted(budget))
+}
+
+fn assisted(
+    ordinary: &Lattice<'_>,
+    config: &Config,
+    scheme: &SchemeConfig,
+    lexical_model: Option<&BigramModel>,
+    cancellation: &Cancellation,
+    result: &mut Augmentation,
+) -> (LaneStatus, Vec<AugmentedCandidate>) {
+    let transpose = scheme.scheme == PinyinScheme::FullPinyin
+        && scheme
+            .correction
+            .as_ref()
+            .is_some_and(|item| item.transpose);
+    let fuzzy = !scheme.fuzzy.is_empty();
+    if cancellation.is_cancelled() {
+        return (LaneStatus::Cancelled, Vec::new());
+    }
+    if (!transpose && !fuzzy) || ordinary.raw().len() > 32 || config.output_k < 2 {
+        return (LaneStatus::Unavailable, Vec::new());
+    }
+    if let Some(status) = no_capacity(config) {
+        return (status, Vec::new());
+    }
+    let mut controls = scheme.clone();
+    controls.limits.max_work = controls.limits.max_work.min(config.max_expansions);
+    let Ok(graph) = build_rescue_graph(
+        ordinary.lexicon,
+        ordinary.raw(),
+        config,
+        &controls,
+        transpose,
+    ) else {
+        return (LaneStatus::Unavailable, Vec::new());
+    };
+    let work = &mut result.assisted_work;
+    work.graph_edges = graph.edges.len();
+    work.budget = graph.budget();
+    result.assisted_interpreter_work = graph
+        .scheme_statistics()
+        .map_or(0, |stats| stats.interpreter_work);
+    work.expansions = result.assisted_interpreter_work.min(config.max_expansions);
+    if let Some(budget) = work.budget {
+        return (LaneStatus::BudgetExhausted(budget), Vec::new());
+    }
+    if cancellation.is_cancelled() {
+        return (LaneStatus::Cancelled, Vec::new());
+    }
+    if graph.letters != ordinary.letters {
+        return (LaneStatus::Unavailable, Vec::new());
+    }
+    let scorer = Scorer {
+        lexicon: graph.lexicon,
+        graph: &graph,
+        ranker: config.ranker,
+        model: lexical_model,
+        cancellation: Some(cancellation),
+        lexical_cache: None,
+    };
+    let rank_limit = ASSISTED_SLOTS.min(config.output_k - 1);
+    let end = graph.letters.len();
+    // 0 尚未救援，1 已交换一次，2 已替换一次模糊音；状态内排序与词汇基线一致。
+    let mut buckets: Vec<[Vec<Path>; 3]> = (0..=end).map(|_| Default::default()).collect();
+    buckets[0][0].push(Path::default());
+    let mut resident = 1;
+    for position in 0..end {
+        for (lane, paths) in std::mem::take(&mut buckets[position])
+            .into_iter()
+            .enumerate()
+        {
+            for path in paths {
+                for &index in &graph.outgoing[position] {
+                    if cancellation.is_cancelled() {
+                        return (LaneStatus::Cancelled, Vec::new());
+                    }
+                    if !expand_allowed(work, config) {
+                        return (LaneStatus::BudgetExhausted(Budget::Expansions), Vec::new());
+                    }
+                    let cost = graph.interpretation_cost(index);
+                    if cost.abbreviations != 0 || cost.prefixes != 0 {
+                        continue;
+                    }
+                    let next_lane = match (lane, cost.edits, cost.fuzzy) {
+                        (_, 0, 0) => lane,
+                        (0, 0, 1) if fuzzy => 2,
+                        (0, 1, 0)
+                            if transpose
+                                && graph.interpretation(index).is_some_and(|details| {
+                                    details
+                                        .arcs
+                                        .iter()
+                                        .flat_map(|arc| &arc.changes)
+                                        .any(|change| change.kind == ChangeKind::Transpose)
+                                }) =>
+                        {
+                            1
+                        }
+                        _ => continue,
+                    };
+                    let target = graph.edges[index].end;
+                    if target == end && next_lane == 0 {
+                        continue;
+                    }
+                    if !resident_allowed(work, resident + 1, config) {
+                        return (
+                            LaneStatus::BudgetExhausted(Budget::ResidentPaths),
+                            Vec::new(),
+                        );
+                    }
+                    let bucket = &mut buckets[target][next_lane];
+                    let old = bucket.len();
+                    let width = if target == end {
+                        rank_limit
+                    } else {
+                        ASSISTED_WIDTH
+                    };
+                    let full = old == width;
+                    let cutoff = full.then(|| bucket.last().unwrap());
+                    if let Some(next) = scorer.extend(&path, index, cutoff, &mut Noop) {
+                        insert_unique(bucket, next, width, &mut Noop);
+                    }
+                    if target != end && full {
+                        work.beam_pruned += 1;
+                    }
+                    resident = resident - old + bucket.len();
+                }
+                resident -= 1;
+            }
+        }
+    }
+    let [_, corrected, fuzzy] = buckets.pop().unwrap();
+    let mut paths = [corrected.into_iter(), fuzzy.into_iter()];
+    let mut candidates = Vec::new();
+    for _ in 0..rank_limit {
+        for (source, paths) in [CandidateSource::Transposition, CandidateSource::Fuzzy]
+            .into_iter()
+            .zip(&mut paths)
+        {
+            if let Some(path) = paths.next() {
+                let candidate = Candidate {
+                    text: path.text,
+                    score: path.score,
+                    entry_ids: path
+                        .ids
+                        .into_iter()
+                        .map(|id| graph.lexicon.entries[id].id.clone())
+                        .collect(),
+                    edge_indices: path.edges,
+                    features: path.features,
+                };
+                candidates.push(AugmentedCandidate::from_graph(&graph, candidate, source));
+            }
+        }
+    }
+    let status = if work.beam_pruned == 0 {
+        LaneStatus::Complete
+    } else {
+        LaneStatus::Approximate
+    };
+    (status, candidates)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Row {
+    ordinary: Option<usize>,
+    character: Option<usize>,
+}
+
+impl Row {
+    fn representative<'a>(
+        self,
+        ordinary: &'a [Candidate],
+        characters: &'a [Candidate],
+    ) -> (&'a Candidate, CandidateSource) {
+        if let Some(index) = self.ordinary {
+            (&ordinary[index], CandidateSource::Lexical)
+        } else {
+            (
+                &characters[self.character.unwrap()],
+                CandidateSource::Character,
+            )
+        }
+    }
+
+    fn fusion_rank(self) -> (usize, bool) {
+        let lexical = self.ordinary.unwrap_or(usize::MAX);
+        let character = self.character.unwrap_or(usize::MAX);
+        (lexical.min(character), lexical > character)
+    }
+}
+
+fn fuse(
+    graph: &Lattice<'_>,
+    ordinary: &SearchResult,
+    characters: &[Candidate],
+    rescued: Vec<AugmentedCandidate>,
+    limit: usize,
+    character_model: Option<&BigramModel>,
+    result: &mut Augmentation,
+) {
+    let lexical = &ordinary.candidates;
+    let mut by_text = BTreeMap::<&str, Row>::new();
+    for (index, candidate) in lexical.iter().enumerate() {
+        by_text.entry(&candidate.text).or_default().ordinary = Some(index);
+        result.fusion_work += 1;
+    }
+    for (index, candidate) in characters.iter().enumerate() {
+        by_text.entry(&candidate.text).or_default().character = Some(index);
+        result.fusion_work += 1;
+    }
+    let mut rows: Vec<_> = by_text.values().copied().collect();
+    rows.sort_by_cached_key(|row| {
+        result.fusion_work += 1;
+        let first = row.ordinary == Some(0);
+        let (candidate, _) = row.representative(lexical, characters);
+        (
+            !first,
+            candidate.features.interpretation_cost,
+            std::cmp::Reverse(candidate.features.user_preference_units),
+            row.fusion_rank(),
+        )
+    });
+    if let (Some(model), Some(initial), Some(proposed)) = (
+        character_model.and_then(|model| model.character.as_ref()),
+        lexical.first(),
+        characters.first(),
+    ) && initial.text != proposed.text
+        && initial.features.interpretation_cost == proposed.features.interpretation_cost
+        && initial.features.user_preference_units == proposed.features.user_preference_units
+    {
+        let ordinary_support = model.direct_support(&initial.text);
+        let proposed_support = model.direct_support(&proposed.text);
+        if let (Some((length, before, ordinary_score)), Some((other_length, after, proposed_score))) =
+            (ordinary_support, proposed_support)
+            && length == other_length
+            && length >= CONFIDENCE_MIN_LENGTH
+        {
+            let margin = proposed_score - ordinary_score;
+            result.confidence = Some(ConfidenceEvidence {
+                characters: length,
+                ordinary_observed: before,
+                proposed_observed: after,
+                margin,
+            });
+            if before * 4 >= (length + 1) * 3
+                && after * 4 >= (length + 1) * 3
+                && margin >= CONFIDENCE_MARGIN
+            {
+                let index = rows
+                    .iter()
+                    .position(|row| row.character == Some(0))
+                    .unwrap();
+                rows[..=index].rotate_right(1);
+                result.promoted = true;
+            }
+        }
+    }
+    let mut supplements: Vec<AugmentedCandidate> = Vec::new();
+    let mut rescue_sources = BTreeMap::<&str, Vec<CandidateSource>>::new();
+    for rescue in &rescued {
+        result.fusion_work += 1;
+        let sources = rescue_sources.entry(&rescue.candidate.text).or_default();
+        if !sources.contains(&rescue.source) {
+            sources.push(rescue.source);
+        }
+    }
+    for rescue in &rescued {
+        if supplements.len() == ASSISTED_SLOTS.min(limit - 1) {
+            break;
+        }
+        result.fusion_work += 1;
+        if !by_text.contains_key(rescue.candidate.text.as_str())
+            && !supplements
+                .iter()
+                .any(|old| old.candidate.text == rescue.candidate.text)
+        {
+            let mut entry = rescue.clone();
+            entry.merge_sources(&rescue_sources[entry.candidate.text.as_str()]);
+            supplements.push(entry);
+        }
+    }
+    for row in rows.into_iter().take(limit - supplements.len()) {
+        result.fusion_work += 1;
+        let (candidate, source) = row.representative(lexical, characters);
+        let mut entry = AugmentedCandidate::from_graph(graph, candidate.clone(), source);
+        if row.ordinary.is_some() && row.character.is_some() {
+            entry.sources.push(CandidateSource::Character);
+        }
+        if let Some(sources) = rescue_sources.get(entry.candidate.text.as_str()) {
+            entry.merge_sources(sources);
+        }
+        result.candidates.push(entry);
+    }
+    result.candidates.extend(supplements);
+    if !result.candidates.is_empty() {
+        let displayed: std::collections::BTreeSet<_> = result
+            .candidates
+            .iter()
+            .map(|row| row.candidate.text.as_str())
+            .collect();
+        result.displaced_ordinary = lexical
+            .iter()
+            .filter(|original| !displayed.contains(original.text.as_str()))
+            .map(|original| original.text.clone())
+            .collect();
+        result.fusion_work += lexical.len() + result.candidates.len();
+    }
+}

@@ -38,6 +38,8 @@ mod user_worker;
 #[derive(Default, Debug)]
 pub(crate) struct Sample {
     selection: Option<cloudleaf_input::SelectionEvidence>,
+    #[cfg(test)]
+    commit: Option<cloudleaf_types::CommitRequest>,
     pub core_ns: u128,
     pub projection_ns: u128,
     pub comparison_ns: u128,
@@ -384,6 +386,10 @@ impl LocalHost {
         if actual.commit.is_some() {
             let (_, selection) = self.finish_commit(&actual, &projected, None, sink)?;
             sample.selection = selection;
+            #[cfg(test)]
+            {
+                sample.commit = actual.commit;
+            }
         } else if !actual.handled {
             let mut document = self.document.borrow().clone();
             let changed = match event {
@@ -1535,23 +1541,20 @@ fn configured_host(
         .map(|path| InputPreferencesRepository::new(path).load())
         .transpose()
         .map_err(|error| Error::new(E_INVALIDARG, error.to_string()))?;
-    let (host, _, _) = match preferences.as_ref() {
+    let (host, _, _) = super::input_review::load_host_config(
+        options.runtime,
+        options.runtime_sha,
+        options.model,
         // 始终为配置协议允许的最大候选帧预留恢复容量，应用后只搜索用户设定的数量。
-        Some(_) => super::input_review::load_host_config(
-            options.runtime,
-            options.runtime_sha,
-            options.model,
-            cloudleaf_input::MAX_CANDIDATES,
-            cloudleaf_input::InputConfig::default(),
-            true,
-        )?,
-        None => super::input_review::load_host_k(
-            options.runtime,
-            options.runtime_sha,
-            options.model,
-            10,
-        )?,
-    };
+        if preferences.is_some() {
+            cloudleaf_input::MAX_CANDIDATES
+        } else {
+            10
+        },
+        cloudleaf_input::InputConfig::default(),
+        preferences.is_some(),
+        options.candidate_experiment,
+    )?;
     let local = LocalHost::new(host)?;
     if let Some(loaded) = preferences.as_ref() {
         let config = &loaded.settings;
@@ -2188,6 +2191,306 @@ mod tests {
                 .unwrap();
             assert_eq!(local.document.borrow().as_str(), expected);
         }
+    }
+
+    #[test]
+    #[ignore = "需要固定 CC-CEDICT、lexical 和已审核 Witten–Bell 字符模型"]
+    fn round34_actual_host_experimental_candidate_transactions() {
+        use cloudleaf_search::augmentation::CandidateSource;
+        use std::env::var;
+
+        const RAW: &str = "menkouyouyibalansan";
+        const TARGET: &str = "门口有一把蓝伞";
+        const RUNTIME_SHA: &str =
+            "03891e9e7540fca778d02fcd5c468825a9c32b96dabb8dac6de54b21b72f1431";
+        const LEXICAL_SHA: &str =
+            "36dc4d9057bc70e3494fe397da09e8ab6f187c435bd735b66a7734f9d414fce5";
+        const CHARACTER_SHA: &str =
+            "516d78a23786470c5ba7c1c7ee45e82c80eaaccd7eb1e3b541faf55d8f93b44b";
+        let mut args = vec![
+            var("CLOUDLEAF_R33_LITERAL_RUNTIME").unwrap(),
+            RUNTIME_SHA.to_owned(),
+            var("CLOUDLEAF_R33_LITERAL_LEXICAL").unwrap(),
+            LEXICAL_SHA.to_owned(),
+        ];
+        let (base, fixed, epoch_cost) = {
+            let (local, _) =
+                configured_host(&translation::LaunchOptions::parse(&args).unwrap()).unwrap();
+            type_text(&local, RAW);
+            assert!(
+                local
+                    .host
+                    .engine
+                    .borrow()
+                    .search_diagnostic()
+                    .unwrap()
+                    .experiment
+                    .is_none()
+            );
+            let frame = local.host.engine.borrow().frame();
+            assert!(frame.candidates.iter().all(|row| row.text != TARGET));
+            (
+                frame,
+                local.host.recovery_budget.charge().fixed_bytes,
+                local.host.epoch_cost,
+            )
+        };
+        args.extend([
+            "--experimental-candidates".to_owned(),
+            "context".to_owned(),
+            var("CLOUDLEAF_R34_CHARACTER").unwrap(),
+            CHARACTER_SHA.to_owned(),
+        ]);
+        let (local, _) =
+            configured_host(&translation::LaunchOptions::parse(&args).unwrap()).unwrap();
+        assert!(local.host.context.borrow().is_none() && local.host.manager.borrow().is_none());
+        assert_eq!(local.host.epoch_cost, epoch_cost);
+        let experimental_fixed = local.host.recovery_budget.charge().fixed_bytes;
+        assert!(experimental_fixed > fixed);
+        type_text(&local, RAW);
+        let frame = local.host.engine.borrow().frame();
+        let mut first = frame.candidates[0].clone();
+        assert_ne!(first.id, base.candidates[0].id);
+        first.id.clone_from(&base.candidates[0].id);
+        assert_eq!(first, base.candidates[0]);
+        let candidate = frame
+            .candidates
+            .iter()
+            .find(|row| row.text == TARGET)
+            .expect("研究候选须真实进入帧");
+        {
+            let engine = local.host.engine.borrow();
+            let diagnostic = engine.search_diagnostic().unwrap();
+            let experiment = diagnostic.experiment.as_ref().unwrap();
+            assert_eq!(diagnostic.snapshot_version, RUNTIME_SHA);
+            assert_eq!(experiment.character_version.as_deref(), Some(CHARACTER_SHA));
+            let path = diagnostic
+                .paths
+                .iter()
+                .find(|path| path.candidate_id == candidate.id)
+                .unwrap();
+            assert_eq!(
+                path.provenance.as_ref().unwrap().representative,
+                CandidateSource::Character
+            );
+            assert!(!path.edges.is_empty());
+            assert_eq!(path.edges.first().unwrap().start, 0);
+            assert_eq!(path.edges.last().unwrap().end, RAW.len());
+            println!("CANDIDATE {}", candidate.text);
+            println!("PATH {path:?}");
+            println!("EXPERIMENT {experiment:?}");
+            println!(
+                "HOST_CAPACITY stable_fixed={fixed} experimental_fixed={experimental_fixed} epoch_cost={epoch_cost:?}"
+            );
+        }
+        let select = |frame: &InputFrame| {
+            let candidate = frame
+                .candidates
+                .iter()
+                .find(|row| row.text == TARGET)
+                .unwrap();
+            (frame.revision, candidate.id.clone())
+        };
+        let stale = select(&frame);
+        let (moved, _) = local
+            .process(InputEvent::Key(Key::Left), None, &|_| {
+                panic!("光标移动不能提交")
+            })
+            .unwrap();
+        assert_ne!(stale.0, moved.revision);
+        assert!(
+            local
+                .process(InputEvent::Key(Key::Space), Some(stale), &|_| panic!(
+                    "旧帧不能写入"
+                ))
+                .is_err()
+        );
+        let (failed, attempt) = local
+            .process(
+                InputEvent::Key(Key::Space),
+                Some(select(&moved)),
+                &|document| {
+                    assert_eq!(document, TARGET);
+                    assert!(local.host.engine.borrow().pending_selection().is_none());
+                    assert!(local.host.projection.borrow().pending_selection().is_none());
+                    CommitOutcome::NotApplied
+                },
+            )
+            .unwrap();
+        let rejected = attempt.commit.unwrap();
+        assert_eq!(rejected.text, TARGET);
+        assert_eq!(failed.preedit, RAW);
+        assert_eq!(local.host.engine.borrow().failed_commit(), Some(&rejected));
+        assert!(local.document.borrow().is_empty());
+        assert!(
+            local
+                .process(
+                    InputEvent::CommitSucceeded { id: rejected.id },
+                    None,
+                    &|_| panic!("迟到确认不能写入")
+                )
+                .is_err()
+        );
+        let (_, retry) = local
+            .process(InputEvent::RetryCommit, None, &|document| {
+                assert_eq!(document, TARGET);
+                CommitOutcome::Applied
+            })
+            .unwrap();
+        assert!(retry.selection.is_none());
+        let retry = retry.commit.unwrap();
+        assert_eq!(retry.text, TARGET);
+        assert_ne!(retry.id, rejected.id);
+        assert_eq!(local.document.borrow().as_str(), TARGET);
+        assert!(
+            local
+                .process(
+                    InputEvent::CommitSucceeded { id: retry.id },
+                    None,
+                    &|_| panic!("重复确认不能写入")
+                )
+                .is_err()
+        );
+        println!(
+            "TRANSACTION NotApplied {rejected:?}; explicit Retry Applied {retry:?}; late and duplicate rejected"
+        );
+
+        type_text(&local, RAW);
+        let frame = local.host.engine.borrow().frame();
+        let previous = select(&frame);
+        let mut external_document = local.document.borrow().clone();
+        external_document.push_str(TARGET);
+        let (_, unknown) = local
+            .process(
+                InputEvent::Key(Key::Enter),
+                Some(previous.clone()),
+                &|document| {
+                    assert_eq!(document, external_document);
+                    CommitOutcome::Unknown
+                },
+            )
+            .unwrap();
+        assert!(unknown.selection.is_none());
+        assert_eq!(local.document.borrow().as_str(), TARGET);
+        assert!(local.retained.borrow().contains(TARGET));
+        assert!(local.retained.borrow().contains(RAW));
+        assert!(local.host.quarantined.get());
+        assert!(
+            local
+                .process(InputEvent::RetryCommit, None, &|_| panic!(
+                    "Unknown 不能重放"
+                ))
+                .is_err()
+        );
+        let epoch = local.host.epoch.get();
+        *local.document.borrow_mut() = external_document.clone();
+        local.reset().unwrap();
+        assert_ne!(local.host.epoch.get(), epoch);
+        type_text(&local, RAW);
+        assert!(
+            local
+                .process(InputEvent::Key(Key::Enter), Some(previous), &|_| panic!(
+                    "跨会话旧帧不能写入"
+                ))
+                .is_err()
+        );
+        assert_eq!(local.document.borrow().as_str(), external_document);
+        println!(
+            "TRANSACTION Unknown {:?}; no replay; epoch {} to {}; external write verified once",
+            unknown.commit.unwrap(),
+            epoch,
+            local.host.epoch.get()
+        );
+
+        for navigation in [None, Some(Key::Down), Some(Key::PageDown)] {
+            let (selected, _) = if let Some(key) = navigation {
+                local
+                    .process(InputEvent::Key(key), None, &|_| panic!("导航不能写入"))
+                    .unwrap()
+            } else {
+                (local.host.engine.borrow().frame(), Sample::default())
+            };
+            let (index, key) = match navigation {
+                None => (selected.highlighted.unwrap(), Key::Space),
+                Some(Key::Down) => (selected.highlighted.unwrap(), Key::Enter),
+                Some(Key::PageDown) => {
+                    assert!(selected.page_start > 0);
+                    (selected.page_start, Key::Char('1'))
+                }
+                _ => unreachable!(),
+            };
+            let text = &selected.candidates[index].text;
+            let expected = format!("{}{text}", local.document.borrow());
+            let (_, sample) = local
+                .process(InputEvent::Key(key), None, &|document| {
+                    assert_eq!(document, expected);
+                    CommitOutcome::Applied
+                })
+                .unwrap();
+            assert!(sample.selection.is_none());
+            assert_eq!(sample.commit.unwrap().text, *text);
+            type_text(&local, RAW);
+        }
+        let literal = local
+            .host
+            .capture_literal(&local.host.engine.borrow().frame())
+            .unwrap();
+        let expected = format!("{}{RAW}", local.document.borrow());
+        assert_eq!(
+            local
+                .confirm_literal(&literal, &|document| {
+                    assert_eq!(document, expected);
+                    assert!(local.host.engine.borrow().pending_selection().is_none());
+                    CommitOutcome::Applied
+                })
+                .unwrap(),
+            CommitOutcome::Applied
+        );
+        type_text(&local, RAW);
+        let (_, _) = local
+            .process(InputEvent::Key(Key::Escape), None, &|_| {
+                panic!("取消不能写入")
+            })
+            .unwrap();
+        assert!(local.host.engine.borrow().frame().preedit.is_empty());
+        println!("ACTIONS Space Down+Enter PageDown+1 literal Escape");
+
+        type_text(&local, RAW);
+        let previous = select(&local.host.engine.borrow().frame());
+        for engine in [&local.host.engine, &local.host.projection] {
+            engine
+                .borrow_mut()
+                .configure_experimental_strategy(ExperimentalStrategy::Stable)
+                .unwrap();
+        }
+        let restored = local.host.engine.borrow().frame();
+        assert!(
+            local
+                .host
+                .engine
+                .borrow()
+                .search_diagnostic()
+                .unwrap()
+                .experiment
+                .is_none()
+        );
+        assert_eq!(
+            InputFrame {
+                revision: restored.revision,
+                ..base
+            },
+            restored
+        );
+        assert!(
+            local
+                .process(InputEvent::Key(Key::Enter), Some(previous), &|_| panic!(
+                    "禁用后旧策略不能写入"
+                ))
+                .is_err()
+        );
+        println!(
+            "RESTORED default-frame-equivalent no-replay persistent-learning=none native-window=not-run TSF=not-run"
+        );
     }
 
     #[test]

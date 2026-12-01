@@ -434,6 +434,7 @@ pub(crate) fn merge(
             score: -(ranks.iter().sum::<usize>() as i64),
             features: Default::default(),
             edges,
+            provenance: None,
         });
         candidates.push(Candidate {
             id,

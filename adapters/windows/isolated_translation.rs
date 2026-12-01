@@ -1,4 +1,5 @@
 //! 隔离输入宿主的翻译状态，不拥有候选或输入引擎。
+use super::super::input_review::CandidateExperiment;
 use super::{CommitOutcome, LocalHost, TranslationReceipt};
 use cloudleaf_input::TranslationSourceIdentity;
 use cloudleaf_translation_integrity::{self as integrity, Glossary, IntegrityReport};
@@ -53,6 +54,7 @@ pub(super) struct LaunchOptions<'a> {
     pub runtime: &'a str,
     pub runtime_sha: &'a str,
     pub model: Option<(&'a str, &'a str)>,
+    pub candidate_experiment: Option<CandidateExperiment<'a>>,
     pub settings_dir: Option<PathBuf>,
     worker: Option<WorkerConfig>,
     glossary: Option<PathBuf>,
@@ -68,7 +70,7 @@ impl<'a> LaunchOptions<'a> {
         let usage = || {
             Error::new(
                 E_INVALIDARG,
-                "用法：--interactive-input-host RUNTIME SHA [MODEL MODEL_SHA] [--settings-dir DIR] [--translation-catalog CATALOG SHA] [--translation-threads auto|1|2|4] [--translation-scheduling normal|below-normal] [--translation-glossary TSV]",
+                "用法：--interactive-input-host RUNTIME SHA [MODEL MODEL_SHA] [--experimental-candidates context|context-promoted CHARACTER SHA] [--settings-dir DIR] [--translation-catalog CATALOG SHA] [--translation-threads auto|1|2|4] [--translation-scheduling normal|below-normal] [--translation-glossary TSV]",
             )
         };
         let [runtime, runtime_sha, options @ ..] = args else {
@@ -91,8 +93,24 @@ impl<'a> LaunchOptions<'a> {
         let mut scheduling = None;
         let mut glossary = None;
         let mut settings_dir = None;
+        let mut candidate_experiment = None;
         while !remaining.is_empty() {
             match remaining {
+                [flag, mode, path, sha, rest @ ..]
+                    if flag == "--experimental-candidates" && candidate_experiment.is_none() =>
+                {
+                    let promote = match mode.as_str() {
+                        "context" => false,
+                        "context-promoted" => true,
+                        _ => return Err(usage()),
+                    };
+                    if model.is_none() || path.starts_with("--") || sha.starts_with("--") {
+                        return Err(usage());
+                    }
+                    candidate_experiment =
+                        Some(CandidateExperiment::Context { path, sha, promote });
+                    remaining = rest;
+                }
                 [flag, path, hash, rest @ ..]
                     if flag == "--translation-catalog" && catalog.is_none() =>
                 {
@@ -150,6 +168,7 @@ impl<'a> LaunchOptions<'a> {
             runtime,
             runtime_sha,
             model,
+            candidate_experiment,
             settings_dir,
             worker,
             glossary,
@@ -827,6 +846,54 @@ mod tests {
         assert_eq!(options.glossary, Some(PathBuf::from("glossary")));
         let stray = ["runtime", "sha", "--translation-threads", "4"].map(|value| value.to_owned());
         assert!(LaunchOptions::parse(&stray).is_err());
+    }
+
+    #[test]
+    fn round34_candidate_strategy_is_an_explicit_launch_option() {
+        let hash = "a".repeat(64);
+        let launch = [
+            "runtime",
+            "sha",
+            "model",
+            "model-sha",
+            "--experimental-candidates",
+            "context",
+            "character",
+            &hash,
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            LaunchOptions::parse(&launch).unwrap().candidate_experiment,
+            Some(CandidateExperiment::Context {
+                path: "character",
+                sha: &hash,
+                promote: false,
+            })
+        );
+        let mut promoted = launch.clone();
+        promoted[5] = "context-promoted".to_owned();
+        assert!(matches!(
+            LaunchOptions::parse(&promoted)
+                .unwrap()
+                .candidate_experiment,
+            Some(CandidateExperiment::Context { promote: true, .. })
+        ));
+        assert!(
+            LaunchOptions::parse(&launch[..4])
+                .unwrap()
+                .candidate_experiment
+                .is_none()
+        );
+        assert!(LaunchOptions::parse(&launch[..7]).is_err());
+        let mut unknown = launch.clone();
+        unknown[5] = "unknown".to_owned();
+        assert!(LaunchOptions::parse(&unknown).is_err());
+        let mut no_lexical = launch.to_vec();
+        no_lexical.drain(2..4);
+        assert!(LaunchOptions::parse(&no_lexical).is_err());
+        let mut repeated = launch.to_vec();
+        repeated.extend_from_slice(&launch[4..]);
+        assert!(LaunchOptions::parse(&repeated).is_err());
     }
 
     #[test]

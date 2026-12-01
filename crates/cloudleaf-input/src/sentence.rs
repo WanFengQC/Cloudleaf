@@ -1,8 +1,12 @@
 //! 显式试验后端；词典在会话创建前校验，按键查询只读不可变快照。
 use crate::mixed;
+use cloudleaf_search::augmentation::{
+    AUGMENTATION_VERSION, AugmentationMode, CandidateSource, ConfidenceEvidence, LaneStatus,
+    augment_candidates,
+};
 use cloudleaf_search::{
-    Budget, Config, Features, LanguageModelSnapshot, Lattice, Lexicon, MatchKind, Method, Ranker,
-    SearchError, Statistics, search_graph,
+    Budget, Cancellation, Config, Edge, EdgeInterpretation, Features, LanguageModelSnapshot,
+    Lattice, Lexicon, MatchKind, Method, Ranker, SearchError, Statistics, search_graph,
 };
 use cloudleaf_types::{Candidate, CoreError, ErrorCode};
 use ring::digest::{Context, SHA256, digest};
@@ -516,12 +520,74 @@ pub struct EdgeSource {
     pub interpretation: Option<cloudleaf_search::EdgeInterpretation>,
 }
 
+/// 只通过研发入口启用，不参与生产配置反序列化。
+#[derive(Debug, Clone, Default)]
+pub enum ExperimentalStrategy {
+    #[default]
+    Stable,
+    Context {
+        character: Arc<LanguageSnapshot>,
+        promote: bool,
+    },
+    Assisted,
+    Combined {
+        character: Arc<LanguageSnapshot>,
+    },
+}
+
+impl ExperimentalStrategy {
+    fn mode(&self) -> Option<AugmentationMode> {
+        Some(match self {
+            Self::Stable => return None,
+            Self::Context { promote: false, .. } => AugmentationMode::Context,
+            Self::Context { promote: true, .. } => AugmentationMode::ContextConfidence,
+            Self::Assisted => AugmentationMode::Assisted,
+            Self::Combined { .. } => AugmentationMode::Combined,
+        })
+    }
+
+    fn character(&self) -> Option<&LanguageSnapshot> {
+        match self {
+            Self::Context { character, .. } | Self::Combined { character } => Some(character),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateProvenance {
+    pub representative: CandidateSource,
+    pub sources: Vec<CandidateSource>,
+    pub literal_tail: Option<std::ops::Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExperimentalDiagnostic {
+    pub mode: AugmentationMode,
+    pub version: &'static str,
+    pub character_version: Option<String>,
+    pub context: LaneStatus,
+    pub assisted: LaneStatus,
+    pub work: Statistics,
+    pub context_work: Statistics,
+    pub assisted_work: Statistics,
+    pub assisted_interpreter_work: usize,
+    pub fusion_work: usize,
+    pub width_cutoff_rejections: usize,
+    pub prefix_merges: usize,
+    pub unreachable_extensions: usize,
+    pub promoted: bool,
+    pub confidence: Option<ConfidenceEvidence>,
+    pub displaced_ordinary: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchPath {
     pub candidate_id: String,
     pub score: i64,
     pub features: Features,
     pub edges: Vec<EdgeSource>,
+    pub provenance: Option<Box<CandidateProvenance>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -541,6 +607,7 @@ pub struct SearchDiagnostic {
     pub error: Option<SearchError>,
     pub scheme_version: Option<String>,
     pub scheme_statistics: Option<cloudleaf_search::SchemeStatistics>,
+    pub experiment: Option<Box<ExperimentalDiagnostic>>,
 }
 
 pub(crate) struct SentenceBackend {
@@ -548,6 +615,7 @@ pub(crate) struct SentenceBackend {
     config: Config,
     language: Option<Arc<LanguageSnapshot>>,
     research: Option<Arc<ResearchLanguageSnapshot>>,
+    experiment: ExperimentalStrategy,
     ranker_before_resource_fallback: Option<Ranker>,
     left_word: Option<String>,
     scheme: cloudleaf_pinyin::SchemeConfig,
@@ -608,6 +676,7 @@ impl SentenceBackend {
             config,
             language,
             research: None,
+            experiment: ExperimentalStrategy::Stable,
             ranker_before_resource_fallback: None,
             left_word,
             scheme: cloudleaf_pinyin::SchemeConfig::default(),
@@ -638,6 +707,42 @@ impl SentenceBackend {
         Ok(self)
     }
 
+    pub(crate) fn set_experimental_strategy(
+        &mut self,
+        strategy: ExperimentalStrategy,
+    ) -> Result<(), CoreError> {
+        if strategy.mode().is_some()
+            && (self.research.is_some()
+                || self.config.ranker != Ranker::Lexical
+                || self.config.method != Method::PositionDag
+                || self.config.max_edges > 16_384
+                || self.config.max_expansions > 200_000
+                || self.config.max_resident_paths > 50_000
+                || strategy.character().is_some_and(|model| {
+                    !matches!(
+                        model.metadata().kind.as_str(),
+                        "character_bigram" | "character_bigram_witten_bell"
+                    ) || model.binding != self.snapshot.version
+                        || !model
+                            .snapshot
+                            .model()
+                            .is_compatible_lexicon(&self.snapshot.lexicon)
+                        || model.estimated_bytes() > 16 * 1024 * 1024
+                }))
+        {
+            return Err(CoreError::new(
+                ErrorCode::InvalidConfig,
+                "候选实验要求词汇排序和按位置搜索，字符模型须与活动词典及内存预算匹配",
+            ));
+        }
+        self.experiment = strategy;
+        Ok(())
+    }
+
+    pub(crate) fn is_experimental(&self) -> bool {
+        self.experiment.mode().is_some()
+    }
+
     pub(crate) fn scoring_version(&self) -> Option<&str> {
         self.research
             .as_ref()
@@ -664,6 +769,9 @@ impl SentenceBackend {
             ));
         }
         self.transitions.clear();
+        if self.snapshot.version != snapshot.version {
+            self.experiment = ExperimentalStrategy::Stable;
+        }
         self.snapshot = snapshot;
         Ok(())
     }
@@ -789,7 +897,18 @@ impl SentenceBackend {
     }
 
     pub(crate) fn capacity_bounds(&self) -> SearchCapacityBounds {
-        self.snapshot.bounds(self.config.output_k)
+        let mut bounds = self.snapshot.bounds(self.config.output_k);
+        if self.is_experimental() {
+            // 被挤出的普通正文亦保留在诊断；候选来源最多四种。
+            bounds.max_diagnostic_bytes += std::mem::size_of::<ExperimentalDiagnostic>()
+                + CANDIDATE_ID_BYTES
+                + bounds.max_candidates
+                    * (std::mem::size_of::<CandidateProvenance>()
+                        + 4 * std::mem::size_of::<CandidateSource>()
+                        + std::mem::size_of::<String>()
+                        + bounds.max_candidate_text_bytes);
+        }
+        bounds
     }
 
     pub(crate) fn query(
@@ -838,6 +957,11 @@ impl SentenceBackend {
                 }
                 if let Some(mark) = punctuation {
                     mixed::with_punctuation(raw, mark, &mut candidates, &mut diagnostic.paths);
+                    for path in &mut diagnostic.paths {
+                        if let Some(provenance) = &mut path.provenance {
+                            provenance.literal_tail = Some(input.len()..raw.len());
+                        }
+                    }
                     diagnostic.raw_input = raw.into();
                 }
                 if candidates.len() < frame_limit.min(self.config.output_k) {
@@ -929,6 +1053,29 @@ impl SentenceBackend {
             error: None,
             scheme_version: (!self.scheme.is_default()).then(|| self.scheme.version_id()),
             scheme_statistics: None,
+            experiment: self.experiment.mode().map(|mode| {
+                Box::new(ExperimentalDiagnostic {
+                    mode,
+                    version: AUGMENTATION_VERSION,
+                    character_version: self
+                        .experiment
+                        .character()
+                        .map(|model| model.version().into()),
+                    context: LaneStatus::NotRun,
+                    assisted: LaneStatus::NotRun,
+                    work: Statistics::default(),
+                    context_work: Statistics::default(),
+                    assisted_work: Statistics::default(),
+                    assisted_interpreter_work: 0,
+                    fusion_work: 0,
+                    width_cutoff_rejections: 0,
+                    prefix_merges: 0,
+                    unreachable_extensions: 0,
+                    promoted: false,
+                    confidence: None,
+                    displaced_ordinary: Vec::new(),
+                })
+            }),
         }
     }
 
@@ -980,7 +1127,7 @@ impl SentenceBackend {
         diagnostic.guaranteed = result.guaranteed;
         diagnostic.waiting = result.waiting;
         diagnostic.finite_pool_only = result.finite_pool_only;
-        diagnostic.statistics = result.statistics;
+        diagnostic.statistics = result.statistics.clone();
         // 仅公开已完成按位置搜索的完整路径。其它预算失败沿用原文回退。
         let publish = diagnostic.statistics.budget.is_none()
             || (diagnostic.statistics.budget == Some(Budget::GraphEdges)
@@ -988,6 +1135,78 @@ impl SentenceBackend {
                 && limited.is_none()
                 && self.research.is_none()
                 && graph.has_reachable_suffix_graph_cap());
+        if let Some(experiment) = diagnostic.experiment.as_mut().filter(|_| limited.is_none()) {
+            let augmented = augment_candidates(
+                &graph,
+                &result,
+                config,
+                &self.scheme,
+                self.language.as_ref().map(|model| model.snapshot.model()),
+                self.experiment
+                    .character()
+                    .map(|model| model.snapshot.model()),
+                experiment.mode,
+                &Cancellation::default(),
+            );
+            experiment.context = augmented.context;
+            experiment.assisted = augmented.assisted;
+            experiment.work = augmented.work;
+            experiment.context_work = augmented.context_work;
+            experiment.assisted_work = augmented.assisted_work;
+            experiment.assisted_interpreter_work = augmented.assisted_interpreter_work;
+            experiment.fusion_work = augmented.fusion_work;
+            experiment.width_cutoff_rejections = augmented.width_cutoff_rejections;
+            experiment.prefix_merges = augmented.prefix_merges;
+            experiment.unreachable_extensions = augmented.unreachable_extensions;
+            experiment.promoted = augmented.promoted;
+            experiment.confidence = augmented.confidence;
+            experiment.displaced_ordinary = augmented.displaced_ordinary;
+            if publish && !augmented.candidates.is_empty() {
+                let mut candidates = Vec::with_capacity(augmented.candidates.len());
+                for row in augmented.candidates {
+                    let mut position = 0;
+                    let covers = row.edges.iter().all(|item| {
+                        let contiguous = item.edge.start == position && item.edge.end > position;
+                        position = item.edge.end;
+                        contiguous
+                    });
+                    if !covers || position != graph.letters().len() {
+                        continue;
+                    }
+                    let edges: Vec<_> = row
+                        .edges
+                        .iter()
+                        .map(|item| self.edge_source(&item.edge, item.interpretation.as_ref()))
+                        .collect();
+                    let id = experimental_candidate_id(
+                        &self.snapshot.version,
+                        self.scoring_version(),
+                        input,
+                        graph.scheme_version(),
+                        experiment,
+                        row.source,
+                        &edges,
+                    );
+                    candidates.push(self.project_candidate(id.clone(), row.candidate.text, &edges));
+                    diagnostic.paths.push(SearchPath {
+                        candidate_id: id,
+                        score: row.candidate.score,
+                        features: row.candidate.features,
+                        edges,
+                        provenance: Some(Box::new(CandidateProvenance {
+                            representative: row.source,
+                            sources: row.sources,
+                            literal_tail: None,
+                        })),
+                    });
+                }
+                if !candidates.is_empty() {
+                    diagnostic.guaranteed = false;
+                    diagnostic.finite_pool_only = true;
+                    return (candidates, diagnostic);
+                }
+            }
+        }
         let mut candidates = Vec::with_capacity(result.candidates.len());
         diagnostic.paths = Vec::with_capacity(result.candidates.len());
         for path in result.candidates {
@@ -1001,59 +1220,102 @@ impl SentenceBackend {
             let edges: Vec<_> = path
                 .edge_indices
                 .iter()
-                .map(|index| {
-                    let edge = &graph.edges()[*index];
-                    let entry = &self.snapshot.lexicon.entries()[edge.entry];
-                    EdgeSource {
-                        entry_index: edge.entry,
-                        entry_id: entry.id.clone(),
-                        start: edge.start,
-                        end: edge.end,
-                        raw_start: edge.raw_start,
-                        raw_end: edge.raw_end,
-                        match_kind: edge.kind,
-                        source: entry.source.clone(),
-                        source_record_id: entry.source_record_id.clone(),
-                        license_id: entry.license_id.clone(),
-                        interpretation: graph.interpretation(*index).cloned(),
-                    }
-                })
+                .map(|index| self.edge_source(&graph.edges()[*index], graph.interpretation(*index)))
                 .collect();
-            let frequency = if path.edge_indices.len() == 1 {
-                self.snapshot.lexicon.entries()[graph.edges()[path.edge_indices[0]].entry].frequency
-            } else {
-                None
-            };
-            let match_kind = edges
-                .iter()
-                .map(|edge| match edge.match_kind {
-                    MatchKind::Exact => cloudleaf_types::MatchKind::Exact,
-                    MatchKind::Prefix => cloudleaf_types::MatchKind::Prefix,
-                    MatchKind::Abbreviation => cloudleaf_types::MatchKind::Abbreviation,
-                    MatchKind::Fuzzy => cloudleaf_types::MatchKind::Fuzzy,
-                    MatchKind::Correction => cloudleaf_types::MatchKind::Correction,
-                })
-                .max()
-                .unwrap_or(cloudleaf_types::MatchKind::Exact);
+            if publish {
+                candidates.push(self.project_candidate(id.clone(), path.text, &edges));
+            }
             diagnostic.paths.push(SearchPath {
-                candidate_id: id.clone(),
+                candidate_id: id,
                 score: path.score,
                 features: path.features,
                 edges,
+                provenance: None,
             });
-            if publish {
-                candidates.push(Candidate {
-                    id,
-                    text: path.text,
-                    annotation: None,
-                    source: SEARCH_SOURCE.into(),
-                    frequency,
-                    match_kind,
-                });
-            }
         }
         (candidates, diagnostic)
     }
+
+    fn edge_source(&self, edge: &Edge, interpretation: Option<&EdgeInterpretation>) -> EdgeSource {
+        let entry = &self.snapshot.lexicon.entries()[edge.entry];
+        EdgeSource {
+            entry_index: edge.entry,
+            entry_id: entry.id.clone(),
+            start: edge.start,
+            end: edge.end,
+            raw_start: edge.raw_start,
+            raw_end: edge.raw_end,
+            match_kind: edge.kind,
+            source: entry.source.clone(),
+            source_record_id: entry.source_record_id.clone(),
+            license_id: entry.license_id.clone(),
+            interpretation: interpretation.cloned(),
+        }
+    }
+
+    fn project_candidate(&self, id: String, text: String, edges: &[EdgeSource]) -> Candidate {
+        let frequency = match edges {
+            [edge] => self.snapshot.lexicon.entries()[edge.entry_index].frequency,
+            _ => None,
+        };
+        let match_kind = edges
+            .iter()
+            .map(|edge| match edge.match_kind {
+                MatchKind::Exact => cloudleaf_types::MatchKind::Exact,
+                MatchKind::Prefix => cloudleaf_types::MatchKind::Prefix,
+                MatchKind::Abbreviation => cloudleaf_types::MatchKind::Abbreviation,
+                MatchKind::Fuzzy => cloudleaf_types::MatchKind::Fuzzy,
+                MatchKind::Correction => cloudleaf_types::MatchKind::Correction,
+            })
+            .max()
+            .unwrap_or(cloudleaf_types::MatchKind::Exact);
+        Candidate {
+            id,
+            text,
+            annotation: None,
+            source: SEARCH_SOURCE.into(),
+            frequency,
+            match_kind,
+        }
+    }
+}
+
+fn experimental_candidate_id(
+    dictionary: &str,
+    lexical_model: Option<&str>,
+    raw: &str,
+    scheme: Option<&str>,
+    experiment: &ExperimentalDiagnostic,
+    source: CandidateSource,
+    edges: &[EdgeSource],
+) -> String {
+    let mut hash = Context::new(&SHA256);
+    let mode = format!("{:?}", experiment.mode);
+    let source = format!("{source:?}");
+    for value in [
+        experiment.version,
+        mode.as_str(),
+        dictionary,
+        lexical_model.unwrap_or(""),
+        experiment.character_version.as_deref().unwrap_or(""),
+        scheme.unwrap_or(""),
+        raw,
+        source.as_str(),
+    ] {
+        hash.update(&(value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    for edge in edges {
+        hash.update(&(edge.entry_id.len() as u64).to_le_bytes());
+        hash.update(edge.entry_id.as_bytes());
+        for value in [edge.start, edge.end, edge.raw_start, edge.raw_end] {
+            hash.update(&(value as u64).to_le_bytes());
+        }
+        let interpretation = format!("{:?}:{:?}", edge.match_kind, edge.interpretation);
+        hash.update(&(interpretation.len() as u64).to_le_bytes());
+        hash.update(interpretation.as_bytes());
+    }
+    hex(hash.finish().as_ref())
 }
 
 fn candidate_id(

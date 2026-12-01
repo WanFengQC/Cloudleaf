@@ -105,26 +105,7 @@ pub fn search_rescue(
         report.state = RescueState::OrdinaryBudget(budget);
         return Ok(report);
     }
-    let mut controls = scheme.clone();
-    if let Some(correction) = &mut controls.correction {
-        correction.max_candidates = correction.max_candidates.min(128);
-    }
-    let mut hypotheses = if transpose {
-        interpret_with_transposition_rescue(raw, &controls)
-    } else {
-        interpret(raw, &controls)
-    }
-    .map_err(|_| SearchError::new(ErrorKind::InvalidInput, "救援的解释配置或按键无效"))?;
-    // 研究只允许完整音节，普通的末尾前缀不得遮蔽同词条的模糊边。
-    hypotheses.arcs.retain(|arc| arc.base == BaseMatch::Exact);
-    graph = Lattice::from_phonetic(
-        lexicon,
-        raw,
-        config,
-        &controls,
-        hypotheses,
-        SchemeAdmission::for_scheme(&controls),
-    )?;
+    graph = build_rescue_graph(lexicon, raw, config, scheme, transpose)?;
     report.experimental_graph_edges = graph.edges.len();
     report.experimental_interpreter_work = graph
         .scheme_statistics()
@@ -221,6 +202,35 @@ pub fn search_rescue(
     }
     report.state = RescueState::Complete;
     Ok(report)
+}
+
+pub(crate) fn build_rescue_graph<'a>(
+    lexicon: &'a Lexicon,
+    raw: &str,
+    config: &Config,
+    scheme: &SchemeConfig,
+    transpose: bool,
+) -> Result<Lattice<'a>, SearchError> {
+    let mut controls = scheme.clone();
+    if let Some(correction) = &mut controls.correction {
+        correction.max_candidates = correction.max_candidates.min(128);
+    }
+    let mut hypotheses = if transpose {
+        interpret_with_transposition_rescue(raw, &controls)
+    } else {
+        interpret(raw, &controls)
+    }
+    .map_err(|_| SearchError::new(ErrorKind::InvalidInput, "救援的解释配置或按键无效"))?;
+    // 普通的末尾前缀不得遮蔽同词条的模糊边。
+    hypotheses.arcs.retain(|arc| arc.base == BaseMatch::Exact);
+    Lattice::from_phonetic(
+        lexicon,
+        raw,
+        config,
+        &controls,
+        hypotheses,
+        SchemeAdmission::for_scheme(&controls),
+    )
 }
 
 fn with_origin(

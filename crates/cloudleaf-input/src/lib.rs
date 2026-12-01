@@ -5,8 +5,9 @@ mod recent_context;
 pub use recent_context::ResearchLocalInput;
 mod sentence;
 pub use sentence::{
-    EdgeSource, LanguageSnapshot, ResearchLanguageSnapshot, SearchCapacityBounds, SearchDiagnostic,
-    SearchPath, SearchSnapshot, entry_fingerprint,
+    CandidateProvenance, EdgeSource, ExperimentalDiagnostic, ExperimentalStrategy,
+    LanguageSnapshot, ResearchLanguageSnapshot, SearchCapacityBounds, SearchDiagnostic, SearchPath,
+    SearchSnapshot, entry_fingerprint,
 };
 
 use cloudleaf_dictionary::Dictionary;
@@ -277,6 +278,32 @@ impl InputEngine {
         self.refresh();
         if inactive {
             self.state = InputState::Inactive
+        }
+        Ok(())
+    }
+
+    /// 切换当前会话的候选实验，使上一修订的候选身份失效。
+    pub fn configure_experimental_strategy(
+        &mut self,
+        strategy: ExperimentalStrategy,
+    ) -> Result<(), CoreError> {
+        if self.pending_commit.is_some() || self.failed_commit.is_some() {
+            return Err(CoreError::new(
+                ErrorCode::CommitPending,
+                "候选提交事务未清理，不能切换实验策略",
+            ));
+        }
+        if self.revision == u64::MAX {
+            return Err(CoreError::new(ErrorCode::InvalidInput, "修订号耗尽"));
+        }
+        self.sentence
+            .as_mut()
+            .ok_or_else(|| CoreError::new(ErrorCode::InvalidConfig, "非整句后端"))?
+            .set_experimental_strategy(strategy)?;
+        let inactive = self.state == InputState::Inactive;
+        self.refresh();
+        if inactive {
+            self.state = InputState::Inactive;
         }
         Ok(())
     }
@@ -1081,6 +1108,9 @@ impl InputEngine {
         let evidence = self.search_diagnostic.as_ref().and_then(|d| {
             let path = d.paths.iter().find(|p| p.candidate_id == id)?;
             let backend = self.sentence.as_ref()?;
+            if backend.is_experimental() {
+                return None;
+            }
             let (snapshot, _) = backend.snapshots();
             let entries = path
                 .edges

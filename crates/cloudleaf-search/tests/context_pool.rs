@@ -175,3 +175,126 @@ fn cancellation_and_mismatched_model_are_rejected() {
         ErrorKind::Cancelled
     );
 }
+
+#[test]
+fn shared_augmentation_respects_same_width_reference_and_budget() {
+    use cloudleaf_search::augmentation::{
+        AugmentationMode, CandidateSource, LaneStatus, augment_candidates,
+    };
+
+    let lex = lexicon();
+    let model = characters(&lex);
+    let lexical = lexical(&lex);
+    let scheme = SchemeConfig::default();
+    let cancel = Cancellation::default();
+    let mut skipped = 0;
+    for input in [
+        "ma",
+        "mama",
+        "mamana",
+        "mamamamama",
+        "manamama",
+        "ma'na",
+        "qz",
+    ] {
+        for width in [2, 64] {
+            let cfg = Config {
+                method: Method::PositionDag,
+                ranker: Ranker::Lexical,
+                beam_width: width,
+                ..Config::default()
+            };
+            let graph = Lattice::build_with_scheme(&lex, input, &cfg, &scheme).unwrap();
+            let normal = search_graph(&lex, &graph, &cfg, Some(lexical.model()), None).unwrap();
+            let expected = research_character_pool(
+                &graph,
+                &Config {
+                    output_k: cfg.context_pool,
+                    ..cfg.clone()
+                },
+                model.model(),
+                None,
+                &cancel,
+            )
+            .unwrap();
+            let display = augment_candidates(
+                &graph,
+                &normal,
+                &cfg,
+                &scheme,
+                Some(lexical.model()),
+                Some(model.model()),
+                AugmentationMode::Context,
+                &cancel,
+            );
+            assert!(display.work.graph_edges <= cfg.max_edges);
+            assert!(display.work.expansions <= cfg.max_expansions);
+            assert!(display.work.resident_high_water <= cfg.max_resident_paths);
+            skipped += display.width_cutoff_rejections;
+            if let (Some(first), Some(ordinary)) =
+                (display.candidates.first(), normal.candidates.first())
+            {
+                assert_eq!(first.candidate.text, ordinary.text);
+            }
+            for candidate in &display.candidates {
+                if candidate.sources.contains(&CandidateSource::Character) {
+                    assert!(
+                        expected
+                            .candidates
+                            .iter()
+                            .any(|path| path.text == candidate.candidate.text)
+                    );
+                }
+                if candidate.source == CandidateSource::Character {
+                    let reference = expected
+                        .candidates
+                        .iter()
+                        .find(|row| row.text == candidate.candidate.text)
+                        .unwrap();
+                    assert_eq!(candidate.candidate, *reference);
+                }
+            }
+            if display.width_cutoff_rejections > 0 {
+                assert_eq!(display.context, LaneStatus::Approximate);
+            }
+        }
+    }
+    assert!(skipped > 0);
+    let cfg = Config {
+        method: Method::PositionDag,
+        ranker: Ranker::Lexical,
+        max_expansions: 50,
+        ..Config::default()
+    };
+    let graph = Lattice::build_with_scheme(&lex, "ma", &cfg, &scheme).unwrap();
+    let normal = search_graph(&lex, &graph, &cfg, Some(lexical.model()), None).unwrap();
+    let exhausted = augment_candidates(
+        &graph,
+        &normal,
+        &cfg,
+        &scheme,
+        Some(lexical.model()),
+        Some(model.model()),
+        AugmentationMode::Combined,
+        &cancel,
+    );
+    assert!(exhausted.candidates.is_empty());
+    assert_eq!(
+        exhausted.context,
+        LaneStatus::BudgetExhausted(Budget::Expansions)
+    );
+    assert!(exhausted.work.expansions <= cfg.max_expansions);
+    cancel.cancel();
+    let cancelled = augment_candidates(
+        &graph,
+        &normal,
+        &cfg,
+        &scheme,
+        Some(lexical.model()),
+        Some(model.model()),
+        AugmentationMode::Context,
+        &cancel,
+    );
+    assert_eq!(cancelled.context, LaneStatus::Cancelled);
+    assert!(cancelled.candidates.is_empty());
+}

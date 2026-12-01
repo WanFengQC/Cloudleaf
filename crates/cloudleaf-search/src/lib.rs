@@ -25,6 +25,7 @@ pub use schemes::{
     EdgeInterpretation, InterpretationCost, SchemeAdmission, SchemeGraphDiagnostics,
     SchemeStatistics,
 };
+pub use search::augmentation;
 pub use search::{
     Candidate, CharacterPool, ContextSource, Features, FusedPool, FusionRank, RecallCandidate,
     RecallResult, SearchResult, Statistics, recall_context, recall_interleaved,

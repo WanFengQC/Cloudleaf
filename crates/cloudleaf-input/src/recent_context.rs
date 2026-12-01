@@ -67,7 +67,11 @@ impl ResearchLocalInput {
             | InputEvent::CommitFailed { .. } => self.invalidate(),
             _ => {}
         }
+        let key = matches!(&event, InputEvent::Key(_));
         let result = self.engine.handle(event);
+        if key && !result.handled {
+            self.invalidate();
+        }
         self.mark_commit(&result);
         result
     }
