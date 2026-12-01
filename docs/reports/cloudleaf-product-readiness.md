@@ -1,6 +1,6 @@
 # Cloudleaf 产品能力追踪
 
-Round 35 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见[产品范围](../product-scope.md)，本轮证据见[交付状态](integration-round35-status.md)。
+Round 36 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见[产品范围](../product-scope.md)，本轮证据见[交付状态](integration-round36-status.md)。
 
 | 原需求 | 当前状态 | 证据与缺口 |
 | --- | --- | --- |
@@ -16,21 +16,21 @@ Round 35 延续原始 50 项要求和验收定义。真实桌面为 `not-run/use
 | REQ-PY-05 | automated-verified | 固定 16,384 边内两条目标仍排第 1，事件 79 空格 Applied，既有 43 个恢复图及 349 个未触顶对照保持一致 |
 | REQ-PY-06 | automated-verified | 小鹤双拼配置、输入轨迹与关闭语义已测 |
 | REQ-CA-01 | automated-verified | 可追溯词条格、来源和多条合法路径 |
-| REQ-CA-02 | implemented | PositionDag 满桶时只跳过严格劣于末位的完整评分，逻辑预算不变。简拼绝对延迟仍 partial |
-| REQ-CA-03 | research-only | 轻量和显式深度经隔离宿主请求、取消、发布及提交。默认 lexical，正式指标 null |
+| REQ-CA-02 | implemented | 确定性预算相同。16 KiB 路径缓冲复用仅研究，简拼尾延迟未放行 |
+| REQ-CA-03 | research-only | 基础候选保护、证据和自适应深度在既有帧实际选词。真实独立评测待补 |
 | REQ-CA-04 | automated-verified | 候选去重、预算诊断和修订过滤 |
-| REQ-CA-05 | research-only | 独立解释弧增量复用了追加与末尾退格，复杂边界完整重算，生产仍关闭跨键增量 |
+| REQ-CA-05 | research-only | 单会话有界前缀缓存已接入研究引擎，实际帧和完整重算差分。默认关闭 |
 | REQ-CA-06 | research-only | 独立释义按任务和输入修订隔离；宿主活动词典变动使旧释义失效 |
 | REQ-LE-01 | automated-verified | 仅可信 Applied 可产生学习凭据。显式实验候选、原文、译文与 Unknown 不学习 |
 | REQ-LE-02 | automated-verified | 关闭与清理学习的存储回归，敏感场景人工验证待做 |
 | REQ-LE-03 | automated-verified | 用户词库编辑、持久化、备份与恢复自动回归 |
 | REQ-DI-01 | blocked | 固定词库可追溯，正式现代统计词频与独立质量未获批 |
-| REQ-DI-02 | automated-verified | 原子管线、双构建、来源核对与坏数据拒绝 |
+| REQ-DI-02 | automated-verified | 已有发布管线保护；独立读音证据包双构建一致并保留人工复核队列 |
 | REQ-DI-03 | automated-verified | 基础和补充槽独立加载、切换与回退；双 Windows 无窗口宿主可收敛，进程中断和既有发布回退保留 |
 | REQ-DI-04 | research-only | 语义索引可按中文词头和完整英语义项查询，保留来源和缺失词性；正式词性和显式义项关系仍缺 |
 | REQ-DI-05 | automated-verified | 源身份及准备失败不改变活动快照；Unknown 待明确处置后应用，用户词库代次保全 |
 | REQ-TR-01 | research-only | Bridge 与独立 Win32 长释义页具有输入修订门禁，可核验研究索引及来源。真实桌面和正式语义数据待验收 |
-| REQ-TR-02 | research-only | 63 条固定双向模型原文一致，增译指令有明确人工复核提示，角色和隐含排他仍缺独立评估 |
+| REQ-TR-02 | research-only | 63 条双向原译与 51 条机制对照复跑，有限显式先后关系提示已实现 |
 | REQ-TR-03 | manual-not-run | 原生面板及隔离宿主确认代码保留，真实交互继续暂停 |
 | REQ-TR-04 | automated-verified | 隔离宿主、独立面板和 Bridge 使用同一后台 Worker 协议，定额计算池、取消、方向切换和结果身份均有无窗口回归 |
 | REQ-TR-05 | blocked | 已核对替代权重及部署方案，新增权重授权、实测和独立分发审批待交付 |
@@ -45,7 +45,7 @@ Round 35 延续原始 50 项要求和验收定义。真实桌面为 `not-run/use
 | REQ-CFG-02 | implemented | 资源页按宿主展示期望及活动修订、基础和补充层、模型、用户代次和失败；可分别切换及回退 |
 | REQ-QA-01 | automated-verified | 本地全回归和最终 Windows/Linux push CI 单独核验 |
 | REQ-QA-02 | blocked | 冻结 480 条及 57 个原失召回逐案证据。独立人工 gold 和来源隔离待验 |
-| REQ-QA-03 | research-only | 快速与深度独立计量，简拼延迟、并发倍率及真实 Windows 验收仍有阻塞 |
+| REQ-QA-03 | research-only | 简拼尾延迟、Worker 相对倍率和真实 Windows 应用尚未放行 |
 | REQ-QA-04 | blocked | 状态机和有界资源回归保留，8h/24h 准入未放行 |
 | REQ-QA-05 | implemented | 隔离发行包含版本化词典登记清单，研究补充不入默认包；签名 unsigned、系统安装待验收 |
 | REQ-QA-06 | automated-verified | 不输出私人输入的研发协议、本地默认与学习保护，经自动检查 |
