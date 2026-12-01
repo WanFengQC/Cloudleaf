@@ -272,6 +272,9 @@ impl Host {
         let research_bytes = match &experiment {
             ExperimentalStrategy::Context { character, .. }
             | ExperimentalStrategy::Combined { character } => character.estimated_bytes(),
+            ExperimentalStrategy::Realtime { character, .. } => {
+                character.estimated_bytes() + 2 * cloudleaf_input::MAX_DEEP_SNAPSHOT_BYTES
+            }
             ExperimentalStrategy::Stable | ExperimentalStrategy::Assisted => 0,
         };
         let fixed_bytes = checked_cost(
@@ -292,6 +295,7 @@ impl Host {
             InputEngine::with_language(snapshot, search_config, language, None, config)
                 .map_err(|_| Error::new(E_FAIL, "投影语言配置无效"))?;
         if !matches!(experiment, ExperimentalStrategy::Stable) {
+            projection.set_deep_candidate_capture(false);
             engine
                 .configure_experimental_strategy(experiment.clone())
                 .map_err(|_| Error::new(E_FAIL, "输入实验策略配置无效"))?;

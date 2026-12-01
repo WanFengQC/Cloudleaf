@@ -13,7 +13,7 @@ mod transition_cache;
 mod word_context;
 
 pub use cancellation::Cancellation;
-pub use lattice::{Edge, Lattice, MatchKind};
+pub use lattice::{Edge, Lattice, LatticeSnapshot, MatchKind};
 pub use layer::Entries;
 pub use lexicon::{Entry, FrequencyKind, Lexicon, LexiconMemory, LoadLimits};
 pub use model::{BigramModel, LanguageModelSnapshot, ModelMetadata};

@@ -1,6 +1,6 @@
 //! 显式只读研发入口；不获取TSF manager，不启动平台资源，也不注册服务。
 use super::*;
-use cloudleaf_input::{ExperimentalStrategy, LanguageSnapshot};
+use cloudleaf_input::{ExperimentalStrategy, LanguageSnapshot, LightweightRerank};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +9,10 @@ pub(super) enum CandidateExperiment<'a> {
         path: &'a str,
         sha: &'a str,
         promote: bool,
+    },
+    Realtime {
+        path: &'a str,
+        sha: &'a str,
     },
 }
 
@@ -162,8 +166,12 @@ pub(super) fn load_host_config(
             config.ranker = cloudleaf_search::Ranker::Bigram;
             config.method = cloudleaf_search::Method::ExactDag;
         }
-        let experiment = match experiment {
-            Some(CandidateExperiment::Context { path, sha, promote }) => {
+        let experiment = experiment
+            .map(|experiment| {
+                let (path, sha) = match experiment {
+                    CandidateExperiment::Context { path, sha, .. }
+                    | CandidateExperiment::Realtime { path, sha } => (path, sha),
+                };
                 if language.metadata().kind != "lexical" || !APPROVED_CHARACTER_SHAS.contains(&sha)
                 {
                     return Err(Error::new(
@@ -171,13 +179,18 @@ pub(super) fn load_host_config(
                         "实验候选需要 lexical 和已审核的字符模型",
                     ));
                 }
-                Some(ExperimentalStrategy::Context {
-                    character: load_language(path, sha, &snapshot)?,
-                    promote,
+                let character = load_language(path, sha, &snapshot)?;
+                Ok(match experiment {
+                    CandidateExperiment::Context { promote, .. } => {
+                        ExperimentalStrategy::Context { character, promote }
+                    }
+                    CandidateExperiment::Realtime { .. } => ExperimentalStrategy::Realtime {
+                        character,
+                        rerank: LightweightRerank::Confidence,
+                    },
                 })
-            }
-            None => None,
-        };
+            })
+            .transpose()?;
         match experiment {
             Some(experiment) => Host::with_experiment(
                 snapshot,

@@ -1,4 +1,5 @@
 //! 独立的词条级纠错与模糊音救援，不接入输入帧或持久化配置。
+use crate::profiling::{Noop, Observer, Phase};
 use crate::{
     BigramModel, Budget, Candidate, Config, EdgeInterpretation, ErrorKind, Lattice, Lexicon,
     Method, SchemeAdmission, SearchError, SearchResult, search_graph,
@@ -204,33 +205,51 @@ pub fn search_rescue(
     Ok(report)
 }
 
-pub(crate) fn build_rescue_graph<'a>(
+/// 供固定输入诊断复核救援路径，与实际候选使用相同解释器和词格限制。
+pub fn build_rescue_graph<'a>(
     lexicon: &'a Lexicon,
     raw: &str,
     config: &Config,
     scheme: &SchemeConfig,
     transpose: bool,
 ) -> Result<Lattice<'a>, SearchError> {
+    build_rescue_graph_observed(lexicon, raw, config, scheme, transpose, &mut Noop)
+}
+
+pub(crate) fn build_rescue_graph_observed<'a, O: Observer>(
+    lexicon: &'a Lexicon,
+    raw: &str,
+    config: &Config,
+    scheme: &SchemeConfig,
+    transpose: bool,
+    observer: &mut O,
+) -> Result<Lattice<'a>, SearchError> {
     let mut controls = scheme.clone();
     if let Some(correction) = &mut controls.correction {
         correction.max_candidates = correction.max_candidates.min(128);
     }
-    let mut hypotheses = if transpose {
+    let stamp = observer.start(Phase::SchemeInterpret);
+    let hypotheses = if transpose {
         interpret_with_transposition_rescue(raw, &controls)
     } else {
         interpret(raw, &controls)
-    }
-    .map_err(|_| SearchError::new(ErrorKind::InvalidInput, "救援的解释配置或按键无效"))?;
+    };
+    observer.stop(Phase::SchemeInterpret, stamp);
+    let mut hypotheses = hypotheses
+        .map_err(|_| SearchError::new(ErrorKind::InvalidInput, "救援的解释配置或按键无效"))?;
     // 普通的末尾前缀不得遮蔽同词条的模糊边。
     hypotheses.arcs.retain(|arc| arc.base == BaseMatch::Exact);
-    Lattice::from_phonetic(
+    let stamp = observer.start(Phase::SchemeIntersection);
+    let graph = Lattice::from_phonetic(
         lexicon,
         raw,
         config,
         &controls,
         hypotheses,
         SchemeAdmission::for_scheme(&controls),
-    )
+    );
+    observer.stop(Phase::SchemeIntersection, stamp);
+    graph
 }
 
 fn with_origin(

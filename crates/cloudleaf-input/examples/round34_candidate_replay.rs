@@ -1,9 +1,9 @@
 //! 使用固定开发轨迹重放实际选词与回执，不读取应用窗口。
 use cloudleaf_input::{
     CorrectionConfig, ExperimentalStrategy, FuzzyDirection, FuzzyPair, FuzzyRule, InputConfig,
-    InputEngine, LanguageSnapshot, PinyinScheme, SchemeConfig, SearchSnapshot,
+    InputEngine, LanguageSnapshot, LightweightRerank, PinyinScheme, SchemeConfig, SearchSnapshot,
 };
-use cloudleaf_search::{Config, Method, Ranker};
+use cloudleaf_search::{Cancellation, Config, Method, Ranker};
 use cloudleaf_types::{InputEvent, Key};
 use std::time::Instant;
 use std::{error::Error, sync::Arc};
@@ -18,12 +18,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         character,
         character_sha,
         fixture,
+        ..,
     ] = args.as_slice()
     else {
         return Err(
-            "用法: round34_candidate_replay RUNTIME SHA LEXICAL SHA CHARACTER SHA FIXTURE".into(),
+            "用法: round34_candidate_replay RUNTIME SHA LEXICAL SHA CHARACTER SHA FIXTURE [MODE]"
+                .into(),
         );
     };
+    let selector = args.get(7).map(String::as_str);
     let started = Instant::now();
     let snapshot = Arc::new(SearchSnapshot::from_verified_tsv(
         &std::fs::read_to_string(runtime)?,
@@ -54,6 +57,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         for (label, strategy) in [
             ("stable", ExperimentalStrategy::Stable),
             (
+                "fast-character",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Character,
+                },
+            ),
+            (
+                "fast-confidence",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Confidence,
+                },
+            ),
+            (
+                "deep",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Confidence,
+                },
+            ),
+            (
                 "context",
                 ExperimentalStrategy::Context {
                     character: character.clone(),
@@ -75,6 +99,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
             ),
         ] {
+            if match selector {
+                Some(mode) => mode != "all" && mode != label,
+                None => matches!(label, "fast-character" | "fast-confidence" | "deep"),
+            } {
+                continue;
+            }
             let config = Config {
                 method: Method::PositionDag,
                 ranker: Ranker::Lexical,
@@ -114,6 +144,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             engine.reconfigure_scheme(settings)?;
             engine.configure_experimental_strategy(strategy)?;
+            engine.set_candidate_profiling(
+                std::env::var_os("CLOUDLEAF_PROFILE_CANDIDATES").is_some(),
+            );
             engine.handle(InputEvent::Activate);
             for (offset, key) in raw.chars().enumerate() {
                 let start = Instant::now();
@@ -123,6 +156,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .search_diagnostic()
                     .filter(|d| d.revision == result.frame.revision);
                 if let Some(d) = diag {
+                    if let Some(t) = &d.timings {
+                        println!(
+                            "TIMING\t{id}\t{label}\t{offset}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                            t.graph_ns,
+                            t.lexical_ns,
+                            t.augmentation_ns,
+                            t.lightweight_ns,
+                            t.projection_ns,
+                            t.identity_ns,
+                            t.publish_ns
+                        );
+                    }
                     let stats = d.experiment.as_ref().map_or(&d.statistics, |row| &row.work);
                     println!(
                         "KEY\t{id}\t{label}\t{offset}\t{elapsed}\t{}\t{}\t{}\t{:?}\t{}\t{}",
@@ -139,8 +184,65 @@ fn main() -> Result<(), Box<dyn Error>> {
                     println!("KEY\t{id}\t{label}\t{offset}\t{elapsed}\t0\t0\t0\tNone\t0\t0");
                 }
             }
+            if label == "deep" {
+                let before = engine.frame();
+                let start = Instant::now();
+                match engine.prepare_deep_candidates() {
+                    Ok(request) => {
+                        let prepared = start.elapsed().as_nanos();
+                        let bytes = request.estimated_bytes();
+                        let start = Instant::now();
+                        let output = request.compute(&Cancellation::default())?;
+                        let finished = start.elapsed().as_nanos();
+                        assert_eq!(engine.frame(), before);
+                        let mark = output.diagnostic();
+                        println!(
+                            "DEEP\t{id}\t{prepared}\t{finished}\t{bytes}\t{:?}\t{}\t{}\t{}\t{}",
+                            mark.context,
+                            mark.work.graph_edges,
+                            mark.work.expansions,
+                            mark.work.resident_high_water,
+                            output.is_publishable()
+                        );
+                        if output.is_publishable() {
+                            let start = Instant::now();
+                            let updated =
+                                engine.publish_deep_candidates(before.revision, &output)?;
+                            println!(
+                                "PUBLISH\t{id}\t{}\t{}\t{}",
+                                start.elapsed().as_nanos(),
+                                before.revision,
+                                updated.revision
+                            );
+                            assert!(
+                                engine
+                                    .select_candidate(before.revision, &before.candidates[0].id)
+                                    .commit
+                                    .is_none()
+                            );
+                        }
+                    }
+                    Err(error) => println!("DEEP_UNAVAILABLE\t{id}\t{:?}", error.code),
+                }
+            }
             let frame = engine.frame();
+            if selector.is_some() {
+                println!(
+                    "FRAME\t{id}\t{label}\t{}\t{}",
+                    frame.revision,
+                    frame.candidates.len()
+                );
+            }
             if let Some(d) = engine.search_diagnostic() {
+                if let Some(stats) = &d.realtime {
+                    println!(
+                        "FAST\t{id}\t{label}\t{}\t{}\t{}\t{}",
+                        stats.scored,
+                        stats.comparisons,
+                        stats.character_transitions,
+                        stats.promoted
+                    );
+                }
                 if let Some(row) = &d.experiment {
                     println!(
                         "LANES\t{id}\t{label}\t{:?}\t{:?}\t{}\t{:?}\t{:?}",
@@ -151,21 +253,26 @@ fn main() -> Result<(), Box<dyn Error>> {
                         row.displaced_ordinary
                     );
                 }
-                for (rank, candidate) in frame.candidates.iter().enumerate() {
-                    let path = d.paths.iter().find(|p| p.candidate_id == candidate.id);
-                    println!(
-                        "CANDIDATE\t{id}\t{label}\t{}\t{}\t{}\t{:?}",
-                        rank + 1,
-                        candidate.text,
-                        candidate.id,
-                        path
-                    );
-                }
             }
-            let choice = frame
-                .candidates
-                .iter()
-                .position(|candidate| candidate.text.as_str() == *target);
+            for (rank, candidate) in frame.candidates.iter().enumerate() {
+                if selector.is_none() && engine.search_diagnostic().is_none() {
+                    break;
+                }
+                let path = engine
+                    .search_diagnostic()
+                    .and_then(|d| d.paths.iter().find(|p| p.candidate_id == candidate.id));
+                println!(
+                    "CANDIDATE\t{id}\t{label}\t{}\t{}\t{}\t{:?}",
+                    rank + 1,
+                    candidate.text,
+                    candidate.id,
+                    path
+                );
+            }
+            let choice = frame.candidates.iter().position(|candidate| {
+                selector.is_some_and(|_| target.split('|').any(|item| candidate.text == item))
+                    || candidate.text == *target
+            });
             let Some(rank) = choice else {
                 continue;
             };

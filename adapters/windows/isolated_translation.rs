@@ -70,7 +70,7 @@ impl<'a> LaunchOptions<'a> {
         let usage = || {
             Error::new(
                 E_INVALIDARG,
-                "用法：--interactive-input-host RUNTIME SHA [MODEL MODEL_SHA] [--experimental-candidates context|context-promoted CHARACTER SHA] [--settings-dir DIR] [--translation-catalog CATALOG SHA] [--translation-threads auto|1|2|4] [--translation-scheduling normal|below-normal] [--translation-glossary TSV]",
+                "用法：--interactive-input-host RUNTIME SHA [MODEL MODEL_SHA] [--experimental-candidates context|context-promoted|realtime CHARACTER SHA] [--settings-dir DIR] [--translation-catalog CATALOG SHA] [--translation-threads auto|1|2|4] [--translation-scheduling normal|below-normal] [--translation-glossary TSV]",
             )
         };
         let [runtime, runtime_sha, options @ ..] = args else {
@@ -99,16 +99,18 @@ impl<'a> LaunchOptions<'a> {
                 [flag, mode, path, sha, rest @ ..]
                     if flag == "--experimental-candidates" && candidate_experiment.is_none() =>
                 {
-                    let promote = match mode.as_str() {
-                        "context" => false,
-                        "context-promoted" => true,
-                        _ => return Err(usage()),
-                    };
                     if model.is_none() || path.starts_with("--") || sha.starts_with("--") {
                         return Err(usage());
                     }
-                    candidate_experiment =
-                        Some(CandidateExperiment::Context { path, sha, promote });
+                    candidate_experiment = Some(match mode.as_str() {
+                        "context" | "context-promoted" => CandidateExperiment::Context {
+                            path,
+                            sha,
+                            promote: mode == "context-promoted",
+                        },
+                        "realtime" => CandidateExperiment::Realtime { path, sha },
+                        _ => return Err(usage()),
+                    });
                     remaining = rest;
                 }
                 [flag, path, hash, rest @ ..]
@@ -894,6 +896,36 @@ mod tests {
         let mut repeated = launch.to_vec();
         repeated.extend_from_slice(&launch[4..]);
         assert!(LaunchOptions::parse(&repeated).is_err());
+    }
+
+    #[test]
+    fn round35_realtime_launch_keeps_existing_opt_in_contract() {
+        let config = [
+            "runtime",
+            "sha",
+            "lexical",
+            "lexical-sha",
+            "--experimental-candidates",
+            "realtime",
+            "character",
+            "sha-character",
+            "--settings-dir",
+            "preferences",
+        ]
+        .map(str::to_owned);
+        let parsed = LaunchOptions::parse(&config).unwrap();
+        assert_eq!(
+            parsed.candidate_experiment,
+            Some(CandidateExperiment::Realtime {
+                path: "character",
+                sha: "sha-character",
+            })
+        );
+        assert_eq!(parsed.settings_dir, Some(PathBuf::from("preferences")));
+        assert!(LaunchOptions::parse(&config[..7]).is_err());
+        let mut omitted = config.to_vec();
+        omitted.drain(2..4);
+        assert!(LaunchOptions::parse(&omitted).is_err());
     }
 
     #[test]

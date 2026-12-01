@@ -1,13 +1,122 @@
 //! 复用普通候选，研究通道只占用本次按键修订的剩余预算。
-use super::context_pool::bounded_character_pool;
+use super::context_pool::{CharacterTransitions, bounded_character_pool};
 use super::{Noop, Path, Scorer, expand_allowed, insert_unique, resident_allowed};
-use crate::rescue::build_rescue_graph;
+use crate::profiling::{Observer, Phase, Profile, SearchOperation};
+use crate::rescue::build_rescue_graph_observed;
 use crate::{
     BigramModel, Budget, Cancellation, Candidate, Config, Edge, EdgeInterpretation, Lattice,
     SearchResult, Statistics,
 };
 use cloudleaf_pinyin::{ChangeKind, PinyinScheme, SchemeConfig};
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
+
+pub const LIGHTWEIGHT_VERSION: &str = "round35-ordinary-character-v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LightweightRerank {
+    Character,
+    Confidence,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LightweightResult {
+    pub order: Vec<usize>,
+    pub scored: usize,
+    pub comparisons: usize,
+    pub character_transitions: usize,
+    pub promoted: bool,
+}
+
+impl LightweightResult {
+    pub fn work(&self) -> usize {
+        self.scored + self.comparisons + self.character_transitions
+    }
+}
+
+/// 只在当前普通池已存在的正文上评分，从不生成或扩大候选池。
+pub fn rerank_ordinary(
+    candidates: &[Candidate],
+    character: &BigramModel,
+    policy: LightweightRerank,
+) -> LightweightResult {
+    let mut result = LightweightResult {
+        order: (0..candidates.len()).collect(),
+        scored: 0,
+        comparisons: 0,
+        character_transitions: 0,
+        promoted: false,
+    };
+    let Some(model) = &character.character else {
+        return result;
+    };
+    if candidates.len() <= 1 || candidates.len() > 50 {
+        return result;
+    }
+    let scores: Vec<_> = candidates
+        .iter()
+        .map(|candidate| {
+            let score = model.direct_support(&candidate.text);
+            if let Some((length, _, _)) = score {
+                result.scored += 1;
+                result.character_transitions += length + 1;
+            }
+            score
+        })
+        .collect();
+
+    let rank = |index: usize| {
+        let features = &candidates[index].features;
+        (
+            features.interpretation_cost,
+            Reverse(features.user_preference_units),
+            Reverse(scores[index].map(|(_, _, score)| score)),
+            index,
+        )
+    };
+    match policy {
+        LightweightRerank::Character => {
+            result.order.sort_unstable_by(|&left, &right| {
+                result.comparisons += 1;
+                rank(left).cmp(&rank(right))
+            });
+        }
+        LightweightRerank::Confidence => {
+            for index in 1..candidates.len() {
+                result.comparisons += 1;
+                if let (
+                    Some((length, before, original_score)),
+                    Some((other_length, after, new_score)),
+                ) = (scores[0], scores[index])
+                    && length == other_length
+                    && length >= CONFIDENCE_MIN_LENGTH
+                    && candidates[0].features.interpretation_cost
+                        == candidates[index].features.interpretation_cost
+                    && candidates[0].features.user_preference_units
+                        == candidates[index].features.user_preference_units
+                    && supported_margin(length, before, after, new_score - original_score)
+                {
+                    let current = result.order[0];
+                    if current == 0 || rank(index) < rank(current) {
+                        if current != 0 {
+                            result.comparisons += 1;
+                        }
+                        result.order[0] = index;
+                    } else {
+                        result.comparisons += 1;
+                    }
+                }
+            }
+            let winner = std::mem::replace(&mut result.order[0], 0);
+            result.order[..=winner].rotate_right(1);
+            result.promoted = winner != 0;
+        }
+    }
+    result
+}
+
+fn supported_margin(length: usize, before: usize, after: usize, margin: i64) -> bool {
+    before * 4 >= (length + 1) * 3 && after * 4 >= (length + 1) * 3 && margin >= CONFIDENCE_MARGIN
+}
 
 pub const AUGMENTATION_VERSION: &str = "round34-shared-candidates-v1";
 pub const CONFIDENCE_VERSION: &str = "round34-observed-character-margin-v1";
@@ -140,6 +249,104 @@ pub fn augment_candidates(
     mode: AugmentationMode,
     cancellation: &Cancellation,
 ) -> Augmentation {
+    augment_observed(
+        graph,
+        ordinary,
+        config,
+        scheme,
+        lexical_model,
+        character_model,
+        mode,
+        cancellation,
+        &mut [Noop, Noop, Noop],
+        None,
+    )
+}
+
+/// 只复用此任务内完全相同的字符转移，保持同一扩展顺序、候选和预算。
+#[allow(clippy::too_many_arguments)]
+pub fn augment_candidates_realtime(
+    graph: &Lattice<'_>,
+    ordinary: &SearchResult,
+    config: &Config,
+    scheme: &SchemeConfig,
+    lexical_model: Option<&BigramModel>,
+    character_model: Option<&BigramModel>,
+    mode: AugmentationMode,
+    cancellation: &Cancellation,
+) -> Augmentation {
+    augment_observed(
+        graph,
+        ordinary,
+        config,
+        scheme,
+        lexical_model,
+        character_model,
+        mode,
+        cancellation,
+        &mut [Noop, Noop, Noop],
+        Some(&mut CharacterTransitions::default()),
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct AugmentationProfile {
+    pub context: Profile,
+    pub assisted: Profile,
+    pub fusion: Profile,
+}
+
+/// 独立采集各通道的实际工作；内部阶段与各自的总时长存在嵌套。
+#[allow(clippy::too_many_arguments)]
+pub fn profile_augmentation(
+    graph: &Lattice<'_>,
+    ordinary: &SearchResult,
+    config: &Config,
+    scheme: &SchemeConfig,
+    lexical_model: Option<&BigramModel>,
+    character_model: Option<&BigramModel>,
+    mode: AugmentationMode,
+    cancellation: &Cancellation,
+    reuse_character_transitions: bool,
+) -> (Augmentation, AugmentationProfile) {
+    let mut profiles = std::array::from_fn(|_| Profile::default());
+    let mut transitions = reuse_character_transitions.then(CharacterTransitions::default);
+    let result = augment_observed(
+        graph,
+        ordinary,
+        config,
+        scheme,
+        lexical_model,
+        character_model,
+        mode,
+        cancellation,
+        &mut profiles,
+        transitions.as_mut(),
+    );
+    let [context, assisted, fusion] = profiles;
+    (
+        result,
+        AugmentationProfile {
+            context,
+            assisted,
+            fusion,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn augment_observed<O: Observer>(
+    graph: &Lattice<'_>,
+    ordinary: &SearchResult,
+    config: &Config,
+    scheme: &SchemeConfig,
+    lexical_model: Option<&BigramModel>,
+    character_model: Option<&BigramModel>,
+    mode: AugmentationMode,
+    cancellation: &Cancellation,
+    observers: &mut [O; 3],
+    transitions: Option<&mut CharacterTransitions>,
+) -> Augmentation {
     let mut result = Augmentation {
         work: ordinary.statistics.clone(),
         ..Augmentation::default()
@@ -196,7 +403,16 @@ pub fn augment_candidates(
         result.context = if let Some(status) = no_capacity(&context_config) {
             status
         } else if let Some(model) = character_model {
-            match bounded_character_pool(graph, &context_config, model, None, cancellation, true) {
+            match bounded_character_pool(
+                graph,
+                &context_config,
+                model,
+                None,
+                cancellation,
+                true,
+                &mut observers[0],
+                transitions,
+            ) {
                 Ok(pool) => {
                     remaining.max_expansions -= pool.work.expansions;
                     result.prefix_merges = pool.prefix_merges;
@@ -243,6 +459,7 @@ pub fn augment_candidates(
             lexical_model,
             cancellation,
             &mut result,
+            &mut observers[1],
         );
     }
     let base_resident = ordinary.candidates.len();
@@ -268,6 +485,7 @@ pub fn augment_candidates(
         .work
         .resident_high_water
         .max(retained + limits.output_k);
+    let stamp = observers[2].start(Phase::CandidateFusion);
     fuse(
         graph,
         ordinary,
@@ -276,7 +494,9 @@ pub fn augment_candidates(
         limits.output_k,
         character_model.filter(|_| mode == AugmentationMode::ContextConfidence),
         &mut result,
+        &mut observers[2],
     );
+    observers[2].stop(Phase::CandidateFusion, stamp);
     result.work.expansions += result.fusion_work;
     result
 }
@@ -305,13 +525,14 @@ fn no_capacity(config: &Config) -> Option<LaneStatus> {
     Some(LaneStatus::BudgetExhausted(budget))
 }
 
-fn assisted(
+fn assisted<O: Observer>(
     ordinary: &Lattice<'_>,
     config: &Config,
     scheme: &SchemeConfig,
     lexical_model: Option<&BigramModel>,
     cancellation: &Cancellation,
     result: &mut Augmentation,
+    observer: &mut O,
 ) -> (LaneStatus, Vec<AugmentedCandidate>) {
     let transpose = scheme.scheme == PinyinScheme::FullPinyin
         && scheme
@@ -330,13 +551,17 @@ fn assisted(
     }
     let mut controls = scheme.clone();
     controls.limits.max_work = controls.limits.max_work.min(config.max_expansions);
-    let Ok(graph) = build_rescue_graph(
+    let stamp = observer.start(Phase::RescueGraph);
+    let graph = build_rescue_graph_observed(
         ordinary.lexicon,
         ordinary.raw(),
         config,
         &controls,
         transpose,
-    ) else {
+        observer,
+    );
+    observer.stop(Phase::RescueGraph, stamp);
+    let Ok(graph) = graph else {
         return (LaneStatus::Unavailable, Vec::new());
     };
     let work = &mut result.assisted_work;
@@ -369,71 +594,81 @@ fn assisted(
     let mut buckets: Vec<[Vec<Path>; 3]> = (0..=end).map(|_| Default::default()).collect();
     buckets[0][0].push(Path::default());
     let mut resident = 1;
-    for position in 0..end {
-        for (lane, paths) in std::mem::take(&mut buckets[position])
-            .into_iter()
-            .enumerate()
-        {
-            for path in paths {
-                for &index in &graph.outgoing[position] {
-                    if cancellation.is_cancelled() {
-                        return (LaneStatus::Cancelled, Vec::new());
-                    }
-                    if !expand_allowed(work, config) {
-                        return (LaneStatus::BudgetExhausted(Budget::Expansions), Vec::new());
-                    }
-                    let cost = graph.interpretation_cost(index);
-                    if cost.abbreviations != 0 || cost.prefixes != 0 {
-                        continue;
-                    }
-                    let next_lane = match (lane, cost.edits, cost.fuzzy) {
-                        (_, 0, 0) => lane,
-                        (0, 0, 1) if fuzzy => 2,
-                        (0, 1, 0)
-                            if transpose
-                                && graph.interpretation(index).is_some_and(|details| {
-                                    details
-                                        .arcs
-                                        .iter()
-                                        .flat_map(|arc| &arc.changes)
-                                        .any(|change| change.kind == ChangeKind::Transpose)
-                                }) =>
-                        {
-                            1
+    let traversal = observer.start(Phase::RescueTraversal);
+    let completed = (|| {
+        for position in 0..end {
+            for (lane, paths) in std::mem::take(&mut buckets[position])
+                .into_iter()
+                .enumerate()
+            {
+                for path in paths {
+                    for &index in &graph.outgoing[position] {
+                        if cancellation.is_cancelled() {
+                            return (LaneStatus::Cancelled, Vec::new());
                         }
-                        _ => continue,
-                    };
-                    let target = graph.edges[index].end;
-                    if target == end && next_lane == 0 {
-                        continue;
+                        if !expand_allowed(work, config) {
+                            return (LaneStatus::BudgetExhausted(Budget::Expansions), Vec::new());
+                        }
+                        observer.count(SearchOperation::RescueEdgeVisits, 1);
+                        let cost = graph.interpretation_cost(index);
+                        if cost.abbreviations != 0 || cost.prefixes != 0 {
+                            continue;
+                        }
+                        let next_lane = match (lane, cost.edits, cost.fuzzy) {
+                            (_, 0, 0) => lane,
+                            (0, 0, 1) if fuzzy => 2,
+                            (0, 1, 0)
+                                if transpose
+                                    && graph.interpretation(index).is_some_and(|details| {
+                                        details
+                                            .arcs
+                                            .iter()
+                                            .flat_map(|arc| &arc.changes)
+                                            .any(|change| change.kind == ChangeKind::Transpose)
+                                    }) =>
+                            {
+                                1
+                            }
+                            _ => continue,
+                        };
+                        let target = graph.edges[index].end;
+                        if target == end && next_lane == 0 {
+                            continue;
+                        }
+                        if !resident_allowed(work, resident + 1, config) {
+                            return (
+                                LaneStatus::BudgetExhausted(Budget::ResidentPaths),
+                                Vec::new(),
+                            );
+                        }
+                        let bucket = &mut buckets[target][next_lane];
+                        let old = bucket.len();
+                        let width = if target == end {
+                            rank_limit
+                        } else {
+                            ASSISTED_WIDTH
+                        };
+                        let full = old == width;
+                        let cutoff = full.then(|| bucket.last().unwrap());
+                        if let Some(next) = scorer.extend(&path, index, cutoff, observer) {
+                            insert_unique(bucket, next, width, observer);
+                        }
+                        if target != end && full {
+                            work.beam_pruned += 1;
+                        }
+                        resident = resident - old + bucket.len();
                     }
-                    if !resident_allowed(work, resident + 1, config) {
-                        return (
-                            LaneStatus::BudgetExhausted(Budget::ResidentPaths),
-                            Vec::new(),
-                        );
-                    }
-                    let bucket = &mut buckets[target][next_lane];
-                    let old = bucket.len();
-                    let width = if target == end {
-                        rank_limit
-                    } else {
-                        ASSISTED_WIDTH
-                    };
-                    let full = old == width;
-                    let cutoff = full.then(|| bucket.last().unwrap());
-                    if let Some(next) = scorer.extend(&path, index, cutoff, &mut Noop) {
-                        insert_unique(bucket, next, width, &mut Noop);
-                    }
-                    if target != end && full {
-                        work.beam_pruned += 1;
-                    }
-                    resident = resident - old + bucket.len();
+                    resident -= 1;
                 }
-                resident -= 1;
             }
         }
+        (LaneStatus::Complete, Vec::new())
+    })();
+    observer.stop(Phase::RescueTraversal, traversal);
+    if completed.0 != LaneStatus::Complete {
+        return completed;
     }
+    let materialize = observer.start(Phase::Materialize);
     let [_, corrected, fuzzy] = buckets.pop().unwrap();
     let mut paths = [corrected.into_iter(), fuzzy.into_iter()];
     let mut candidates = Vec::new();
@@ -458,6 +693,7 @@ fn assisted(
             }
         }
     }
+    observer.stop(Phase::Materialize, materialize);
     let status = if work.beam_pruned == 0 {
         LaneStatus::Complete
     } else {
@@ -495,7 +731,8 @@ impl Row {
     }
 }
 
-fn fuse(
+#[allow(clippy::too_many_arguments)]
+fn fuse<O: Observer>(
     graph: &Lattice<'_>,
     ordinary: &SearchResult,
     characters: &[Candidate],
@@ -503,6 +740,7 @@ fn fuse(
     limit: usize,
     character_model: Option<&BigramModel>,
     result: &mut Augmentation,
+    observer: &mut O,
 ) {
     let lexical = &ordinary.candidates;
     let mut by_text = BTreeMap::<&str, Row>::new();
@@ -514,17 +752,28 @@ fn fuse(
         by_text.entry(&candidate.text).or_default().character = Some(index);
         result.fusion_work += 1;
     }
-    let mut rows: Vec<_> = by_text.values().copied().collect();
-    rows.sort_by_cached_key(|row| {
-        result.fusion_work += 1;
-        let first = row.ordinary == Some(0);
-        let (candidate, _) = row.representative(lexical, characters);
-        (
-            !first,
-            candidate.features.interpretation_cost,
-            std::cmp::Reverse(candidate.features.user_preference_units),
-            row.fusion_rank(),
-        )
+    observer.count(
+        SearchOperation::FusionBodyProbes,
+        lexical.len() + characters.len(),
+    );
+    let mut rows: Vec<_> = by_text
+        .values()
+        .map(|&row| {
+            result.fusion_work += 1;
+            let first = row.ordinary == Some(0);
+            let (candidate, _) = row.representative(lexical, characters);
+            let key = (
+                !first,
+                candidate.features.interpretation_cost,
+                Reverse(candidate.features.user_preference_units),
+                row.fusion_rank(),
+            );
+            (key, row)
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        observer.count(SearchOperation::FusionComparisons, 1);
+        a.0.cmp(&b.0)
     });
     if let (Some(model), Some(initial), Some(proposed)) = (
         character_model.and_then(|model| model.character.as_ref()),
@@ -548,13 +797,10 @@ fn fuse(
                 proposed_observed: after,
                 margin,
             });
-            if before * 4 >= (length + 1) * 3
-                && after * 4 >= (length + 1) * 3
-                && margin >= CONFIDENCE_MARGIN
-            {
+            if supported_margin(length, before, after, margin) {
                 let index = rows
                     .iter()
-                    .position(|row| row.character == Some(0))
+                    .position(|(_, row)| row.character == Some(0))
                     .unwrap();
                 rows[..=index].rotate_right(1);
                 result.promoted = true;
@@ -565,6 +811,7 @@ fn fuse(
     let mut rescue_sources = BTreeMap::<&str, Vec<CandidateSource>>::new();
     for rescue in &rescued {
         result.fusion_work += 1;
+        observer.count(SearchOperation::FusionBodyProbes, 1);
         let sources = rescue_sources.entry(&rescue.candidate.text).or_default();
         if !sources.contains(&rescue.source) {
             sources.push(rescue.source);
@@ -585,7 +832,7 @@ fn fuse(
             supplements.push(entry);
         }
     }
-    for row in rows.into_iter().take(limit - supplements.len()) {
+    for (_, row) in rows.into_iter().take(limit - supplements.len()) {
         result.fusion_work += 1;
         let (candidate, source) = row.representative(lexical, characters);
         let mut entry = AugmentedCandidate::from_graph(graph, candidate.clone(), source);

@@ -1,5 +1,8 @@
 //! 显式试验后端；词典在会话创建前校验，按键查询只读不可变快照。
 use crate::mixed;
+#[path = "realtime.rs"]
+mod realtime;
+use cloudleaf_search::augmentation::LightweightRerank;
 use cloudleaf_search::augmentation::{
     AUGMENTATION_VERSION, AugmentationMode, CandidateSource, ConfidenceEvidence, LaneStatus,
     augment_candidates,
@@ -9,8 +12,12 @@ use cloudleaf_search::{
     Lattice, Lexicon, MatchKind, Method, Ranker, SearchError, Statistics, search_graph,
 };
 use cloudleaf_types::{Candidate, CoreError, ErrorCode};
+use realtime::DeepPreparation;
+pub use realtime::{
+    DeepCandidateRequest, DeepCandidateResult, MAX_DEEP_SNAPSHOT_BYTES, RealtimeDiagnostic,
+};
 use ring::digest::{Context, SHA256, digest};
-use std::{collections::BTreeMap, fmt::Write, sync::Arc};
+use std::{collections::BTreeMap, fmt::Write, sync::Arc, time::Instant};
 
 const INPUT_BYTES: usize = 64;
 const CANDIDATE_ID_BYTES: usize = 64;
@@ -533,12 +540,16 @@ pub enum ExperimentalStrategy {
     Combined {
         character: Arc<LanguageSnapshot>,
     },
+    Realtime {
+        character: Arc<LanguageSnapshot>,
+        rerank: LightweightRerank,
+    },
 }
 
 impl ExperimentalStrategy {
     fn mode(&self) -> Option<AugmentationMode> {
         Some(match self {
-            Self::Stable => return None,
+            Self::Stable | Self::Realtime { .. } => return None,
             Self::Context { promote: false, .. } => AugmentationMode::Context,
             Self::Context { promote: true, .. } => AugmentationMode::ContextConfidence,
             Self::Assisted => AugmentationMode::Assisted,
@@ -548,7 +559,9 @@ impl ExperimentalStrategy {
 
     fn character(&self) -> Option<&LanguageSnapshot> {
         match self {
-            Self::Context { character, .. } | Self::Combined { character } => Some(character),
+            Self::Context { character, .. }
+            | Self::Combined { character }
+            | Self::Realtime { character, .. } => Some(character),
             _ => None,
         }
     }
@@ -590,6 +603,17 @@ pub struct SearchPath {
     pub provenance: Option<Box<CandidateProvenance>>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CandidateTimings {
+    pub graph_ns: u128,
+    pub lexical_ns: u128,
+    pub augmentation_ns: u128,
+    pub lightweight_ns: u128,
+    pub projection_ns: u128,
+    pub identity_ns: u128,
+    pub publish_ns: u128,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchDiagnostic {
     pub revision: u64,
@@ -608,6 +632,8 @@ pub struct SearchDiagnostic {
     pub scheme_version: Option<String>,
     pub scheme_statistics: Option<cloudleaf_search::SchemeStatistics>,
     pub experiment: Option<Box<ExperimentalDiagnostic>>,
+    pub realtime: Option<Box<RealtimeDiagnostic>>,
+    pub timings: Option<Box<CandidateTimings>>,
 }
 
 pub(crate) struct SentenceBackend {
@@ -620,6 +646,10 @@ pub(crate) struct SentenceBackend {
     left_word: Option<String>,
     scheme: cloudleaf_pinyin::SchemeConfig,
     transitions: cloudleaf_search::TransitionCache,
+    capture_deep: bool,
+    deep_owner: Option<Arc<()>>,
+    pub(crate) profile_candidates: bool,
+    prepared_deep: Option<Box<DeepPreparation>>,
 }
 
 impl SentenceBackend {
@@ -681,6 +711,10 @@ impl SentenceBackend {
             left_word,
             scheme: cloudleaf_pinyin::SchemeConfig::default(),
             transitions,
+            capture_deep: true,
+            deep_owner: None,
+            profile_candidates: false,
+            prepared_deep: None,
         })
     }
 
@@ -711,7 +745,7 @@ impl SentenceBackend {
         &mut self,
         strategy: ExperimentalStrategy,
     ) -> Result<(), CoreError> {
-        if strategy.mode().is_some()
+        if !matches!(strategy, ExperimentalStrategy::Stable)
             && (self.research.is_some()
                 || self.config.ranker != Ranker::Lexical
                 || self.config.method != Method::PositionDag
@@ -735,12 +769,15 @@ impl SentenceBackend {
                 "候选实验要求词汇排序和按位置搜索，字符模型须与活动词典及内存预算匹配",
             ));
         }
+        self.deep_owner =
+            matches!(strategy, ExperimentalStrategy::Realtime { .. }).then(|| Arc::new(()));
         self.experiment = strategy;
+        self.prepared_deep = None;
         Ok(())
     }
 
     pub(crate) fn is_experimental(&self) -> bool {
-        self.experiment.mode().is_some()
+        !matches!(self.experiment, ExperimentalStrategy::Stable)
     }
 
     pub(crate) fn scoring_version(&self) -> Option<&str> {
@@ -768,7 +805,7 @@ impl SentenceBackend {
                 "先解除旧模型绑定，不能套用到新词典",
             ));
         }
-        self.transitions.clear();
+        self.clear_cache();
         if self.snapshot.version != snapshot.version {
             self.experiment = ExperimentalStrategy::Stable;
         }
@@ -861,7 +898,7 @@ impl SentenceBackend {
         &self.scheme
     }
     pub(crate) fn set_scheme(&mut self, scheme: cloudleaf_pinyin::SchemeConfig) {
-        self.transitions.clear();
+        self.clear_cache();
         self.scheme = scheme;
     }
 
@@ -886,6 +923,7 @@ impl SentenceBackend {
 
     pub(crate) fn clear_cache(&mut self) {
         self.transitions.clear();
+        self.prepared_deep = None;
     }
 
     pub(crate) fn cache_statistics(&self) -> cloudleaf_search::TransitionCacheStatistics {
@@ -1054,28 +1092,15 @@ impl SentenceBackend {
             scheme_version: (!self.scheme.is_default()).then(|| self.scheme.version_id()),
             scheme_statistics: None,
             experiment: self.experiment.mode().map(|mode| {
-                Box::new(ExperimentalDiagnostic {
+                Box::new(ExperimentalDiagnostic::new(
                     mode,
-                    version: AUGMENTATION_VERSION,
-                    character_version: self
-                        .experiment
-                        .character()
-                        .map(|model| model.version().into()),
-                    context: LaneStatus::NotRun,
-                    assisted: LaneStatus::NotRun,
-                    work: Statistics::default(),
-                    context_work: Statistics::default(),
-                    assisted_work: Statistics::default(),
-                    assisted_interpreter_work: 0,
-                    fusion_work: 0,
-                    width_cutoff_rejections: 0,
-                    prefix_merges: 0,
-                    unreachable_extensions: 0,
-                    promoted: false,
-                    confidence: None,
-                    displaced_ordinary: Vec::new(),
-                })
+                    self.experiment.character(),
+                ))
             }),
+            realtime: None,
+            timings: self
+                .profile_candidates
+                .then(|| Box::new(CandidateTimings::default())),
         }
     }
 
@@ -1087,6 +1112,7 @@ impl SentenceBackend {
     ) -> (Vec<Candidate>, SearchDiagnostic) {
         let mut diagnostic = self.empty_diagnostic(input, revision);
         let config = limited.unwrap_or(&self.config);
+        let started = self.profile_candidates.then(Instant::now);
         let graph =
             if limited.is_some() || self.scheme.is_default() || !self.transitions.is_enabled() {
                 Lattice::build_with_scheme(&self.snapshot.lexicon, input, config, &self.scheme)
@@ -1107,6 +1133,10 @@ impl SentenceBackend {
             }
         };
         diagnostic.scheme_statistics = graph.scheme_statistics().cloned();
+        if let (Some(start), Some(timings)) = (started, diagnostic.timings.as_mut()) {
+            timings.graph_ns = start.elapsed().as_nanos();
+        }
+        let started = self.profile_candidates.then(Instant::now);
         let result = match if let Some(research) = &self.research {
             research.rerank(&self.snapshot.lexicon, &graph, config)
         } else {
@@ -1124,6 +1154,9 @@ impl SentenceBackend {
                 return (Vec::new(), diagnostic);
             }
         };
+        if let (Some(start), Some(timings)) = (started, diagnostic.timings.as_mut()) {
+            timings.lexical_ns = start.elapsed().as_nanos();
+        }
         diagnostic.guaranteed = result.guaranteed;
         diagnostic.waiting = result.waiting;
         diagnostic.finite_pool_only = result.finite_pool_only;
@@ -1136,6 +1169,7 @@ impl SentenceBackend {
                 && self.research.is_none()
                 && graph.has_reachable_suffix_graph_cap());
         if let Some(experiment) = diagnostic.experiment.as_mut().filter(|_| limited.is_none()) {
+            let started = self.profile_candidates.then(Instant::now);
             let augmented = augment_candidates(
                 &graph,
                 &result,
@@ -1148,68 +1182,41 @@ impl SentenceBackend {
                 experiment.mode,
                 &Cancellation::default(),
             );
-            experiment.context = augmented.context;
-            experiment.assisted = augmented.assisted;
-            experiment.work = augmented.work;
-            experiment.context_work = augmented.context_work;
-            experiment.assisted_work = augmented.assisted_work;
-            experiment.assisted_interpreter_work = augmented.assisted_interpreter_work;
-            experiment.fusion_work = augmented.fusion_work;
-            experiment.width_cutoff_rejections = augmented.width_cutoff_rejections;
-            experiment.prefix_merges = augmented.prefix_merges;
-            experiment.unreachable_extensions = augmented.unreachable_extensions;
-            experiment.promoted = augmented.promoted;
-            experiment.confidence = augmented.confidence;
-            experiment.displaced_ordinary = augmented.displaced_ordinary;
-            if publish && !augmented.candidates.is_empty() {
-                let mut candidates = Vec::with_capacity(augmented.candidates.len());
-                for row in augmented.candidates {
-                    let mut position = 0;
-                    let covers = row.edges.iter().all(|item| {
-                        let contiguous = item.edge.start == position && item.edge.end > position;
-                        position = item.edge.end;
-                        contiguous
-                    });
-                    if !covers || position != graph.letters().len() {
-                        continue;
-                    }
-                    let edges: Vec<_> = row
-                        .edges
-                        .iter()
-                        .map(|item| self.edge_source(&item.edge, item.interpretation.as_ref()))
-                        .collect();
-                    let id = experimental_candidate_id(
-                        &self.snapshot.version,
-                        self.scoring_version(),
-                        input,
-                        graph.scheme_version(),
-                        experiment,
-                        row.source,
-                        &edges,
-                    );
-                    candidates.push(self.project_candidate(id.clone(), row.candidate.text, &edges));
-                    diagnostic.paths.push(SearchPath {
-                        candidate_id: id,
-                        score: row.candidate.score,
-                        features: row.candidate.features,
-                        edges,
-                        provenance: Some(Box::new(CandidateProvenance {
-                            representative: row.source,
-                            sources: row.sources,
-                            literal_tail: None,
-                        })),
-                    });
-                }
-                if !candidates.is_empty() {
-                    diagnostic.guaranteed = false;
-                    diagnostic.finite_pool_only = true;
-                    return (candidates, diagnostic);
-                }
+            if let (Some(start), Some(timings)) = (started, diagnostic.timings.as_mut()) {
+                timings.augmentation_ns = start.elapsed().as_nanos();
+            }
+            let (candidates, paths) = project_augmentation(
+                &self.snapshot,
+                self.scoring_version(),
+                input,
+                &graph,
+                experiment,
+                augmented,
+                publish,
+                diagnostic.timings.as_deref_mut(),
+            );
+            if !candidates.is_empty() {
+                diagnostic.paths = paths;
+                diagnostic.guaranteed = false;
+                diagnostic.finite_pool_only = true;
+                return (candidates, diagnostic);
             }
         }
+        let started = self.profile_candidates.then(Instant::now);
+        let ranking = if publish && limited.is_none() {
+            self.realtime_ranking(&result)
+        } else {
+            None
+        };
+        if let (Some(start), Some(timings)) = (started, diagnostic.timings.as_mut()) {
+            timings.lightweight_ns = start.elapsed().as_nanos();
+        }
+        let projection = self.profile_candidates.then(Instant::now);
+        let retained = (self.capture_deep && ranking.is_some()).then(|| result.clone());
         let mut candidates = Vec::with_capacity(result.candidates.len());
         diagnostic.paths = Vec::with_capacity(result.candidates.len());
         for path in result.candidates {
+            let identity = self.profile_candidates.then(Instant::now);
             let id = candidate_id(
                 &self.snapshot.version,
                 self.scoring_version(),
@@ -1217,13 +1224,27 @@ impl SentenceBackend {
                 &path,
                 &graph,
             );
+            if let (Some(start), Some(timings)) = (identity, diagnostic.timings.as_mut()) {
+                timings.identity_ns += start.elapsed().as_nanos();
+            }
             let edges: Vec<_> = path
                 .edge_indices
                 .iter()
-                .map(|index| self.edge_source(&graph.edges()[*index], graph.interpretation(*index)))
+                .map(|index| {
+                    edge_source(
+                        &self.snapshot,
+                        &graph.edges()[*index],
+                        graph.interpretation(*index),
+                    )
+                })
                 .collect();
             if publish {
-                candidates.push(self.project_candidate(id.clone(), path.text, &edges));
+                candidates.push(project_candidate(
+                    &self.snapshot,
+                    id.clone(),
+                    path.text,
+                    &edges,
+                ));
             }
             diagnostic.paths.push(SearchPath {
                 candidate_id: id,
@@ -1233,50 +1254,175 @@ impl SentenceBackend {
                 provenance: None,
             });
         }
+        if let Some((ranking, work)) = ranking {
+            self.finish_realtime(ranking, &mut candidates, &mut diagnostic);
+            if let Some(ordinary) = retained {
+                let preparation =
+                    DeepPreparation::from_graph(graph, ordinary, work, &self.snapshot);
+                self.prepared_deep = preparation.map(Box::new);
+            }
+        }
+        if let (Some(start), Some(timings)) = (projection, diagnostic.timings.as_mut()) {
+            timings.projection_ns = start.elapsed().as_nanos();
+        }
         (candidates, diagnostic)
     }
+}
 
-    fn edge_source(&self, edge: &Edge, interpretation: Option<&EdgeInterpretation>) -> EdgeSource {
-        let entry = &self.snapshot.lexicon.entries()[edge.entry];
-        EdgeSource {
-            entry_index: edge.entry,
-            entry_id: entry.id.clone(),
-            start: edge.start,
-            end: edge.end,
-            raw_start: edge.raw_start,
-            raw_end: edge.raw_end,
-            match_kind: edge.kind,
-            source: entry.source.clone(),
-            source_record_id: entry.source_record_id.clone(),
-            license_id: entry.license_id.clone(),
-            interpretation: interpretation.cloned(),
+impl ExperimentalDiagnostic {
+    fn new(mode: AugmentationMode, character: Option<&LanguageSnapshot>) -> Self {
+        Self {
+            mode,
+            version: AUGMENTATION_VERSION,
+            character_version: character.map(|model| model.version().into()),
+            context: LaneStatus::NotRun,
+            assisted: LaneStatus::NotRun,
+            work: Statistics::default(),
+            context_work: Statistics::default(),
+            assisted_work: Statistics::default(),
+            assisted_interpreter_work: 0,
+            fusion_work: 0,
+            width_cutoff_rejections: 0,
+            prefix_merges: 0,
+            unreachable_extensions: 0,
+            promoted: false,
+            confidence: None,
+            displaced_ordinary: Vec::new(),
         }
     }
+}
 
-    fn project_candidate(&self, id: String, text: String, edges: &[EdgeSource]) -> Candidate {
-        let frequency = match edges {
-            [edge] => self.snapshot.lexicon.entries()[edge.entry_index].frequency,
-            _ => None,
-        };
-        let match_kind = edges
-            .iter()
-            .map(|edge| match edge.match_kind {
-                MatchKind::Exact => cloudleaf_types::MatchKind::Exact,
-                MatchKind::Prefix => cloudleaf_types::MatchKind::Prefix,
-                MatchKind::Abbreviation => cloudleaf_types::MatchKind::Abbreviation,
-                MatchKind::Fuzzy => cloudleaf_types::MatchKind::Fuzzy,
-                MatchKind::Correction => cloudleaf_types::MatchKind::Correction,
-            })
-            .max()
-            .unwrap_or(cloudleaf_types::MatchKind::Exact);
-        Candidate {
-            id,
-            text,
-            annotation: None,
-            source: SEARCH_SOURCE.into(),
-            frequency,
-            match_kind,
+#[allow(clippy::too_many_arguments)]
+fn project_augmentation(
+    snapshot: &SearchSnapshot,
+    lexical_version: Option<&str>,
+    input: &str,
+    graph: &Lattice<'_>,
+    experiment: &mut ExperimentalDiagnostic,
+    augmented: cloudleaf_search::augmentation::Augmentation,
+    publish: bool,
+    mut timings: Option<&mut CandidateTimings>,
+) -> (Vec<Candidate>, Vec<SearchPath>) {
+    experiment.context = augmented.context;
+    experiment.assisted = augmented.assisted;
+    experiment.work = augmented.work;
+    experiment.context_work = augmented.context_work;
+    experiment.assisted_work = augmented.assisted_work;
+    experiment.assisted_interpreter_work = augmented.assisted_interpreter_work;
+    experiment.fusion_work = augmented.fusion_work;
+    experiment.width_cutoff_rejections = augmented.width_cutoff_rejections;
+    experiment.prefix_merges = augmented.prefix_merges;
+    experiment.unreachable_extensions = augmented.unreachable_extensions;
+    experiment.promoted = augmented.promoted;
+    experiment.confidence = augmented.confidence;
+    experiment.displaced_ordinary = augmented.displaced_ordinary;
+    if !publish {
+        return (Vec::new(), Vec::new());
+    }
+    let projection = timings.is_some().then(Instant::now);
+    let mut candidates = Vec::with_capacity(augmented.candidates.len());
+    let mut paths = Vec::with_capacity(augmented.candidates.len());
+    for row in augmented.candidates {
+        let mut position = 0;
+        let covers = row.edges.iter().all(|item| {
+            let contiguous = item.edge.start == position && item.edge.end > position;
+            position = item.edge.end;
+            contiguous
+        });
+        if !covers || position != graph.letters().len() {
+            continue;
         }
+        let edges: Vec<_> = row
+            .edges
+            .iter()
+            .map(|item| edge_source(snapshot, &item.edge, item.interpretation.as_ref()))
+            .collect();
+        let identity = timings.is_some().then(Instant::now);
+        let id = experimental_candidate_id(
+            &snapshot.version,
+            lexical_version,
+            input,
+            graph.scheme_version(),
+            experiment,
+            row.source,
+            &edges,
+        );
+        if let (Some(start), Some(timings)) = (identity, timings.as_mut()) {
+            timings.identity_ns += start.elapsed().as_nanos();
+        }
+        candidates.push(project_candidate(
+            snapshot,
+            id.clone(),
+            row.candidate.text,
+            &edges,
+        ));
+        paths.push(SearchPath {
+            candidate_id: id,
+            score: row.candidate.score,
+            features: row.candidate.features,
+            edges,
+            provenance: Some(Box::new(CandidateProvenance {
+                representative: row.source,
+                sources: row.sources,
+                literal_tail: None,
+            })),
+        });
+    }
+    if let (Some(start), Some(timings)) = (projection, timings) {
+        timings.projection_ns = start.elapsed().as_nanos();
+    }
+    (candidates, paths)
+}
+
+fn edge_source(
+    snapshot: &SearchSnapshot,
+    edge: &Edge,
+    interpretation: Option<&EdgeInterpretation>,
+) -> EdgeSource {
+    let entry = &snapshot.lexicon.entries()[edge.entry];
+    EdgeSource {
+        entry_index: edge.entry,
+        entry_id: entry.id.clone(),
+        start: edge.start,
+        end: edge.end,
+        raw_start: edge.raw_start,
+        raw_end: edge.raw_end,
+        match_kind: edge.kind,
+        source: entry.source.clone(),
+        source_record_id: entry.source_record_id.clone(),
+        license_id: entry.license_id.clone(),
+        interpretation: interpretation.cloned(),
+    }
+}
+
+fn project_candidate(
+    snapshot: &SearchSnapshot,
+    id: String,
+    text: String,
+    edges: &[EdgeSource],
+) -> Candidate {
+    let frequency = match edges {
+        [edge] => snapshot.lexicon.entries()[edge.entry_index].frequency,
+        _ => None,
+    };
+    let match_kind = edges
+        .iter()
+        .map(|edge| match edge.match_kind {
+            MatchKind::Exact => cloudleaf_types::MatchKind::Exact,
+            MatchKind::Prefix => cloudleaf_types::MatchKind::Prefix,
+            MatchKind::Abbreviation => cloudleaf_types::MatchKind::Abbreviation,
+            MatchKind::Fuzzy => cloudleaf_types::MatchKind::Fuzzy,
+            MatchKind::Correction => cloudleaf_types::MatchKind::Correction,
+        })
+        .max()
+        .unwrap_or(cloudleaf_types::MatchKind::Exact);
+    Candidate {
+        id,
+        text,
+        annotation: None,
+        source: SEARCH_SOURCE.into(),
+        frequency,
+        match_kind,
     }
 }
 

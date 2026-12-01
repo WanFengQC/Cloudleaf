@@ -5,9 +5,10 @@ mod recent_context;
 pub use recent_context::ResearchLocalInput;
 mod sentence;
 pub use sentence::{
-    CandidateProvenance, EdgeSource, ExperimentalDiagnostic, ExperimentalStrategy,
-    LanguageSnapshot, ResearchLanguageSnapshot, SearchCapacityBounds, SearchDiagnostic, SearchPath,
-    SearchSnapshot, entry_fingerprint,
+    CandidateProvenance, CandidateTimings, DeepCandidateRequest, DeepCandidateResult, EdgeSource,
+    ExperimentalDiagnostic, ExperimentalStrategy, LanguageSnapshot, MAX_DEEP_SNAPSHOT_BYTES,
+    RealtimeDiagnostic, ResearchLanguageSnapshot, SearchCapacityBounds, SearchDiagnostic,
+    SearchPath, SearchSnapshot, entry_fingerprint,
 };
 
 use cloudleaf_dictionary::Dictionary;
@@ -15,6 +16,7 @@ pub use cloudleaf_pinyin::{
     CorrectionConfig, DoublePinyinLayout, FuzzyDirection, FuzzyPair, FuzzyRule, PinyinScheme,
     SchemeConfig,
 };
+pub use cloudleaf_search::augmentation::LightweightRerank;
 use cloudleaf_types::{
     Candidate, CommitRequest, CoreError, ErrorCode, EventResult, InputEvent, InputFrame, InputMode,
     InputState, Key, KeyDisposition,
@@ -306,6 +308,101 @@ impl InputEngine {
             self.state = InputState::Inactive;
         }
         Ok(())
+    }
+
+    /// 通过离线诊断显式启用。通常按键不读取计时钟。
+    pub fn set_candidate_profiling(&mut self, enabled: bool) {
+        if let Some(backend) = &mut self.sentence {
+            backend.profile_candidates = enabled;
+        }
+    }
+
+    /// 执行引擎保留深度准备，双引擎宿主应关闭投影端的保留。
+    pub fn set_deep_candidate_capture(&mut self, enabled: bool) {
+        if let Some(backend) = &mut self.sentence {
+            backend.set_deep_capture(enabled);
+        }
+    }
+
+    /// 请求消耗当前组合的一份预检快照。宿主须同时绑定本次输入修订与目标会话。
+    pub fn prepare_deep_candidates(&mut self) -> Result<DeepCandidateRequest, CoreError> {
+        if self.pending_commit.is_some() || self.failed_commit.is_some() {
+            return Err(CoreError::new(ErrorCode::CommitPending, "提交事务未结束"));
+        }
+        if self.state != InputState::CandidatesVisible || self.mixed_has_literal {
+            return Err(CoreError::new(
+                ErrorCode::InvalidInput,
+                "当前组合不可请求深度候选",
+            ));
+        }
+        self.sentence
+            .as_mut()
+            .and_then(|backend| backend.take_deep(&self.preedit, &self.candidates, self.revision))
+            .ok_or_else(|| CoreError::new(ErrorCode::InvalidInput, "当前修订没有可用的深度快照"))
+    }
+
+    /// 仅供经过预检的投影端，为同一深度请求登记自己的当前身份。
+    pub fn bind_deep_projection(
+        &self,
+        request: &mut DeepCandidateRequest,
+    ) -> Result<(), CoreError> {
+        if self.state == InputState::CandidatesVisible
+            && self.sentence.as_ref().is_some_and(|backend| {
+                backend.bind_projection(request, self.revision, &self.preedit, &self.candidates)
+            })
+        {
+            Ok(())
+        } else {
+            Err(CoreError::new(
+                ErrorCode::StaleCandidate,
+                "深度请求与当前投影不匹配",
+            ))
+        }
+    }
+
+    /// 每套引擎使用宿主为它记录的修订，候选路径身份与资源必须完全吻合。
+    pub fn validate_deep_candidates(
+        &self,
+        expected_revision: u64,
+        deep: &DeepCandidateResult,
+    ) -> Result<(), CoreError> {
+        if self.pending_commit.is_some() || self.failed_commit.is_some() {
+            return Err(CoreError::new(ErrorCode::CommitPending, "提交事务未结束"));
+        }
+        if expected_revision != self.revision
+            || self.revision == u64::MAX
+            || self.state != InputState::CandidatesVisible
+            || !deep.is_publishable()
+            || !self.sentence.as_ref().is_some_and(|backend| {
+                backend.matches_deep(deep, self.revision, &self.preedit, &self.candidates)
+            })
+        {
+            return Err(CoreError::new(
+                ErrorCode::StaleCandidate,
+                "深度候选不属于当前可发布的帧",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 只能在明确用户动作后由当前事件所有者发布；此操作不触发提交。
+    pub fn publish_deep_candidates(
+        &mut self,
+        expected_revision: u64,
+        deep: &DeepCandidateResult,
+    ) -> Result<InputFrame, CoreError> {
+        self.validate_deep_candidates(expected_revision, deep)?;
+        self.advance_revision();
+        self.candidates.clone_from(&deep.candidates);
+        let diagnostic = self.search_diagnostic.as_mut().expect("已验证的整句诊断");
+        diagnostic.paths.clone_from(&deep.paths);
+        diagnostic.experiment = Some(Box::new(deep.experiment.clone()));
+        diagnostic.guaranteed = false;
+        diagnostic.finite_pool_only = true;
+        self.highlighted = Some(0);
+        self.page_start = 0;
+        self.numeric_selection = false;
+        Ok(self.frame())
     }
 
     /// 显式研发模型；构造前由宿主完成文件读取与模型身份核验。
@@ -1212,6 +1309,9 @@ impl InputEngine {
 
     fn refresh(&mut self) {
         self.advance_revision();
+        if let Some(backend) = &mut self.sentence {
+            backend.clear_deep_preparation();
+        }
         self.numeric_selection = false;
         self.mixed_has_literal = false;
         self.mixed_trailing_literal = false;
@@ -1241,9 +1341,22 @@ impl InputEngine {
                 },
             )
         };
+        let started = self
+            .search_diagnostic
+            .as_ref()
+            .is_some_and(|d| d.timings.is_some())
+            .then(std::time::Instant::now);
         self.highlighted = (!self.candidates.is_empty()).then_some(0);
         self.page_start = 0;
         self.state = self.composition_state();
+        if let Some((timings, started)) = self
+            .search_diagnostic
+            .as_mut()
+            .and_then(|d| d.timings.as_mut())
+            .zip(started)
+        {
+            timings.publish_ns = started.elapsed().as_nanos();
+        }
     }
 
     fn mixed_prototype_candidates(&self) -> mixed::Output {

@@ -34,7 +34,76 @@ pub struct Lattice<'a> {
     pub(crate) interpreted: Option<crate::schemes::Interpreted>,
 }
 
+/// 词格转移到后台前的有界拥有态；快照与创建它的词典实例绑定。
+#[derive(Debug)]
+pub struct LatticeSnapshot {
+    identity: std::sync::Arc<()>,
+    raw: String,
+    letters: String,
+    raw_offsets: Vec<usize>,
+    waiting: bool,
+    edges: Vec<Edge>,
+    outgoing: Vec<Vec<usize>>,
+    budget: Option<Budget>,
+    interpreted: Option<crate::schemes::Interpreted>,
+}
+
+impl LatticeSnapshot {
+    pub fn attach(self, lexicon: &Lexicon) -> Result<Lattice<'_>, SearchError> {
+        if !std::sync::Arc::ptr_eq(&self.identity, &lexicon.identity) {
+            return Err(SearchError::new(
+                ErrorKind::InvalidLexicon,
+                "词格快照与活动词典不匹配",
+            ));
+        }
+        Ok(Lattice {
+            lexicon,
+            raw: self.raw,
+            letters: self.letters,
+            raw_offsets: self.raw_offsets,
+            waiting: self.waiting,
+            edges: self.edges,
+            outgoing: self.outgoing,
+            budget: self.budget,
+            interpreted: self.interpreted,
+        })
+    }
+
+    /// 快照的容量和已物化解释，不含共享词典、模型和分配器开销。
+    pub fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.raw.capacity()
+            + self.letters.capacity()
+            + self.raw_offsets.capacity() * std::mem::size_of::<usize>()
+            + self.edges.capacity() * std::mem::size_of::<Edge>()
+            + self.outgoing.capacity() * std::mem::size_of::<Vec<usize>>()
+            + self
+                .outgoing
+                .iter()
+                .map(|edges| edges.capacity() * std::mem::size_of::<usize>())
+                .sum::<usize>()
+            + self
+                .interpreted
+                .as_ref()
+                .map_or(0, |value| value.allocated_bytes())
+    }
+}
+
 impl<'a> Lattice<'a> {
+    pub fn detach(self) -> LatticeSnapshot {
+        LatticeSnapshot {
+            identity: self.lexicon.identity.clone(),
+            raw: self.raw,
+            letters: self.letters,
+            raw_offsets: self.raw_offsets,
+            waiting: self.waiting,
+            edges: self.edges,
+            outgoing: self.outgoing,
+            budget: self.budget,
+            interpreted: self.interpreted,
+        }
+    }
+
     pub fn build(lexicon: &'a Lexicon, input: &str, config: &Config) -> Result<Self, SearchError> {
         Self::build_observed(lexicon, input, config, &mut Noop)
     }

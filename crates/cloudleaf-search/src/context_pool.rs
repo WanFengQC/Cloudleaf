@@ -3,6 +3,7 @@ use super::{
     search_graph_cancellable,
 };
 use crate::character::{BOS, CharacterModel};
+use crate::profiling::{Observer, Phase, SearchOperation};
 use crate::{
     BigramModel, Budget, Cancellation, Candidate, Config, ErrorKind, Lattice, Method, Ranker,
     SearchError, SearchResult, Statistics,
@@ -13,6 +14,40 @@ const MAX_EDGES: usize = 16_384;
 const MAX_EXPANSIONS: usize = 200_000;
 const MAX_RESIDENT: usize = 50_000;
 const MAX_WIDTH: usize = 256;
+const TRANSITION_SLOTS: usize = 512;
+
+pub(super) struct CharacterTransitions {
+    entries: [(u64, i64); TRANSITION_SLOTS],
+}
+
+impl Default for CharacterTransitions {
+    fn default() -> Self {
+        Self {
+            entries: [(u64::MAX, 0); TRANSITION_SLOTS],
+        }
+    }
+}
+
+impl CharacterTransitions {
+    pub(super) fn transition<O: Observer>(
+        &mut self,
+        model: &CharacterModel,
+        previous: u32,
+        next: u32,
+        observer: &mut O,
+    ) -> i64 {
+        let key = u64::from(previous) << 32 | u64::from(next);
+        let index = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 55) as usize;
+        let slot = &mut self.entries[index];
+        if slot.0 == key {
+            observer.count(SearchOperation::CharacterMemoHits, 1);
+        } else {
+            observer.count(SearchOperation::CharacterModelLookups, 1);
+            *slot = (key, model.transition(previous, next));
+        }
+        slot.1
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct CharacterPool {
@@ -135,35 +170,58 @@ fn retained_positions(
     Ok(reachable)
 }
 
-fn retain_prefix(bucket: &mut Vec<Path>, next: Path, width: usize, result: &mut CharacterPool) {
+fn retain_prefix<O: Observer>(
+    bucket: &mut Vec<Path>,
+    next: Path,
+    width: usize,
+    result: &mut CharacterPool,
+    observer: &mut O,
+) {
+    let sort = observer.start(Phase::BucketSortDedup);
+    let text = observer.start(Phase::TextDedup);
     let duplicate = bucket.iter().position(|old| {
-        old.features.interpretation_cost.edits == next.features.interpretation_cost.edits
-            && old.text == next.text
+        if old.features.interpretation_cost.edits == next.features.interpretation_cost.edits {
+            observer.count(SearchOperation::BucketTextComparisons, 1);
+            old.text == next.text
+        } else {
+            false
+        }
     });
+    observer.stop(Phase::TextDedup, text);
     if let Some(index) = duplicate {
         result.prefix_merges += 1;
+        observer.count(SearchOperation::CharacterPrefixMerges, 1);
+        observer.count(SearchOperation::RankComparisons, 1);
         // 同一正文与编辑余量共享后续状态。非空词条避免同正文的词条序列发生真前缀关系。
         if !compare(&next, &bucket[index]).is_lt() {
+            observer.stop(Phase::BucketSortDedup, sort);
             return;
         }
         bucket.remove(index);
     } else if bucket.len() == width {
         result.work.beam_pruned += 1;
     }
-    let insertion = bucket.partition_point(|path| !compare(path, &next).is_gt());
+    let insertion = bucket.partition_point(|path| {
+        observer.count(SearchOperation::RankComparisons, 1);
+        !compare(path, &next).is_gt()
+    });
     if insertion < width {
         bucket.insert(insertion, next);
         bucket.truncate(width);
     }
+    observer.stop(Phase::BucketSortDedup, sort);
 }
 
-fn character_paths(
+#[allow(clippy::too_many_arguments)]
+fn character_paths<O: Observer>(
     scorer: &Scorer<'_>,
     config: &Config,
     previous: u32,
     reachable: &[bool],
     reject_before_materializing: bool,
     result: &mut CharacterPool,
+    observer: &mut O,
+    mut transitions: Option<&mut CharacterTransitions>,
 ) -> Vec<Path> {
     let end = scorer.graph.letters().len();
     let mut buckets: Vec<Vec<Path>> = (0..end).map(|_| Vec::new()).collect();
@@ -180,6 +238,7 @@ fn character_paths(
                 if scorer.cancelled() || !expand_allowed(&mut result.work, config) {
                     return complete;
                 }
+                observer.count(SearchOperation::CharacterEdgeVisits, 1);
                 let target = scorer.graph.edges[edge].end;
                 if !reachable[target] {
                     result.unreachable_extensions += 1;
@@ -199,8 +258,16 @@ fn character_paths(
                         <= scorer.graph.max_edit_cost())
                 .then(|| buckets[target].last().unwrap());
                 // 使用同一比较规则排除严格较差的记录；句末 EOS 评分仍完整执行。
-                let Some(next) = scorer.extend(&prefix, edge, cutoff, &mut Noop) else {
-                    result.width_cutoff_rejections += usize::from(cutoff.is_some());
+                let Some(next) = scorer.extend_observed(
+                    &prefix,
+                    edge,
+                    cutoff,
+                    observer,
+                    transitions.as_deref_mut(),
+                ) else {
+                    let rejected = usize::from(cutoff.is_some());
+                    result.width_cutoff_rejections += rejected;
+                    observer.count(SearchOperation::CharacterWidthRejections, rejected);
                     continue;
                 };
                 let target_bucket = if target == end {
@@ -210,14 +277,10 @@ fn character_paths(
                 };
                 let before = target_bucket.len();
                 if target == end {
-                    insert_unique(
-                        target_bucket,
-                        scorer.finish(next, &mut Noop),
-                        config.output_k,
-                        &mut Noop,
-                    );
+                    let finished = scorer.finish(next, observer);
+                    insert_unique(target_bucket, finished, config.output_k, observer);
                 } else {
-                    retain_prefix(target_bucket, next, config.beam_width, result);
+                    retain_prefix(target_bucket, next, config.beam_width, result, observer);
                 }
                 resident = resident - before + target_bucket.len();
             }
@@ -242,22 +305,30 @@ pub fn research_character_pool(
         previous_character,
         cancellation,
         false,
+        &mut Noop,
+        None,
     )
 }
 
-pub(super) fn bounded_character_pool(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bounded_character_pool<O: Observer>(
     graph: &Lattice<'_>,
     config: &Config,
     character: &BigramModel,
     previous_character: Option<char>,
     cancellation: &Cancellation,
     reject_before_materializing: bool,
+    observer: &mut O,
+    transitions: Option<&mut CharacterTransitions>,
 ) -> Result<CharacterPool, SearchError> {
     cancellation.check()?;
     let model = bindings(graph, config, character)?;
     let mut result = prepared(graph);
     if !graph.waiting() && !graph.letters().is_empty() {
-        let reachable = retained_positions(graph, config, &mut result.work, cancellation)?;
+        let suffix = observer.start(Phase::SuffixReachability);
+        let reachable = retained_positions(graph, config, &mut result.work, cancellation);
+        observer.stop(Phase::SuffixReachability, suffix);
+        let reachable = reachable?;
         if reachable.first() == Some(&true) {
             let scorer = Scorer {
                 lexicon: graph.lexicon,
@@ -268,27 +339,34 @@ pub(super) fn bounded_character_pool(
                 lexical_cache: None,
             };
             let previous = previous_character.map_or(BOS, |value| model.known(value));
-            result.candidates = character_paths(
+            let traversal = observer.start(Phase::CharacterTraversal);
+            let paths = character_paths(
                 &scorer,
                 config,
                 previous,
                 &reachable,
                 reject_before_materializing,
                 &mut result,
-            )
-            .into_iter()
-            .map(|path| Candidate {
-                text: path.text,
-                score: path.score,
-                entry_ids: path
-                    .ids
-                    .into_iter()
-                    .map(|id| graph.lexicon.entries[id].id.clone())
-                    .collect(),
-                edge_indices: path.edges,
-                features: path.features,
-            })
-            .collect();
+                observer,
+                transitions,
+            );
+            observer.stop(Phase::CharacterTraversal, traversal);
+            let materialize = observer.start(Phase::Materialize);
+            result.candidates = paths
+                .into_iter()
+                .map(|path| Candidate {
+                    text: path.text,
+                    score: path.score,
+                    entry_ids: path
+                        .ids
+                        .into_iter()
+                        .map(|id| graph.lexicon.entries[id].id.clone())
+                        .collect(),
+                    edge_indices: path.edges,
+                    features: path.features,
+                })
+                .collect();
+            observer.stop(Phase::Materialize, materialize);
         }
     }
     cancellation.check()?;
@@ -405,4 +483,60 @@ pub fn research_fused_pool(
     fused.display = display;
     cancellation.check()?;
     Ok(fused)
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use crate::LanguageModelSnapshot;
+
+    struct CancelAfterVisit {
+        cancellation: Cancellation,
+        visits: usize,
+    }
+
+    impl Observer for CancelAfterVisit {
+        type Stamp = ();
+
+        fn start(&mut self, _: Phase) {}
+        fn stop(&mut self, _: Phase, _: ()) {}
+
+        fn count(&mut self, operation: SearchOperation, amount: usize) {
+            if operation == SearchOperation::CharacterEdgeVisits {
+                self.visits += amount;
+                self.cancellation.cancel();
+            }
+        }
+    }
+
+    #[test]
+    fn character_work_stops_inside_traversal_after_cancellation() {
+        const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let dictionary = crate::Lexicon::from_tsv(
+            "# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\nword\tma\t妈\t\tunknown\t\tfixture\tma\tMIT\nalt\tma\t马\t\tunknown\t\tfixture\tma-alt\tMIT\n",
+        ).unwrap();
+        let model = format!(
+            "# cloudleaf-language-v1\nlexicon_sha256\t{SHA}\nsource_sha256\t{SHA}\nsource_id\tmechanical\nlicense_id\tMIT\ntokenization\tunicode-scalar-v1\nusage\tmechanical\nkind\tcharacter_bigram\ntraining_split\ttrain\nprevious\tnext\tcount\n<bos>\t妈\t10\n妈\t<eos>\t10\n"
+        );
+        let model = LanguageModelSnapshot::from_tsv(&model, &dictionary, SHA).unwrap();
+        let config = Config::default();
+        let graph = Lattice::build(&dictionary, "mamamamama", &config).unwrap();
+        let cancellation = Cancellation::default();
+        let mut observer = CancelAfterVisit {
+            cancellation: cancellation.clone(),
+            visits: 0,
+        };
+        let result = bounded_character_pool(
+            &graph,
+            &config,
+            model.model(),
+            None,
+            &cancellation,
+            true,
+            &mut observer,
+            Some(&mut CharacterTransitions::default()),
+        );
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(observer.visits, 1);
+    }
 }

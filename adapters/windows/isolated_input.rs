@@ -20,6 +20,8 @@ use windows::Win32::{
     },
 };
 use windows_core::{PCWSTR, w};
+#[path = "isolated_deep.rs"]
+mod deep;
 #[path = "isolated_resources.rs"]
 mod resources;
 #[path = "isolated_settings.rs"]
@@ -59,10 +61,15 @@ pub(crate) struct LocalHost {
     resource_bounds: Option<cloudleaf_input::SearchCapacityBounds>,
     document: RefCell<String>,
     pub retained: RefCell<String>,
+    deep: Option<RefCell<deep::DeepCandidates>>,
 }
 
 impl LocalHost {
     pub fn new(host: Shared) -> Result<Self> {
+        Self::configured(host, false)
+    }
+
+    fn configured(host: Shared, realtime: bool) -> Result<Self> {
         host.check()?;
         if !host.reserve_epoch() {
             return Err(Error::new(E_FAIL, "隔离会话预算不足"));
@@ -75,9 +82,11 @@ impl LocalHost {
             resource_bounds,
             document: RefCell::new(String::new()),
             retained: RefCell::new(String::new()),
+            deep: realtime.then(RefCell::default),
         })
     }
     pub fn reset(&self) -> Result<()> {
+        self.cancel_deep();
         // 普通窗口没有COM上下文；先失效旧epoch，再重新激活，绝不重放未知事务。
         self.host.invalidate()?;
         if !self.host.reserve_epoch() {
@@ -105,6 +114,7 @@ impl LocalHost {
         projected
             .validate_scheme_config(&config)
             .map_err(|_| Error::new(E_FAIL, "投影事务或方案配置不允许切换"))?;
+        self.cancel_deep();
         actual
             .reconfigure_scheme(config.clone())
             .map_err(|_| Error::new(E_FAIL, "输入方案应用失败"))?;
@@ -217,6 +227,7 @@ impl LocalHost {
         action: &LiteralAction,
         sink: &dyn Fn(&str) -> CommitOutcome,
     ) -> Result<CommitOutcome> {
+        self.cancel_deep();
         let (actual, projected) = self.host.prepare_literal(action)?;
         let (receipt, _) = self.finish_commit(&actual, &projected, None, sink)?;
         Ok(receipt.outcome)
@@ -236,6 +247,7 @@ impl LocalHost {
         {
             return Err(Error::new(E_FAIL, "翻译请求不属于当前输入会话"));
         }
+        self.cancel_deep();
         let (actual, projected) = {
             let mut actual = self.host.engine.borrow_mut();
             let mut projected = self.host.projection.borrow_mut();
@@ -339,6 +351,7 @@ impl LocalHost {
         sink: &dyn Fn(&str) -> CommitOutcome,
     ) -> Result<(InputFrame, Sample)> {
         self.host.check()?;
+        self.cancel_deep();
         if self.host.quarantined.get() {
             return Err(Error::new(E_FAIL, "提交结果未知；请核对文档后开始新会话"));
         }
@@ -860,6 +873,7 @@ impl Window {
     }
 
     fn deactivate(self: &Rc<Self>, target: HWND) -> Result<()> {
+        self.local.cancel_deep();
         self.set_literal_action(None);
         let translation = self.translation.borrow_mut().set_focus(&self.local, false);
         // 登记的词库面板与本宿主共享原文，但不共享翻译确认权限。
@@ -1105,6 +1119,7 @@ impl Window {
         }
         let p = users.pending.take().unwrap();
         users.panel.refresh(&p.listing, &p.status);
+        self.local.set_deep_user_generation(Some(p.generation));
         users.active = Some(p);
         drop(state);
         let frame = self.local.host.engine.borrow().frame();
@@ -1120,6 +1135,28 @@ impl Window {
             self.update(frame)?;
         }
         Ok(())
+    }
+
+    fn poll_deep(self: &Rc<Self>) -> Result<()> {
+        if self.local.poll_deep() {
+            let frame = self.local.host.engine.borrow().frame();
+            self.update_status(&frame)?;
+        }
+        Ok(())
+    }
+
+    fn deep_key(self: &Rc<Self>, key: u16) -> Result<()> {
+        self.local.poll_deep();
+        if key == VK_F10.0 {
+            self.local.cancel_deep();
+        } else if self.local.deep_status() == Some(deep::Status::Ready) {
+            if let Ok(frame) = self.local.publish_deep() {
+                return self.update(frame);
+            }
+        } else {
+            let _ = self.local.start_deep();
+        }
+        self.update_status(&self.local.host.engine.borrow().frame())
     }
 
     fn poll_resources(self: &Rc<Self>) -> Result<()> {
@@ -1219,47 +1256,7 @@ impl Window {
         if translation_changed {
             self.refresh_translation()?;
         }
-        let config = self
-            .local
-            .host
-            .engine
-            .borrow()
-            .pinyin_scheme()
-            .cloned()
-            .unwrap_or_default();
-        let name = match config.scheme {
-            cloudleaf_input::PinyinScheme::FullPinyin => "全拼",
-            cloudleaf_input::PinyinScheme::AbbreviatedPinyin => "全拼/简拼混合",
-            cloudleaf_input::PinyinScheme::DoublePinyin(_) => "小鹤双拼",
-        };
-        let message = format!(
-            "方案：{name}  n/l模糊：{}  纠错：{}\r\n拼音：{}  修订：{}  {:?}\r\n{}{}",
-            if config.fuzzy.is_empty() {
-                "关"
-            } else {
-                "开"
-            },
-            if config.correction.is_none() {
-                "关"
-            } else {
-                "开"
-            },
-            frame.preedit,
-            frame.revision,
-            frame.state,
-            if self.local.host.quarantined.get() {
-                "结果未知，停止继续输入。"
-            } else if self.local.host.engine.borrow().failed_commit().is_some() {
-                "目标未确认提交，原文保留。"
-            } else {
-                ""
-            },
-            self.local.retained.borrow()
-        );
-        // 安全：所有HWND均由此窗口在同一线程创建。
-        unsafe {
-            SetWindowTextW(self.status.get(), PCWSTR(wide(&message).as_ptr()))?;
-        }
+        self.update_status(&frame)?;
         if frame.preedit.is_empty()
             || frame.candidates.is_empty()
             || self.local.host.quarantined.get()
@@ -1286,6 +1283,54 @@ impl Window {
         rect.left += 12;
         rect.bottom = rect.top + 170;
         self.ui.borrow_mut().as_mut().unwrap().update(frame, rect)
+    }
+
+    fn update_status(&self, frame: &InputFrame) -> Result<()> {
+        let config = self
+            .local
+            .host
+            .engine
+            .borrow()
+            .pinyin_scheme()
+            .cloned()
+            .unwrap_or_default();
+        let name = match config.scheme {
+            cloudleaf_input::PinyinScheme::FullPinyin => "全拼",
+            cloudleaf_input::PinyinScheme::AbbreviatedPinyin => "全拼/简拼混合",
+            cloudleaf_input::PinyinScheme::DoublePinyin(_) => "小鹤双拼",
+        };
+        let message = format!(
+            "方案：{name}  n/l模糊：{}  纠错：{}\r\n拼音：{}  修订：{}  {:?}\r\n{}{}{}",
+            if config.fuzzy.is_empty() {
+                "关"
+            } else {
+                "开"
+            },
+            if config.correction.is_none() {
+                "关"
+            } else {
+                "开"
+            },
+            frame.preedit,
+            frame.revision,
+            frame.state,
+            self.local.deep_status().map_or(String::new(), |status| {
+                format!("{}\r\n", status.label())
+            }),
+            if self.local.host.quarantined.get() {
+                "结果未知，停止继续输入。"
+            } else if self.local.host.engine.borrow().failed_commit().is_some() {
+                "目标未确认提交，原文保留。"
+            } else {
+                ""
+            },
+            self.local.retained.borrow()
+        );
+        // 安全：所有HWND均由此窗口在同一线程创建。
+        unsafe {
+            SetWindowTextW(self.status.get(), PCWSTR(wide(&message).as_ptr()))?;
+        }
+        Ok(())
     }
 }
 fn apply_resources(
@@ -1335,6 +1380,7 @@ fn apply_resources(
                     ) {
                         Ok(Some(frame)) => {
                             users.panel.refresh(&p.listing, &p.status);
+                            local.set_deep_user_generation(Some(p.generation));
                             retired_user = users.active.replace(p);
                             Ok(Some(frame))
                         }
@@ -1454,8 +1500,20 @@ unsafe extern "system" fn window_proc(
                     if let Some(c) = c.filter(|c| !c.is_control()) { let key = if c==' ' {Key::Space} else {Key::Char(c)}; view.process(InputEvent::Key(key),None)?; }
                     Ok(LRESULT(0))
                 }
-                WM_KEYDOWN => {
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
                     let virtual_key = wparam.0 as u16;
+                    if view.local.deep_status().is_some()
+                        && matches!(virtual_key, x if x == VK_F9.0 || x == VK_F10.0)
+                        && GetFocus() == window
+                        && lparam.0 & (1 << 29) == 0
+                        && GetKeyState(i32::from(VK_CONTROL.0)) >= 0
+                        && GetKeyState(i32::from(VK_MENU.0)) >= 0
+                        && GetKeyState(i32::from(VK_SHIFT.0)) >= 0 {
+                        // 长按请求键的重复消息不能同时接受候选发布。
+                        if lparam.0 & (1 << 30) == 0 { view.deep_key(virtual_key)?; }
+                        return Ok(LRESULT(0));
+                    }
+                    if message == WM_SYSKEYDOWN { return Ok(DefWindowProcW(window,message,wparam,lparam)); }
                     if matches!(virtual_key, x if x == VK_F6.0 || x == VK_F7.0 || x == VK_F8.0)
                         && GetKeyState(i32::from(VK_CONTROL.0)) >= 0
                         && GetKeyState(i32::from(VK_MENU.0)) >= 0
@@ -1507,7 +1565,8 @@ unsafe extern "system" fn window_proc(
                     }
                 }
                 WM_TIMER if wparam.0==19 => {view.poll_users()?;Ok(LRESULT(0))}
-                WM_TIMER if wparam.0==22 => {view.poll_settings()?;view.poll_resources()?;view.poll_translation()?;Ok(LRESULT(0))}
+                WM_TIMER if wparam.0==22 => {view.poll_settings()?;view.poll_resources()?;view.poll_translation()?;view.poll_deep()?;Ok(LRESULT(0))}
+                WM_KILLFOCUS => { view.local.cancel_deep(); Ok(DefWindowProcW(window,message,wparam,lparam)) }
                 // 内部子控件不改变顶层激活；唯一的跨窗口例外是登记的词库面板。
                 WM_ACTIVATE if wparam.0 & 0xffff == WA_INACTIVE as usize => {
                     view.deactivate(HWND(lparam.0 as *mut _))?; Ok(LRESULT(0))
@@ -1518,6 +1577,7 @@ unsafe extern "system" fn window_proc(
                     Ok(LRESULT(0))
                 }
                 WM_CLOSE => {
+                    view.local.cancel_deep();
                     view.translation.borrow_mut().close();
                     view.ui.borrow_mut().take();
                     let users = view.users.borrow_mut().take();
@@ -1555,7 +1615,11 @@ fn configured_host(
         preferences.is_some(),
         options.candidate_experiment,
     )?;
-    let local = LocalHost::new(host)?;
+    let realtime = matches!(
+        options.candidate_experiment,
+        Some(super::input_review::CandidateExperiment::Realtime { .. })
+    );
+    let local = LocalHost::configured(host, realtime)?;
     if let Some(loaded) = preferences.as_ref() {
         let config = &loaded.settings;
         settings::apply(&local, config)
@@ -1709,6 +1773,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         let _ = UnregisterClassW(class, Some(instance));
     }
     view.translation.borrow_mut().close();
+    view.local.shutdown_deep();
     if !view.translation.borrow_mut().wait() {
         return Err(Error::new(
             E_FAIL,
@@ -2490,6 +2555,250 @@ mod tests {
         );
         println!(
             "RESTORED default-frame-equivalent no-replay persistent-learning=none native-window=not-run TSF=not-run"
+        );
+    }
+
+    #[test]
+    #[ignore = "需要固定 CC-CEDICT、lexical 和已审核 Witten–Bell 字符模型"]
+    fn round35_actual_host_deep_request_cancel_publish_and_commit() {
+        use deep::Status;
+        use std::{env::var, thread, time::Duration};
+
+        const RAW: &str = "menkouyouyibalansan";
+        const TARGET: &str = "门口有一把蓝伞";
+        let measured_keys = |local: &LocalHost, mode: &str| {
+            for (index, key) in RAW.chars().enumerate() {
+                let (_, sample) = local
+                    .process(InputEvent::Key(Key::Char(key)), None, &|_| {
+                        panic!("按键样本不能自动写入")
+                    })
+                    .unwrap();
+                println!(
+                    "REALTIME_HOST_STAGE mode={mode} event={index} core_ns={} projection_ns={} comparison_ns={} transaction_ns={} frame_ns={}",
+                    sample.core_ns,
+                    sample.projection_ns,
+                    sample.comparison_ns,
+                    sample.transaction_ns,
+                    sample.frame_ns
+                );
+            }
+        };
+        let mut args = vec![
+            var("CLOUDLEAF_R33_LITERAL_RUNTIME").unwrap(),
+            "03891e9e7540fca778d02fcd5c468825a9c32b96dabb8dac6de54b21b72f1431".into(),
+            var("CLOUDLEAF_R33_LITERAL_LEXICAL").unwrap(),
+            "36dc4d9057bc70e3494fe397da09e8ab6f187c435bd735b66a7734f9d414fce5".into(),
+        ];
+        let ordinary = {
+            let (local, _) =
+                configured_host(&translation::LaunchOptions::parse(&args).unwrap()).unwrap();
+            measured_keys(&local, "stable");
+            assert_eq!(local.deep_status(), None);
+            assert!(local.start_deep().is_err());
+            local.host.engine.borrow().frame()
+        };
+        args.extend([
+            "--experimental-candidates".into(),
+            "realtime".into(),
+            var("CLOUDLEAF_R34_CHARACTER").unwrap(),
+            "516d78a23786470c5ba7c1c7ee45e82c80eaaccd7eb1e3b541faf55d8f93b44b".into(),
+        ]);
+        let (local, _) =
+            configured_host(&translation::LaunchOptions::parse(&args).unwrap()).unwrap();
+        assert!(local.host.context.borrow().is_none() && local.host.manager.borrow().is_none());
+        let no_write = |_: &str| panic!("深度候选动作不能自动写入");
+        let wait = |expected| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while matches!(
+                local.deep_status(),
+                Some(Status::Running | Status::Cancelling)
+            ) {
+                assert!(Instant::now() < deadline, "固定词典深度任务超时");
+                local.poll_deep();
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(local.deep_status(), Some(expected));
+        };
+        let reenter = || {
+            local
+                .process(InputEvent::Key(Key::Escape), None, &no_write)
+                .unwrap();
+            type_text(&local, RAW);
+            local.host.engine.borrow().frame()
+        };
+        let candidate = |frame: &InputFrame| {
+            (
+                frame.revision,
+                frame
+                    .candidates
+                    .iter()
+                    .find(|c| c.text == TARGET)
+                    .unwrap()
+                    .id
+                    .clone(),
+            )
+        };
+
+        measured_keys(&local, "realtime");
+        let fast = local.host.engine.borrow().frame();
+        assert!(fast.candidates.iter().all(|c| c.text != TARGET));
+        assert_eq!(fast.candidates.len(), ordinary.candidates.len());
+        local.start_deep().unwrap();
+        assert_eq!(local.deep_status(), Some(Status::Running));
+        assert!(local.start_deep().is_err());
+        assert!(local.publish_deep().is_err());
+        // 固定长句让后台先进入查询，再测量给出取消信号后的停止时间。
+        thread::sleep(Duration::from_millis(3));
+        local.cancel_deep();
+        assert_eq!(local.deep_status(), Some(Status::Cancelling));
+        wait(Status::Cancelled);
+        assert!(local.start_deep().is_err());
+        assert_eq!(local.host.engine.borrow().frame(), fast);
+
+        let fast = reenter();
+        local.start_deep().unwrap();
+        wait(Status::Ready);
+        assert_eq!(local.host.engine.borrow().frame(), fast);
+        local
+            .process(InputEvent::Key(Key::Left), None, &no_write)
+            .unwrap();
+        assert!(local.publish_deep().is_err());
+        assert_eq!(local.host.engine.borrow().frame().preedit, RAW);
+
+        let fast = reenter();
+        local.start_deep().unwrap();
+        wait(Status::Ready);
+        assert_eq!(local.host.engine.borrow().frame(), fast);
+        let expanded = local.publish_deep().unwrap();
+        assert_eq!(local.deep_status(), Some(Status::Published));
+        assert_ne!(expanded.revision, fast.revision);
+        assert!(local.publish_deep().is_err());
+        let (old_revision, old_id) = (fast.revision, fast.candidates[0].id.clone());
+        assert!(
+            local
+                .process(
+                    InputEvent::Key(Key::Enter),
+                    Some((old_revision, old_id)),
+                    &no_write
+                )
+                .is_err()
+        );
+        let (_, failed) = local
+            .process(
+                InputEvent::Key(Key::Space),
+                Some(candidate(&expanded)),
+                &|document| {
+                    assert_eq!(document, TARGET);
+                    CommitOutcome::NotApplied
+                },
+            )
+            .unwrap();
+        assert_eq!(failed.commit.as_ref().unwrap().text, TARGET);
+        assert!(failed.selection.is_none());
+        let (_, applied) = local
+            .process(InputEvent::RetryCommit, None, &|document| {
+                assert_eq!(document, TARGET);
+                CommitOutcome::Applied
+            })
+            .unwrap();
+        assert!(applied.selection.is_none());
+        assert_ne!(
+            applied.commit.as_ref().unwrap().id,
+            failed.commit.unwrap().id
+        );
+        assert_eq!(local.document.borrow().as_str(), TARGET);
+        println!(
+            "REALTIME_HOST_STAGE mode=deep_applied event=retry core_ns={} projection_ns={} comparison_ns={} transaction_ns={} frame_ns={}",
+            applied.core_ns,
+            applied.projection_ns,
+            applied.comparison_ns,
+            applied.transaction_ns,
+            applied.frame_ns
+        );
+
+        reenter();
+        local.start_deep().unwrap();
+        local
+            .process(InputEvent::Key(Key::Backspace), None, &no_write)
+            .unwrap();
+        wait(Status::Cancelled);
+        assert!(local.publish_deep().is_err());
+        for invalidate in [
+            InputEvent::FocusLost,
+            InputEvent::SetMode(cloudleaf_types::InputMode::English),
+            InputEvent::Key(Key::PageDown),
+        ] {
+            reenter();
+            local.start_deep().unwrap();
+            wait(Status::Ready);
+            local.process(invalidate, None, &no_write).unwrap();
+            assert!(local.publish_deep().is_err());
+            local
+                .process(InputEvent::Activate, None, &no_write)
+                .unwrap();
+            local
+                .process(
+                    InputEvent::SetMode(cloudleaf_types::InputMode::Chinese),
+                    None,
+                    &no_write,
+                )
+                .unwrap();
+        }
+        reenter();
+        local.start_deep().unwrap();
+        wait(Status::Ready);
+        local.set_deep_user_generation(Some(2));
+        assert!(local.publish_deep().is_err());
+        reenter();
+        local.start_deep().unwrap();
+        wait(Status::Ready);
+        local.set_deep_preferences_revision(2);
+        assert!(local.publish_deep().is_err());
+
+        reenter();
+        local.start_deep().unwrap();
+        wait(Status::Ready);
+        let expanded = local.publish_deep().unwrap();
+        let previous = candidate(&expanded);
+        let (_, unknown) = local
+            .process(InputEvent::Key(Key::Enter), Some(previous.clone()), &|_| {
+                CommitOutcome::Unknown
+            })
+            .unwrap();
+        assert!(unknown.selection.is_none());
+        assert!(local.start_deep().is_err());
+        assert!(
+            local
+                .process(InputEvent::RetryCommit, None, &no_write)
+                .is_err()
+        );
+        local.reset().unwrap();
+        type_text(&local, RAW);
+        assert!(
+            local
+                .process(InputEvent::Key(Key::Enter), Some(previous), &no_write)
+                .is_err()
+        );
+        assert_eq!(local.document.borrow().as_str(), TARGET);
+
+        local.start_deep().unwrap();
+        local.shutdown_deep();
+        for sut in [&local.host.engine, &local.host.projection] {
+            sut.borrow_mut()
+                .configure_experimental_strategy(ExperimentalStrategy::Stable)
+                .unwrap();
+        }
+        let final_frame = local.host.engine.borrow().frame();
+        assert_eq!(
+            final_frame,
+            InputFrame {
+                revision: final_frame.revision,
+                ..ordinary
+            }
+        );
+        assert!(local.start_deep().is_err());
+        println!(
+            "REALTIME fixed_dictionary=passed deep_request=passed automatic_publish=none Applied=passed NotApplied=passed Unknown=isolated retention=passed learning=none TSF=not-run"
         );
     }
 

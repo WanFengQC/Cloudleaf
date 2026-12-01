@@ -155,6 +155,36 @@ struct TracedInterpretation {
 }
 
 impl Interpreted {
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        fn arcs_bytes(arcs: &Vec<PhoneticArc>) -> usize {
+            arcs.capacity() * std::mem::size_of::<PhoneticArc>()
+                + arcs
+                    .iter()
+                    .map(|arc| {
+                        arc.syllable.capacity()
+                            + arc.changes.capacity()
+                                * std::mem::size_of::<cloudleaf_pinyin::PhoneticChange>()
+                            + arc
+                                .changes
+                                .iter()
+                                .map(|change| change.from.capacity() + change.to.capacity())
+                                .sum::<usize>()
+                    })
+                    .sum::<usize>()
+        }
+
+        self.version.capacity()
+            + arcs_bytes(&self.phonetics)
+            + self.source_indices.capacity() * std::mem::size_of::<u16>()
+            + self.evidence.capacity() * std::mem::size_of::<TracedInterpretation>()
+            + self
+                .evidence
+                .iter()
+                .filter_map(|trace| trace.materialized.get())
+                .map(|item| std::mem::size_of::<EdgeInterpretation>() + arcs_bytes(&item.arcs))
+                .sum::<usize>()
+    }
+
     fn push(&mut self, cost: InterpretationCost, source: &ArcTrace) {
         // 边最多 100,000 个，每边至多 16 个弧索引。
         let encoded = source.encoded();

@@ -16,6 +16,15 @@ pub enum Phase {
     Materialize,
     SchemeInterpret,
     SchemeIntersection,
+    CharacterTraversal,
+    CharacterScoring,
+    SuffixReachability,
+    PathMaterialize,
+    BucketAdmission,
+    TextDedup,
+    RescueGraph,
+    RescueTraversal,
+    CandidateFusion,
 }
 
 impl Phase {
@@ -33,6 +42,15 @@ impl Phase {
             Self::Materialize => "materialize",
             Self::SchemeInterpret => "scheme_interpret",
             Self::SchemeIntersection => "scheme_intersection",
+            Self::CharacterTraversal => "character_traversal",
+            Self::CharacterScoring => "character_scoring",
+            Self::SuffixReachability => "suffix_reachability",
+            Self::PathMaterialize => "path_materialize",
+            Self::BucketAdmission => "bucket_admission",
+            Self::TextDedup => "text_dedup",
+            Self::RescueGraph => "rescue_graph",
+            Self::RescueTraversal => "rescue_traversal",
+            Self::CandidateFusion => "candidate_fusion",
         }
     }
 }
@@ -136,10 +154,17 @@ pub enum SearchOperation {
     PositionLogicalExpansions,
     PositionBoundChecks,
     PositionSafelyExcluded,
+    CharacterEdgeVisits,
+    CharacterMemoHits,
+    CharacterWidthRejections,
+    CharacterPrefixMerges,
+    RescueEdgeVisits,
+    FusionComparisons,
+    FusionBodyProbes,
 }
 
 impl SearchOperation {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 25] = [
         Self::ScoreAttempts,
         Self::FinishScores,
         Self::StaticFeatureReads,
@@ -158,6 +183,13 @@ impl SearchOperation {
         Self::PositionLogicalExpansions,
         Self::PositionBoundChecks,
         Self::PositionSafelyExcluded,
+        Self::CharacterEdgeVisits,
+        Self::CharacterMemoHits,
+        Self::CharacterWidthRejections,
+        Self::CharacterPrefixMerges,
+        Self::RescueEdgeVisits,
+        Self::FusionComparisons,
+        Self::FusionBodyProbes,
     ];
 
     pub fn name(self) -> &'static str {
@@ -180,6 +212,13 @@ impl SearchOperation {
             Self::PositionLogicalExpansions => "position_logical_expansions",
             Self::PositionBoundChecks => "position_bound_checks",
             Self::PositionSafelyExcluded => "position_safely_excluded",
+            Self::CharacterEdgeVisits => "character_edge_visits",
+            Self::CharacterMemoHits => "character_memo_hits",
+            Self::CharacterWidthRejections => "character_width_rejections",
+            Self::CharacterPrefixMerges => "character_prefix_merges",
+            Self::RescueEdgeVisits => "rescue_edge_visits",
+            Self::FusionComparisons => "fusion_comparisons",
+            Self::FusionBodyProbes => "fusion_body_probes",
         }
     }
 }

@@ -298,3 +298,156 @@ fn shared_augmentation_respects_same_width_reference_and_budget() {
     assert_eq!(cancelled.context, LaneStatus::Cancelled);
     assert!(cancelled.candidates.is_empty());
 }
+
+#[test]
+fn retained_lattice_moves_with_its_dictionary_and_preserves_interpreted_edges() {
+    let lex = lexicon();
+    let cfg = Config::default();
+    let scheme = SchemeConfig {
+        scheme: cloudleaf_pinyin::PinyinScheme::AbbreviatedPinyin,
+        ..SchemeConfig::default()
+    };
+    let original = Lattice::build_with_scheme(&lex, "mm", &cfg, &scheme).unwrap();
+    let original_bytes = original.clone().detach().estimated_bytes();
+    let expected = search_graph(&lex, &original, &cfg, None, None).unwrap();
+    assert!(!expected.candidates.is_empty());
+    for index in 0..original.edges().len() {
+        assert!(original.interpretation(index).is_some());
+    }
+    let frozen = original.clone().detach();
+    assert!(frozen.estimated_bytes() > original_bytes);
+    let another_dictionary = lexicon();
+    assert_eq!(
+        original
+            .clone()
+            .detach()
+            .attach(&another_dictionary)
+            .unwrap_err()
+            .kind,
+        ErrorKind::InvalidLexicon
+    );
+    let attached = frozen.attach(&lex).unwrap();
+    assert_eq!(original.raw(), attached.raw());
+    assert_eq!(original.scheme_version(), attached.scheme_version());
+    assert_eq!(original.edges(), attached.edges());
+    assert_eq!(
+        expected,
+        search_graph(&lex, &attached, &cfg, None, None).unwrap()
+    );
+    for index in 0..original.edges().len() {
+        assert_eq!(
+            original.interpretation(index),
+            attached.interpretation(index)
+        );
+    }
+}
+
+#[test]
+fn timed_and_uninstrumented_augmentation_preserve_paths_across_transition_reuse() {
+    use cloudleaf_search::augmentation::{
+        AugmentationMode, augment_candidates, augment_candidates_realtime, profile_augmentation,
+    };
+    use cloudleaf_search::{Phase, SearchOperation};
+    let lex = lexicon();
+    let character = characters(&lex);
+    let lexical = lexical(&lex);
+    let scheme = SchemeConfig::default();
+    let cancel = Cancellation::default();
+    let mut avoided = 0;
+    for (max_expansions, width) in [(120_000, 64), (1_000, 3), (120_000, 1), (4, 1)] {
+        let cfg = Config {
+            max_expansions,
+            beam_width: width,
+            method: Method::PositionDag,
+            ranker: Ranker::Lexical,
+            ..Config::default()
+        };
+        for input in ["mama", "mamana", "mamananamama", "ma'na"] {
+            let graph = Lattice::build_with_scheme(&lex, input, &cfg, &scheme).unwrap();
+            let ordinary = search_graph(&lex, &graph, &cfg, Some(lexical.model()), None).unwrap();
+            let query = |reused| {
+                profile_augmentation(
+                    &graph,
+                    &ordinary,
+                    &cfg,
+                    &scheme,
+                    Some(lexical.model()),
+                    Some(character.model()),
+                    AugmentationMode::Context,
+                    &cancel,
+                    reused,
+                )
+            };
+            let (before, base) = query(false);
+            let (after, reuse) = query(true);
+            for f in [augment_candidates, augment_candidates_realtime] {
+                let plain = f(
+                    &graph,
+                    &ordinary,
+                    &cfg,
+                    &scheme,
+                    Some(lexical.model()),
+                    Some(character.model()),
+                    AugmentationMode::Context,
+                    &cancel,
+                );
+                assert_eq!(after, plain, "{input}");
+            }
+            assert_eq!(before, after, "{input}");
+            let hits = reuse.context.operation(SearchOperation::CharacterMemoHits);
+            let before_lookups = base
+                .context
+                .operation(SearchOperation::CharacterModelLookups);
+            assert_eq!(
+                before_lookups,
+                reuse
+                    .context
+                    .operation(SearchOperation::CharacterModelLookups)
+                    + hits
+            );
+            assert_eq!(
+                base.context.operation(SearchOperation::RankComparisons),
+                reuse.context.operation(SearchOperation::RankComparisons)
+            );
+            assert_eq!(
+                base.context.operation(SearchOperation::ConstructedPaths),
+                reuse.context.operation(SearchOperation::ConstructedPaths)
+            );
+            if before_lookups > 0 {
+                assert!(reuse.context.phase(Phase::CharacterTraversal).is_some());
+                assert!(reuse.context.phase(Phase::CharacterScoring).is_some());
+                assert!(reuse.context.phase(Phase::PathMaterialize).is_some());
+            }
+            avoided += hits;
+        }
+    }
+    assert!(avoided > 0);
+}
+
+#[test]
+fn lightweight_rerank_only_reorders_original_paths_and_obeys_preference() {
+    use cloudleaf_search::augmentation::{LightweightRerank, rerank_ordinary};
+    let lex = lexicon();
+    let character = characters(&lex);
+    let lexical = lexical(&lex);
+    let cfg = Config {
+        output_k: 10,
+        ranker: Ranker::Lexical,
+        method: Method::PositionDag,
+        ..Config::default()
+    };
+    let graph = Lattice::build(&lex, "mamama", &cfg).unwrap();
+    let mut ordinary = search_graph(&lex, &graph, &cfg, Some(lexical.model()), None)
+        .unwrap()
+        .candidates;
+    let confidence = rerank_ordinary(&ordinary, character.model(), LightweightRerank::Confidence);
+    assert_eq!(confidence.order, (0..ordinary.len()).collect::<Vec<_>>());
+    assert!(!confidence.promoted);
+    ordinary[0].features.user_preference_units = u32::MAX;
+    let ranked = rerank_ordinary(&ordinary, character.model(), LightweightRerank::Character);
+    assert_eq!(ranked.order[0], 0);
+    assert_eq!(ranked.scored, ordinary.len());
+    let mut check = ranked.order;
+    check.sort_unstable();
+    assert_eq!(check, (0..ordinary.len()).collect::<Vec<_>>());
+}

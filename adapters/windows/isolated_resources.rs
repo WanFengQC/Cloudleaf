@@ -303,6 +303,7 @@ pub(super) fn install(
         }
     }
     before_apply()?;
+    local.cancel_deep();
     actual_update.apply();
     projection_update.apply();
     Ok(Some(actual.frame()))

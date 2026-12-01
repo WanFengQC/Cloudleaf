@@ -235,13 +235,13 @@ impl CharacterModel {
         let unknown = eos + 1;
         for next in text.chars().map(|value| self.known(value)).chain([eos]) {
             let rows = self.transition_row(previous);
-            if let Ok(index) = rows.binary_search_by_key(&next, |row| row.key as u32)
-                && previous != unknown
-                && next != unknown
-            {
-                observed += usize::from(rows[index].count != 0);
+            if let Ok(index) = rows.binary_search_by_key(&next, |row| row.key as u32) {
+                let row = &rows[index];
+                observed += usize::from(row.count != 0 && previous != unknown && next != unknown);
+                score += row.units;
+            } else {
+                score += self.unobserved_bias(previous) + self.unobserved_next(next);
             }
-            score += self.transition(previous, next);
             previous = next;
             length += usize::from(next != eos);
         }

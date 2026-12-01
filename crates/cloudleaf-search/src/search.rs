@@ -219,6 +219,17 @@ impl Scorer<'_> {
         cutoff: Option<&Path>,
         observer: &mut O,
     ) -> Option<Path> {
+        self.extend_observed(path, edge_index, cutoff, observer, None)
+    }
+
+    fn extend_observed<O: Observer>(
+        &self,
+        path: &Path,
+        edge_index: usize,
+        cutoff: Option<&Path>,
+        observer: &mut O,
+        transitions: Option<&mut context_pool::CharacterTransitions>,
+    ) -> Option<Path> {
         let edge = &self.graph.edges[edge_index];
         let entry = &self.lexicon.entries[edge.entry];
         let stamp = observer.start(Phase::Scoring);
@@ -283,12 +294,18 @@ impl Scorer<'_> {
         let mut last_character = path.last_character;
         if self.ranker == Ranker::CharacterBigram {
             let model = self.model.unwrap().character.as_ref().unwrap();
-            observer.count(SearchOperation::CharacterModelLookups, 1);
+            let stamp = observer.start(Phase::CharacterScoring);
             let entry_score = model.entry(edge.entry);
-            let units = model.transition(
-                path.last_character.unwrap_or(crate::character::BOS),
-                entry_score.first,
-            ) + entry_score.internal;
+            let previous = path.last_character.unwrap_or(crate::character::BOS);
+            let between = match transitions {
+                Some(memo) => memo.transition(model, previous, entry_score.first, observer),
+                None => {
+                    observer.count(SearchOperation::CharacterModelLookups, 1);
+                    model.transition(previous, entry_score.first)
+                }
+            };
+            let units = between + entry_score.internal;
+            observer.stop(Phase::CharacterScoring, stamp);
             features.character_units += units;
             features.character_count += entry_score.characters;
             features.character_unknown += entry_score.unknown;
@@ -297,9 +314,10 @@ impl Scorer<'_> {
         }
         observer.stop(Phase::Scoring, stamp);
         // 满桶中严格劣于末项的扩展必被丢弃，先比较借用ID，避免复制整条路径。
-        if cutoff.is_some_and(|worst| {
+        let rejected = if let Some(worst) = cutoff {
+            let stamp = observer.start(Phase::BucketAdmission);
             observer.count(SearchOperation::RankComparisons, 1);
-            features
+            let rejected = features
                 .interpretation_cost
                 .cmp(&worst.features.interpretation_cost)
                 .then_with(|| {
@@ -311,10 +329,16 @@ impl Scorer<'_> {
                 .then_with(|| worst.score.cmp(&score))
                 .then_with(|| worst.features.lexical_units.cmp(&features.lexical_units))
                 .then_with(|| self.extension_tie(path, edge_index, worst))
-                == Ordering::Greater
-        }) {
+                == Ordering::Greater;
+            observer.stop(Phase::BucketAdmission, stamp);
+            rejected
+        } else {
+            false
+        };
+        if rejected {
             return None;
         }
+        let stamp = observer.start(Phase::PathMaterialize);
         observer.count(SearchOperation::ConstructedPaths, 1);
         observer.count(
             SearchOperation::CopiedTextBytes,
@@ -331,6 +355,7 @@ impl Scorer<'_> {
         let mut edges = Vec::with_capacity(path.edges.len() + 1);
         edges.extend_from_slice(&path.edges);
         edges.push(edge_index);
+        observer.stop(Phase::PathMaterialize, stamp);
         Some(Path {
             text,
             score,
@@ -390,10 +415,13 @@ fn retain_unique<O: Observer>(paths: &mut Vec<Path>, k: usize, observer: &mut O,
 
 fn insert_unique<O: Observer>(paths: &mut Vec<Path>, next: Path, k: usize, observer: &mut O) {
     let stamp = observer.start(Phase::BucketSortDedup);
-    if let Some(index) = paths.iter().position(|path| {
+    let text_stamp = observer.start(Phase::TextDedup);
+    let duplicate = paths.iter().position(|path| {
         observer.count(SearchOperation::BucketTextComparisons, 1);
         path.text == next.text
-    }) {
+    });
+    observer.stop(Phase::TextDedup, text_stamp);
+    if let Some(index) = duplicate {
         observer.count(SearchOperation::RankComparisons, 1);
         // 桶始终有序且正文唯一；相等时保留先到路径，含其原edge与features。
         if compare(&next, &paths[index]) != Ordering::Less {

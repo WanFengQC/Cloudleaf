@@ -1,0 +1,314 @@
+use super::{
+    AugmentationMode, Candidate, Config, ExperimentalDiagnostic, ExperimentalStrategy, LaneStatus,
+    LanguageSnapshot, Lattice, LightweightRerank, SearchDiagnostic, SearchPath, SearchSnapshot,
+    SentenceBackend, project_augmentation,
+};
+use cloudleaf_pinyin::SchemeConfig;
+use cloudleaf_search::{
+    Cancellation, LatticeSnapshot, SearchResult,
+    augmentation::{LightweightResult, augment_candidates_realtime, rerank_ordinary},
+};
+use cloudleaf_types::{CoreError, ErrorCode};
+use std::sync::Arc;
+
+pub const MAX_DEEP_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+const STRATEGY_VERSION: &str = "cloudleaf-realtime-context-v1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealtimeDiagnostic {
+    pub scored: usize,
+    pub comparisons: usize,
+    pub character_transitions: usize,
+    pub promoted: bool,
+}
+
+pub(super) struct DeepPreparation {
+    graph: LatticeSnapshot,
+    ordinary: SearchResult,
+    fast_work: usize,
+    bytes: usize,
+}
+
+impl DeepPreparation {
+    pub(super) fn from_graph(
+        graph: Lattice<'_>,
+        ordinary: SearchResult,
+        fast_work: usize,
+        snapshot: &SearchSnapshot,
+    ) -> Option<Self> {
+        let graph = graph.detach();
+        let bytes = graph.estimated_bytes()
+            + snapshot
+                .bounds(ordinary.candidates.len())
+                .max_diagnostic_bytes;
+        (bytes <= MAX_DEEP_SNAPSHOT_BYTES).then_some(Self {
+            graph,
+            ordinary,
+            fast_work,
+            bytes,
+        })
+    }
+}
+
+struct DeepOwner {
+    identity: Arc<()>,
+    revision: u64,
+}
+
+struct DeepBinding {
+    owner: DeepOwner,
+    projection: Option<DeepOwner>,
+    snapshot: Arc<SearchSnapshot>,
+    lexical: Arc<LanguageSnapshot>,
+    character: Arc<LanguageSnapshot>,
+    scheme: SchemeConfig,
+    rerank: LightweightRerank,
+    candidate_ids: Vec<String>,
+    raw: String,
+}
+
+/// 只拥有固定词格、不可变资源与当前帧身份，不持有宿主或输入引擎。
+pub struct DeepCandidateRequest {
+    binding: DeepBinding,
+    preparation: DeepPreparation,
+    config: Config,
+}
+
+impl DeepCandidateRequest {
+    pub fn estimated_bytes(&self) -> usize {
+        self.preparation.bytes
+    }
+
+    pub fn compute(self, cancellation: &Cancellation) -> Result<DeepCandidateResult, CoreError> {
+        let Self {
+            binding,
+            preparation,
+            mut config,
+        } = self;
+        let DeepPreparation {
+            graph,
+            ordinary,
+            fast_work,
+            ..
+        } = preparation;
+        config.max_expansions -= fast_work;
+        let graph = graph
+            .attach(&binding.snapshot.lexicon)
+            .map_err(|_| CoreError::new(ErrorCode::InvalidConfig, "深度词格与词典身份不符"))?;
+        let augmented = augment_candidates_realtime(
+            &graph,
+            &ordinary,
+            &config,
+            &binding.scheme,
+            Some(binding.lexical.snapshot.model()),
+            Some(binding.character.snapshot.model()),
+            AugmentationMode::Context,
+            cancellation,
+        );
+        if cancellation.is_cancelled() {
+            return Err(CoreError::new(ErrorCode::StaleCandidate, "深度候选已取消"));
+        }
+        let mut experiment =
+            ExperimentalDiagnostic::new(AugmentationMode::Context, Some(&binding.character));
+        experiment.version = STRATEGY_VERSION;
+        let publish = matches!(
+            augmented.context,
+            LaneStatus::Complete | LaneStatus::Approximate
+        );
+        let (candidates, paths) = project_augmentation(
+            &binding.snapshot,
+            Some(binding.lexical.version()),
+            &binding.raw,
+            &graph,
+            &mut experiment,
+            augmented,
+            publish,
+            None,
+        );
+        experiment.work.expansions += fast_work;
+        Ok(DeepCandidateResult {
+            binding,
+            experiment,
+            candidates,
+            paths,
+            cancellation: cancellation.clone(),
+        })
+    }
+}
+
+pub struct DeepCandidateResult {
+    binding: DeepBinding,
+    pub(crate) experiment: ExperimentalDiagnostic,
+    pub(crate) candidates: Vec<Candidate>,
+    pub(crate) paths: Vec<SearchPath>,
+    cancellation: Cancellation,
+}
+
+impl DeepCandidateResult {
+    pub fn is_publishable(&self) -> bool {
+        !self.candidates.is_empty() && !self.cancellation.is_cancelled()
+    }
+
+    pub fn diagnostic(&self) -> &ExperimentalDiagnostic {
+        &self.experiment
+    }
+}
+
+impl SentenceBackend {
+    pub(crate) fn set_deep_capture(&mut self, enabled: bool) {
+        self.capture_deep = enabled;
+        self.clear_deep_preparation();
+    }
+
+    pub(crate) fn clear_deep_preparation(&mut self) {
+        self.prepared_deep = None;
+    }
+
+    pub(super) fn realtime_ranking(
+        &self,
+        ordinary: &SearchResult,
+    ) -> Option<(LightweightResult, usize)> {
+        let ExperimentalStrategy::Realtime { character, rerank } = &self.experiment else {
+            return None;
+        };
+        if !ordinary.guaranteed || ordinary.waiting || ordinary.candidates.is_empty() {
+            return None;
+        }
+        // 每个候选最多遍历一次正文，比较排序按候选数平方预留下界之外的余量。
+        let count = ordinary.candidates.len();
+        let upper = ordinary
+            .candidates
+            .iter()
+            .map(|row| row.text.len() + 2)
+            .sum::<usize>()
+            + count * count;
+        if ordinary.statistics.expansions + upper >= self.config.max_expansions {
+            return None;
+        }
+        let ranking = rerank_ordinary(&ordinary.candidates, character.snapshot.model(), *rerank);
+        let work = ranking.work();
+        (ordinary.statistics.expansions + work < self.config.max_expansions)
+            .then_some((ranking, work))
+    }
+
+    pub(super) fn finish_realtime(
+        &self,
+        ranking: LightweightResult,
+        candidates: &mut Vec<Candidate>,
+        diagnostic: &mut SearchDiagnostic,
+    ) {
+        let mut old: Vec<_> = std::mem::take(candidates).into_iter().map(Some).collect();
+        let mut paths: Vec<_> = std::mem::take(&mut diagnostic.paths)
+            .into_iter()
+            .map(Some)
+            .collect();
+        candidates.extend(ranking.order.iter().map(|&rank| old[rank].take().unwrap()));
+        diagnostic.paths.extend(
+            ranking
+                .order
+                .iter()
+                .map(|&rank| paths[rank].take().unwrap()),
+        );
+        diagnostic.finite_pool_only = true;
+        diagnostic.guaranteed = false;
+        diagnostic.realtime = Some(Box::new(RealtimeDiagnostic {
+            scored: ranking.scored,
+            comparisons: ranking.comparisons,
+            character_transitions: ranking.character_transitions,
+            promoted: ranking.promoted,
+        }));
+    }
+
+    pub(crate) fn take_deep(
+        &mut self,
+        raw: &str,
+        candidates: &[Candidate],
+        revision: u64,
+    ) -> Option<DeepCandidateRequest> {
+        let ExperimentalStrategy::Realtime { character, rerank } = &self.experiment else {
+            return None;
+        };
+        let preparation = *self.prepared_deep.take()?;
+        if preparation.ordinary.raw_fallback != raw {
+            return None;
+        }
+        Some(DeepCandidateRequest {
+            binding: DeepBinding {
+                owner: DeepOwner {
+                    identity: self.deep_owner.as_ref()?.clone(),
+                    revision,
+                },
+                projection: None,
+                snapshot: self.snapshot.clone(),
+                lexical: self.language.as_ref()?.clone(),
+                character: character.clone(),
+                scheme: self.scheme.clone(),
+                rerank: *rerank,
+                candidate_ids: candidates.iter().map(|row| row.id.clone()).collect(),
+                raw: raw.to_owned(),
+            },
+            preparation,
+            config: self.config.clone(),
+        })
+    }
+
+    pub(crate) fn bind_projection(
+        &self,
+        request: &mut DeepCandidateRequest,
+        revision: u64,
+        raw: &str,
+        candidates: &[Candidate],
+    ) -> bool {
+        let Some(identity) = &self.deep_owner else {
+            return false;
+        };
+        if self.capture_deep
+            || request.binding.projection.is_some()
+            || !self.matches_binding(&request.binding, raw, candidates)
+        {
+            return false;
+        }
+        request.binding.projection = Some(DeepOwner {
+            identity: identity.clone(),
+            revision,
+        });
+        true
+    }
+
+    pub(crate) fn matches_deep(
+        &self,
+        result: &DeepCandidateResult,
+        revision: u64,
+        raw: &str,
+        candidates: &[Candidate],
+    ) -> bool {
+        let Some(identity) = &self.deep_owner else {
+            return false;
+        };
+        let binding = &result.binding;
+        std::iter::once(&binding.owner)
+            .chain(binding.projection.as_ref())
+            .any(|owner| owner.revision == revision && Arc::ptr_eq(&owner.identity, identity))
+            && self.matches_binding(binding, raw, candidates)
+    }
+
+    fn matches_binding(&self, binding: &DeepBinding, raw: &str, candidates: &[Candidate]) -> bool {
+        let ExperimentalStrategy::Realtime { character, rerank } = &self.experiment else {
+            return false;
+        };
+        Arc::ptr_eq(&binding.snapshot, &self.snapshot)
+            && self
+                .language
+                .as_ref()
+                .is_some_and(|model| Arc::ptr_eq(&binding.lexical, model))
+            && Arc::ptr_eq(&binding.character, character)
+            && binding.rerank == *rerank
+            && binding.scheme == self.scheme
+            && binding.raw == raw
+            && binding
+                .candidate_ids
+                .iter()
+                .map(String::as_str)
+                .eq(candidates.iter().map(|row| row.id.as_str()))
+    }
+}

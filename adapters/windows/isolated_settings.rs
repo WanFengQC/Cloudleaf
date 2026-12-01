@@ -152,6 +152,7 @@ pub(super) fn apply(
     let projected_update = projected
         .prepare_idle_preferences(config, scheme, preferences.mixed_input)
         .map_err(|_| Reason::IncompatibleHost)?;
+    local.set_deep_preferences_revision(preferences.revision);
     actual_update.apply();
     projected_update.apply();
     Ok(Some(actual.frame()))

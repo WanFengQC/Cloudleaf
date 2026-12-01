@@ -512,3 +512,103 @@ fn optional_candidates_reuse_frame_selection_without_learning_or_stale_replay() 
             .is_none()
     );
 }
+
+#[test]
+fn realtime_deep_is_single_use_cancelled_and_explicitly_published() {
+    use cloudleaf_input::{ExperimentalStrategy, LightweightRerank, MAX_DEEP_SNAPSHOT_BYTES};
+    use cloudleaf_search::{Cancellation, augmentation::LaneStatus};
+
+    let (snapshot, lexical) = fixtures(true);
+    let text = format!(
+        "# cloudleaf-language-v1\nlexicon_sha256\t{}\nsource_sha256\t{}\nsource_id\tmechanical\nlicense_id\tMIT\ntokenization\tunicode-scalar-v1\nusage\tmechanical\nkind\tcharacter_bigram\ntraining_split\ttrain\nprevious\tnext\tcount\n<bos>\t甲\t100\n<bos>\t乙\t1\n甲\t<eos>\t100\n乙\t<eos>\t1\n",
+        snapshot.version(),
+        "a".repeat(64)
+    );
+    let character =
+        Arc::new(LanguageSnapshot::from_verified_tsv(&text, &hash(&text), &snapshot).unwrap());
+    let mut engine =
+        InputEngine::with_language(snapshot, cfg(), lexical, None, InputConfig::default()).unwrap();
+    let strategy = ExperimentalStrategy::Realtime {
+        character,
+        rerank: LightweightRerank::Confidence,
+    };
+    engine.configure_experimental_strategy(strategy).unwrap();
+    engine.handle(InputEvent::Activate);
+    for key in "ma".chars() {
+        engine.handle(InputEvent::Key(Key::Char(key)));
+    }
+    let fast = engine.frame();
+    let diagnostic = engine.search_diagnostic().unwrap();
+    assert!(diagnostic.experiment.is_none());
+    assert!(diagnostic.realtime.as_ref().unwrap().scored > 0);
+    let request = engine.prepare_deep_candidates().unwrap();
+    assert!(request.estimated_bytes() <= MAX_DEEP_SNAPSHOT_BYTES);
+    assert!(engine.prepare_deep_candidates().is_err());
+    assert_eq!(engine.frame(), fast);
+    let token = Cancellation::default();
+    let ready = request.compute(&token).unwrap();
+    assert!(ready.is_publishable());
+    assert!(matches!(
+        ready.diagnostic().context,
+        LaneStatus::Complete | LaneStatus::Approximate
+    ));
+    assert_eq!(engine.frame(), fast);
+    engine.handle(InputEvent::Key(Key::Down));
+    assert_eq!(
+        engine
+            .publish_deep_candidates(fast.revision, &ready)
+            .unwrap_err()
+            .code,
+        ErrorCode::StaleCandidate
+    );
+
+    engine.handle(InputEvent::Key(Key::Backspace));
+    engine.handle(InputEvent::Key(Key::Char('a')));
+    let frame = engine.frame();
+    assert_eq!(
+        engine
+            .publish_deep_candidates(frame.revision, &ready)
+            .unwrap_err()
+            .code,
+        ErrorCode::StaleCandidate
+    );
+    let request = engine.prepare_deep_candidates().unwrap();
+    token.cancel();
+    assert_eq!(
+        request.compute(&token).err().unwrap().code,
+        ErrorCode::StaleCandidate
+    );
+    assert_eq!(engine.frame(), frame);
+    engine.handle(InputEvent::Key(Key::Backspace));
+    engine.handle(InputEvent::Key(Key::Char('a')));
+    let frame = engine.frame();
+    let token = Cancellation::default();
+    let ready = engine
+        .prepare_deep_candidates()
+        .unwrap()
+        .compute(&token)
+        .unwrap();
+    assert_eq!(engine.frame(), frame);
+    let published = engine
+        .publish_deep_candidates(frame.revision, &ready)
+        .unwrap();
+    assert!(published.revision > frame.revision);
+    assert_eq!(published.preedit, frame.preedit);
+    assert_ne!(published.candidates[0].id, frame.candidates[0].id);
+    assert!(
+        engine
+            .select_candidate(frame.revision, &frame.candidates[0].id)
+            .commit
+            .is_none()
+    );
+    let request = engine.handle(InputEvent::Key(Key::Enter)).commit.unwrap();
+    assert_eq!(request.text, published.candidates[0].text);
+    assert!(engine.pending_selection().is_none());
+    assert!(
+        engine
+            .handle(InputEvent::CommitSucceeded { id: request.id })
+            .error
+            .is_none()
+    );
+    assert!(engine.prepare_deep_candidates().is_err());
+}
