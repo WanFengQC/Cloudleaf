@@ -1,6 +1,6 @@
 # Cloudleaf 产品能力追踪
 
-Round 34 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见[产品范围](../product-scope.md)，本轮证据见[交付状态](integration-round34-status.md)。
+Round 35 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见[产品范围](../product-scope.md)，本轮证据见[交付状态](integration-round35-status.md)。
 
 | 原需求 | 当前状态 | 证据与缺口 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Round 34 延续原始 50 项要求和验收定义。真实桌面为 `not-run/use
 | REQ-PY-06 | automated-verified | 小鹤双拼配置、输入轨迹与关闭语义已测 |
 | REQ-CA-01 | automated-verified | 可追溯词条格、来源和多条合法路径 |
 | REQ-CA-02 | implemented | PositionDag 满桶时只跳过严格劣于末位的完整评分，逻辑预算不变。简拼绝对延迟仍 partial |
-| REQ-CA-03 | research-only | 同一 InputEngine 显式融合 lexical 与字符候选，固定 Windows 无窗口宿主验证候选提交与回退。正式语言指标为 null |
+| REQ-CA-03 | research-only | 轻量和显式深度经隔离宿主请求、取消、发布及提交。默认 lexical，正式指标 null |
 | REQ-CA-04 | automated-verified | 候选去重、预算诊断和修订过滤 |
 | REQ-CA-05 | research-only | 独立解释弧增量复用了追加与末尾退格，复杂边界完整重算，生产仍关闭跨键增量 |
 | REQ-CA-06 | research-only | 独立释义按任务和输入修订隔离；宿主活动词典变动使旧释义失效 |
@@ -44,8 +44,8 @@ Round 34 延续原始 50 项要求和验收定义。真实桌面为 `not-run/use
 | REQ-CFG-01 | implemented | 隔离 Windows 输入宿主可对同一配置文件热应用并回执，组合和未知提交延迟处理。正式 TSF 及桌面验收待办 |
 | REQ-CFG-02 | implemented | 资源页按宿主展示期望及活动修订、基础和补充层、模型、用户代次和失败；可分别切换及回退 |
 | REQ-QA-01 | automated-verified | 本地全回归和最终 Windows/Linux push CI 单独核验 |
-| REQ-QA-02 | blocked | 480 条固定开发抽样保留完整分母，248 条实际候选池对照。独立人工 gold 和来源家族隔离缺失 |
-| REQ-QA-03 | research-only | Round 34 默认简拼三组均超绝对延迟门槛。243 键全拼研究上下文与 Worker 重叠窗口 P95 48.835 ms，仍处实验阶段 |
+| REQ-QA-02 | blocked | 冻结 480 条及 57 个原失召回逐案证据。独立人工 gold 和来源隔离待验 |
+| REQ-QA-03 | research-only | 快速与深度独立计量，简拼延迟、并发倍率及真实 Windows 验收仍有阻塞 |
 | REQ-QA-04 | blocked | 状态机和有界资源回归保留，8h/24h 准入未放行 |
 | REQ-QA-05 | implemented | 隔离发行包含版本化词典登记清单，研究补充不入默认包；签名 unsigned、系统安装待验收 |
 | REQ-QA-06 | automated-verified | 不输出私人输入的研发协议、本地默认与学习保护，经自动检查 |

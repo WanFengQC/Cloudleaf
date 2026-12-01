@@ -1,0 +1,81 @@
+diff --git a/crates/cloudleaf-search/src/search.rs b/crates/cloudleaf-search/src/search.rs
+--- a/crates/cloudleaf-search/src/search.rs
++++ b/crates/cloudleaf-search/src/search.rs
+@@ -164,19 +164,19 @@
+             })
+     }
+
+-    fn position_bound_excludes<O: Observer>(
++    fn position_bound_order<O: Observer>(
+         &self,
+         path: &Path,
+         edge_index: usize,
+         worst: &Path,
+         observer: &mut O,
+-    ) -> bool {
++    ) -> (Ordering, bool) {
+         // 只有解释代价相同时才读偏好；仅当上一级相等时再读后续静态信息。
+         observer.count(SearchOperation::PositionBoundChecks, 1);
+         observer.count(SearchOperation::RankComparisons, 1);
+         observer.count(SearchOperation::StaticFeatureReads, 1);
+         let edge = &self.graph.edges[edge_index];
+-        path.features
++        let numeric = path.features
+             .interpretation_cost
+             .plus(self.graph.interpretation_cost(edge_index))
+             .cmp(&worst.features.interpretation_cost)
+@@ -208,8 +208,8 @@
+                 }
+                 worst.features.lexical_units.cmp(&lexical)
+             })
+-            .then_with(|| self.extension_tie(path, edge_index, worst))
+-            == Ordering::Greater
++            ;
++        (numeric.then_with(|| self.extension_tie(path, edge_index, worst)), numeric == Ordering::Greater)
+     }
+
+     fn extend<O: Observer>(
+@@ -659,9 +659,13 @@
+     stats.resident_high_water = 1;
+     for position in 0..scorer.graph.letters.len() {
+         let current = std::mem::take(&mut states[position]);
++        let outgoing = &scorer.graph.outgoing[position];
++        // 当前桶按完整排序排列。在同一出边上，只共享严格数值劣势的判定。
++        let mut closed = (USE_BOUND && current.len() > 1 && scorer.cancellation.is_none())
++            .then(|| vec![false; outgoing.len()]);
+         // 取出的整批路径仍计入resident，不能只计算尚留在states中的容器。
+         for path in current {
+-            for edge_index in &scorer.graph.outgoing[position] {
++            for (order, edge_index) in outgoing.iter().enumerate() {
+                 if scorer.cancelled() {
+                     return Vec::new();
+                 }
+@@ -681,13 +685,21 @@
+                     return Vec::new();
+                 }
+                 let cutoff = (old == k).then(|| bucket.last().unwrap());
+-                if USE_BOUND
+-                    && cutoff.is_some_and(|worst| {
+-                        scorer.position_bound_excludes(&path, *edge_index, worst, observer)
+-                    })
+-                {
+-                    observer.count(SearchOperation::PositionSafelyExcluded, 1);
+-                    continue;
++                if USE_BOUND && let Some(worst) = cutoff {
++                    if closed.as_ref().is_some_and(|flags| flags[order]) {
++                        observer.count(SearchOperation::PositionSafelyExcluded, 1);
++                        continue;
++                    }
++                    let (bound, numeric) =
++                        scorer.position_bound_order(&path, *edge_index, worst, observer);
++                    if bound == Ordering::Greater {
++                        if numeric && let Some(flags) = &mut closed {
++                            // 同一出边的加分一致，后续前缀不会提高这个数值顺序。
++                            flags[order] = true;
++                        }
++                        observer.count(SearchOperation::PositionSafelyExcluded, 1);
++                        continue;
++                    }
+                 }
+                 let unchecked_cutoff = if USE_BOUND { None } else { cutoff };
+                 if let Some(next) = scorer.extend(&path, *edge_index, unchecked_cutoff, observer) {
