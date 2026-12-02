@@ -51,12 +51,16 @@ struct ChildWire {
 
 impl ChildWire {
     fn start(path: PathBuf) -> Self {
+        Self::start_with_limits(path, "1", "1")
+    }
+
+    fn start_with_limits(path: PathBuf, requested: &str, backend: &str) -> Self {
         let mut command = ProcessCommand::new(WORKER);
         command
             .arg("--catalog")
             .arg(path)
-            .args(["--sha256", SHA, "--threads", "1"])
-            .env("RAYON_NUM_THREADS", "1")
+            .args(["--sha256", SHA, "--threads", requested])
+            .env("RAYON_NUM_THREADS", backend)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -121,6 +125,28 @@ impl ChildWire {
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+#[test]
+fn worker_limit_disagreement_is_rejected_before_advertising_capabilities() {
+    let directory = TestDir::new();
+    let mut child = ChildWire::start_with_limits(directory.0.join("catalog.json"), "2", "1");
+    child.send(
+        31,
+        Command::Handshake {
+            catalog_sha256: SHA.to_owned(),
+        },
+    );
+    let failed = child.reply();
+    assert_eq!(failed.worker_generation, 31);
+    assert!(matches!(
+        failed.message,
+        Reply::Error {
+            key: None,
+            error: IpcError::InvalidConfiguration
+        }
+    ));
+    assert!(!child.wait());
 }
 
 impl Drop for ChildWire {

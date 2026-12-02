@@ -629,6 +629,8 @@ fn researched_fusion_protects_ordinary_ids_by_revision_and_commits_later_page() 
         DeepFusion::Protected,
         DeepFusion::Evidence,
         DeepFusion::Adaptive,
+        DeepFusion::Unified,
+        DeepFusion::UnifiedFrontier,
     ] {
         let mut engine = InputEngine::with_language(
             snapshot.clone(),

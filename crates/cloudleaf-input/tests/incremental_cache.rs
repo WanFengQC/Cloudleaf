@@ -225,3 +225,48 @@ fn prefix_reuse_preserves_frames_and_is_invalidated_by_edit_focus_and_resources(
     }
     event(&mut on, &mut off, InputEvent::Key(Key::Space));
 }
+
+#[test]
+fn intersection_research_keeps_frames_and_releases_resource_identity() {
+    use cloudleaf_search::IntersectionMode;
+    let (mut on, mut off) = pair();
+    let scheme = SchemeConfig {
+        scheme: PinyinScheme::AbbreviatedPinyin,
+        ..Default::default()
+    };
+    on.reconfigure_scheme(scheme.clone()).unwrap();
+    off.reconfigure_scheme(scheme).unwrap();
+    on.set_intersection_research_mode(Some(IntersectionMode::Incremental));
+    event(&mut on, &mut off, InputEvent::Activate);
+    for ch in "nihaonihaonihao".chars() {
+        event(&mut on, &mut off, InputEvent::Key(Key::Char(ch)));
+    }
+    assert!(on.intersection_research_statistics().unwrap().replayed_work > 0);
+    event(&mut on, &mut off, InputEvent::Key(Key::Backspace));
+    event(&mut on, &mut off, InputEvent::Key(Key::Left));
+    assert!(on.intersection_research_statistics().is_none());
+    event(&mut on, &mut off, InputEvent::Key(Key::Char('n')));
+    assert!(on.intersection_research_statistics().is_none());
+    let (snapshot, model) = on.search_resources().unwrap();
+    let model = model.unwrap();
+    let users = format!(
+        "{HEADER}user:3\tni hao\t拟好\t\tunknown\t\tuser\tuser:3\tLicenseRef-User-Private\n"
+    );
+    let replacement = Arc::new(snapshot.with_user_layer(&users, &BTreeMap::new()).unwrap());
+    let layered_model = Arc::new(model.for_user_layer(&snapshot, &replacement).unwrap());
+    on.replace_search_resources(replacement.clone(), Some(layered_model.clone()))
+        .unwrap();
+    off.replace_search_resources(replacement, Some(layered_model))
+        .unwrap();
+    assert_eq!(on.frame(), off.frame());
+    assert!(on.intersection_research_statistics().is_none());
+    event(&mut on, &mut off, InputEvent::FocusLost);
+    assert!(on.intersection_research_statistics().is_none());
+    event(&mut on, &mut off, InputEvent::Activate);
+    for ch in "nihao".chars() {
+        event(&mut on, &mut off, InputEvent::Key(Key::Char(ch)));
+    }
+    on.set_intersection_research_mode(None);
+    assert!(on.intersection_research_statistics().is_none());
+    event(&mut on, &mut off, InputEvent::Key(Key::Space));
+}

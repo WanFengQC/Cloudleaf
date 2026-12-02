@@ -154,6 +154,7 @@ pub enum SearchOperation {
     PositionLogicalExpansions,
     PositionBoundChecks,
     PositionSafelyExcluded,
+    PositionBatchExcluded,
     CharacterEdgeVisits,
     CharacterMemoHits,
     CharacterWidthRejections,
@@ -168,7 +169,7 @@ pub enum SearchOperation {
 }
 
 impl SearchOperation {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::ScoreAttempts,
         Self::FinishScores,
         Self::StaticFeatureReads,
@@ -187,6 +188,7 @@ impl SearchOperation {
         Self::PositionLogicalExpansions,
         Self::PositionBoundChecks,
         Self::PositionSafelyExcluded,
+        Self::PositionBatchExcluded,
         Self::CharacterEdgeVisits,
         Self::CharacterMemoHits,
         Self::CharacterWidthRejections,
@@ -220,6 +222,7 @@ impl SearchOperation {
             Self::PositionLogicalExpansions => "position_logical_expansions",
             Self::PositionBoundChecks => "position_bound_checks",
             Self::PositionSafelyExcluded => "position_safely_excluded",
+            Self::PositionBatchExcluded => "position_batch_excluded",
             Self::CharacterEdgeVisits => "character_edge_visits",
             Self::CharacterMemoHits => "character_memo_hits",
             Self::CharacterWidthRejections => "character_width_rejections",

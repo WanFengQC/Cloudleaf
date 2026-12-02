@@ -471,6 +471,7 @@ impl InputEngine {
                 .with_research(research)?;
         replacement.set_scheme(current.scheme().clone());
         replacement.set_prefix_enabled(current.prefix_statistics().is_some());
+        replacement.set_intersection_mode(current.intersection_mode());
         self.sentence = Some(replacement);
         let inactive = self.state == InputState::Inactive;
         self.refresh();
@@ -542,6 +543,24 @@ impl InputEngine {
         self.sentence
             .as_ref()
             .and_then(sentence::SentenceBackend::prefix_statistics)
+    }
+
+    /// 显式研究交集；资源位不足时按现有方式重算，不更改候选、修订或提交状态。
+    pub fn set_intersection_research_mode(
+        &mut self,
+        mode: Option<cloudleaf_search::IntersectionMode>,
+    ) {
+        if let Some(backend) = &mut self.sentence {
+            backend.set_intersection_mode(mode);
+        }
+    }
+
+    pub fn intersection_research_statistics(
+        &self,
+    ) -> Option<cloudleaf_search::IntersectionCacheStatistics> {
+        self.sentence
+            .as_ref()
+            .and_then(sentence::SentenceBackend::intersection_statistics)
     }
 
     pub fn search_capacity_bounds(&self) -> Option<SearchCapacityBounds> {

@@ -8,6 +8,10 @@ use crate::{
     BigramModel, Budget, Cancellation, Candidate, Config, ErrorKind, Lattice, Method, Ranker,
     SearchError, SearchResult, Statistics,
 };
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 const MAX_INPUT: usize = 64;
 const MAX_EDGES: usize = 16_384;
@@ -170,23 +174,50 @@ fn retained_positions(
     Ok(reachable)
 }
 
+type Fingerprint = (u16, u64);
+type Fingerprints = HashMap<Fingerprint, usize>;
+
+fn fingerprint(path: &Path) -> Fingerprint {
+    let mut hash = DefaultHasher::new();
+    path.text.hash(&mut hash);
+    (path.features.interpretation_cost.edits, hash.finish())
+}
+
+fn remove_fingerprint(index: &mut Fingerprints, key: Fingerprint) {
+    let count = index.get_mut(&key).expect("索引只持有桶内路径");
+    *count -= 1;
+    if *count == 0 {
+        index.remove(&key);
+    }
+}
+
 fn retain_prefix<O: Observer>(
     bucket: &mut Vec<Path>,
     next: Path,
     width: usize,
     result: &mut CharacterPool,
     observer: &mut O,
+    mut fingerprints: Option<&mut Fingerprints>,
 ) {
     let sort = observer.start(Phase::BucketSortDedup);
     let text = observer.start(Phase::TextDedup);
-    let duplicate = bucket.iter().position(|old| {
-        if old.features.interpretation_cost.edits == next.features.interpretation_cost.edits {
-            observer.count(SearchOperation::BucketTextComparisons, 1);
-            old.text == next.text
-        } else {
-            false
-        }
-    });
+    let key = fingerprints.as_ref().map(|_| fingerprint(&next));
+    // 指纹命中只恢复正文比较，碰撞不能参与合并或排序。
+    let duplicate = if key
+        .zip(fingerprints.as_ref())
+        .is_some_and(|(key, index)| !index.contains_key(&key))
+    {
+        None
+    } else {
+        bucket.iter().position(|old| {
+            if old.features.interpretation_cost.edits == next.features.interpretation_cost.edits {
+                observer.count(SearchOperation::BucketTextComparisons, 1);
+                old.text == next.text
+            } else {
+                false
+            }
+        })
+    };
     observer.stop(Phase::TextDedup, text);
     if let Some(index) = duplicate {
         result.prefix_merges += 1;
@@ -197,7 +228,10 @@ fn retain_prefix<O: Observer>(
             observer.stop(Phase::BucketSortDedup, sort);
             return;
         }
-        bucket.remove(index);
+        let removed = bucket.remove(index);
+        if let Some(index) = &mut fingerprints {
+            remove_fingerprint(index, fingerprint(&removed));
+        }
     } else if bucket.len() == width {
         result.work.beam_pruned += 1;
     }
@@ -207,7 +241,15 @@ fn retain_prefix<O: Observer>(
     });
     if insertion < width {
         bucket.insert(insertion, next);
-        bucket.truncate(width);
+        if let Some(index) = fingerprints {
+            *index.entry(key.expect("索引与指纹配对")).or_default() += 1;
+            if bucket.len() > width {
+                let removed = bucket.pop().expect("满桶淘汰最后一项");
+                remove_fingerprint(index, fingerprint(&removed));
+            }
+        } else {
+            bucket.truncate(width);
+        }
     }
     observer.stop(Phase::BucketSortDedup, sort);
 }
@@ -223,9 +265,15 @@ fn character_paths<O: Observer>(
     observer: &mut O,
     mut transitions: Option<&mut CharacterTransitions>,
     word_evidence: &[Option<i64>],
+    indexed: bool,
 ) -> Vec<Path> {
     let end = scorer.graph.letters().len();
     let mut buckets: Vec<Vec<Path>> = (0..end).map(|_| Vec::new()).collect();
+    let mut fingerprints: Vec<Fingerprints> = if indexed {
+        (0..end).map(|_| Fingerprints::new()).collect()
+    } else {
+        Vec::new()
+    };
     buckets[0].push(Path {
         last_character: Some(previous),
         ..Path::default()
@@ -234,6 +282,9 @@ fn character_paths<O: Observer>(
     result.work.resident_high_water = 1;
     let mut resident = 1;
     for pos in 0..end {
+        if let Some(index) = fingerprints.get_mut(pos) {
+            *index = Fingerprints::new();
+        }
         for prefix in std::mem::take(&mut buckets[pos]) {
             for &edge in &scorer.graph.outgoing[pos] {
                 if scorer.cancelled() || !expand_allowed(&mut result.work, config) {
@@ -285,7 +336,14 @@ fn character_paths<O: Observer>(
                     let finished = scorer.finish(next, observer);
                     insert_unique(target_bucket, finished, config.output_k, observer);
                 } else {
-                    retain_prefix(target_bucket, next, config.beam_width, result, observer);
+                    retain_prefix(
+                        target_bucket,
+                        next,
+                        config.beam_width,
+                        result,
+                        observer,
+                        fingerprints.get_mut(target),
+                    );
                 }
                 resident = resident - before + target_bucket.len();
             }
@@ -313,6 +371,7 @@ pub fn research_character_pool(
         &mut Noop,
         None,
         None,
+        false,
     )
 }
 
@@ -327,6 +386,7 @@ pub(super) fn bounded_character_pool<O: Observer>(
     observer: &mut O,
     transitions: Option<&mut CharacterTransitions>,
     lexical: Option<&BigramModel>,
+    indexed: bool,
 ) -> Result<CharacterPool, SearchError> {
     cancellation.check()?;
     let model = bindings(graph, config, character)?;
@@ -368,6 +428,7 @@ pub(super) fn bounded_character_pool<O: Observer>(
                 observer,
                 transitions,
                 &word_evidence,
+                indexed,
             );
             observer.stop(Phase::CharacterTraversal, traversal);
             let materialize = observer.start(Phase::Materialize);
@@ -547,7 +608,7 @@ pub fn research_fused_pool(
 #[cfg(test)]
 mod cancellation_tests {
     use super::*;
-    use crate::LanguageModelSnapshot;
+    use crate::{LanguageModelSnapshot, Lexicon};
 
     struct CancelAfterVisit {
         cancellation: Cancellation,
@@ -569,34 +630,99 @@ mod cancellation_tests {
     }
 
     #[test]
-    fn character_work_stops_inside_traversal_after_cancellation() {
+    fn fingerprint_hits_still_require_exact_body_and_edit_identity() {
+        let config = Config::default();
+        let lexicon = Lexicon::from_tsv("# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\nword\tma\t妈\t\tunknown\t\tfixture\tma\tMIT\n").unwrap();
+        let graph = Lattice::build(&lexicon, "ma", &config).unwrap();
+        let mut result = prepared(&graph);
+        let a = Path {
+            text: "妈".into(),
+            score: 2,
+            ..Path::default()
+        };
+        let b = Path {
+            text: "马".into(),
+            score: 1,
+            ..Path::default()
+        };
+        let mut index = Fingerprints::from([(fingerprint(&a), 1), (fingerprint(&b), 1)]);
+        let mut bucket = vec![a];
+        retain_prefix(&mut bucket, b, 2, &mut result, &mut Noop, Some(&mut index));
+        assert_eq!(
+            bucket
+                .iter()
+                .map(|path| path.text.as_str())
+                .collect::<Vec<_>>(),
+            ["妈", "马"]
+        );
+        assert_eq!(result.prefix_merges, 0);
+    }
+
+    fn fixture() -> (Lexicon, LanguageModelSnapshot, Config) {
         const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let dictionary = crate::Lexicon::from_tsv(
+        let dictionary = Lexicon::from_tsv(
             "# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\nword\tma\t妈\t\tunknown\t\tfixture\tma\tMIT\nalt\tma\t马\t\tunknown\t\tfixture\tma-alt\tMIT\n",
         ).unwrap();
         let model = format!(
             "# cloudleaf-language-v1\nlexicon_sha256\t{SHA}\nsource_sha256\t{SHA}\nsource_id\tmechanical\nlicense_id\tMIT\ntokenization\tunicode-scalar-v1\nusage\tmechanical\nkind\tcharacter_bigram\ntraining_split\ttrain\nprevious\tnext\tcount\n<bos>\t妈\t10\n妈\t<eos>\t10\n"
         );
         let model = LanguageModelSnapshot::from_tsv(&model, &dictionary, SHA).unwrap();
-        let config = Config::default();
+        (dictionary, model, Config::default())
+    }
+
+    #[test]
+    fn indexed_character_prefixes_preserve_results_and_budget_accounting() {
+        let (dictionary, model, config) = fixture();
         let graph = Lattice::build(&dictionary, "mamamamama", &config).unwrap();
-        let cancellation = Cancellation::default();
-        let mut observer = CancelAfterVisit {
-            cancellation: cancellation.clone(),
-            visits: 0,
-        };
-        let result = bounded_character_pool(
-            &graph,
-            &config,
-            model.model(),
-            None,
-            &cancellation,
-            true,
-            &mut observer,
-            Some(&mut CharacterTransitions::default()),
-            None,
-        );
-        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
-        assert_eq!(observer.visits, 1);
+        for max_expansions in [15, config.max_expansions] {
+            let config = Config {
+                max_expansions,
+                beam_width: 8,
+                ..config.clone()
+            };
+            let search = |indexed| {
+                bounded_character_pool(
+                    &graph,
+                    &config,
+                    model.model(),
+                    None,
+                    &Cancellation::default(),
+                    true,
+                    &mut Noop,
+                    Some(&mut CharacterTransitions::default()),
+                    None,
+                    indexed,
+                )
+                .unwrap()
+            };
+            assert_eq!(search(false), search(true));
+        }
+    }
+
+    #[test]
+    fn character_work_stops_inside_traversal_after_cancellation() {
+        let (dictionary, model, config) = fixture();
+        let graph = Lattice::build(&dictionary, "mamamamama", &config).unwrap();
+        for indexed in [false, true] {
+            let cancellation = Cancellation::default();
+            let mut observer = CancelAfterVisit {
+                cancellation: cancellation.clone(),
+                visits: 0,
+            };
+            let result = bounded_character_pool(
+                &graph,
+                &config,
+                model.model(),
+                None,
+                &cancellation,
+                true,
+                &mut observer,
+                Some(&mut CharacterTransitions::default()),
+                None,
+                indexed,
+            );
+            assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+            assert_eq!(observer.visits, 1);
+        }
     }
 }

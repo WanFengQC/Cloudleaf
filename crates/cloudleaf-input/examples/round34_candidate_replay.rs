@@ -99,6 +99,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
             ),
             (
+                "deep-unified",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Confidence,
+                },
+            ),
+            (
+                "deep-unified-frontier",
+                ExperimentalStrategy::Realtime {
+                    character: character.clone(),
+                    rerank: LightweightRerank::Confidence,
+                },
+            ),
+            (
                 "context",
                 ExperimentalStrategy::Context {
                     character: character.clone(),
@@ -124,11 +138,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "deep-protected" => Some(DeepFusion::Protected),
                 "deep-evidence" => Some(DeepFusion::Evidence),
                 "deep-adaptive" => Some(DeepFusion::Adaptive),
+                "deep-unified" => Some(DeepFusion::Unified),
+                "deep-unified-frontier" => Some(DeepFusion::UnifiedFrontier),
                 _ => None,
             };
             if match selector {
                 Some("all") => policy.is_some(),
-                Some("round36") => policy.is_none() && !matches!(label, "stable" | "deep"),
+                Some("round36") => !matches!(
+                    label,
+                    "stable" | "deep" | "deep-protected" | "deep-evidence" | "deep-adaptive"
+                ),
+                Some("round37") => policy.is_none() && !matches!(label, "stable" | "deep"),
                 Some(mode) => mode != label,
                 None => {
                     policy.is_some()
@@ -249,6 +269,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 trace.mixed_work.expansions,
                                 trace.mixed_work.resident_high_water
                             );
+                            if policy == Some(DeepFusion::UnifiedFrontier) {
+                                println!(
+                                    "FRONTIER\t{id}\t{label}\t{:?}\t{}\t{}",
+                                    trace.frontier,
+                                    trace.frontier_work.expansions,
+                                    trace.frontier_work.resident_high_water
+                                );
+                            }
                         }
                         if output.is_publishable() {
                             let start = Instant::now();

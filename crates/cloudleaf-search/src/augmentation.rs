@@ -7,7 +7,7 @@ use crate::profiling::{Observer, Phase, Profile, SearchOperation};
 use crate::rescue::build_rescue_graph_observed;
 use crate::{
     BigramModel, Budget, Cancellation, Candidate, Config, Edge, EdgeInterpretation, Lattice,
-    Ranker, SearchResult, Statistics,
+    Method, Ranker, SearchResult, Statistics, search_graph_cancellable,
 };
 use cloudleaf_pinyin::{ChangeKind, PinyinScheme, SchemeConfig};
 use std::{cmp::Reverse, collections::BTreeMap};
@@ -156,6 +156,18 @@ pub enum DeepFusion {
     Protected,
     Evidence,
     Adaptive,
+    Unified,
+    UnifiedFrontier,
+}
+
+impl DeepFusion {
+    fn unified(self) -> bool {
+        matches!(self, Self::Unified | Self::UnifiedFrontier)
+    }
+
+    fn assisted(self) -> bool {
+        matches!(self, Self::Adaptive | Self::Unified | Self::UnifiedFrontier)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -169,6 +181,8 @@ pub struct DeepFusionDiagnostics {
     pub protected: usize,
     pub mixed: LaneStatus,
     pub mixed_work: Statistics,
+    pub frontier: LaneStatus,
+    pub frontier_work: Statistics,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -316,7 +330,7 @@ pub fn augment_candidates_realtime(
     )
 }
 
-/// 在现有帧上增加有界研究候选，普通前缀完整保留。
+/// 在现有帧上增加有界研究候选，普通候选仍可选择。
 #[allow(clippy::too_many_arguments)]
 pub fn augment_candidates_with_fusion(
     graph: &Lattice<'_>,
@@ -329,8 +343,35 @@ pub fn augment_candidates_with_fusion(
     display_limit: usize,
     cancellation: &Cancellation,
 ) -> Augmentation {
+    augment_fusion_observed(
+        graph,
+        ordinary,
+        config,
+        scheme,
+        lexical_model,
+        character_model,
+        policy,
+        display_limit,
+        cancellation,
+        &mut [Noop, Noop, Noop],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn augment_fusion_observed<O: Observer>(
+    graph: &Lattice<'_>,
+    ordinary: &SearchResult,
+    config: &Config,
+    scheme: &SchemeConfig,
+    lexical_model: &BigramModel,
+    character_model: &BigramModel,
+    policy: DeepFusion,
+    display_limit: usize,
+    cancellation: &Cancellation,
+    observers: &mut [O; 3],
+) -> Augmentation {
     let limit = display_limit.min(config.output_k.saturating_mul(2)).min(50);
-    let mode = if policy == DeepFusion::Adaptive {
+    let mode = if policy.assisted() {
         AugmentationMode::Combined
     } else {
         AugmentationMode::Context
@@ -344,7 +385,7 @@ pub fn augment_candidates_with_fusion(
         Some(character_model),
         mode,
         cancellation,
-        &mut [Noop, Noop, Noop],
+        observers,
         Some(&mut CharacterTransitions::default()),
         Some(ResearchFusion { policy, limit }),
     )
@@ -355,6 +396,45 @@ pub struct AugmentationProfile {
     pub context: Profile,
     pub assisted: Profile,
     pub fusion: Profile,
+}
+
+/// 使用与无插桩研究融合相同的预算与搜索，仅供单独测量阶段和工作量。
+#[allow(clippy::too_many_arguments)]
+pub fn profile_augmentation_with_fusion(
+    graph: &Lattice<'_>,
+    ordinary: &SearchResult,
+    config: &Config,
+    scheme: &SchemeConfig,
+    lexical_model: &BigramModel,
+    character_model: &BigramModel,
+    policy: DeepFusion,
+    display_limit: usize,
+    cancellation: &Cancellation,
+) -> (Augmentation, AugmentationProfile) {
+    let mut profiles = std::array::from_fn(|_| Profile::default());
+    let result = augment_fusion_observed(
+        graph,
+        ordinary,
+        config,
+        scheme,
+        lexical_model,
+        character_model,
+        policy,
+        display_limit,
+        cancellation,
+        &mut profiles,
+    );
+    (result, profiles.into())
+}
+
+impl From<[Profile; 3]> for AugmentationProfile {
+    fn from([context, assisted, fusion]: [Profile; 3]) -> Self {
+        Self {
+            context,
+            assisted,
+            fusion,
+        }
+    }
 }
 
 /// 独立采集各通道的实际工作；内部阶段与各自的总时长存在嵌套。
@@ -385,15 +465,7 @@ pub fn profile_augmentation(
         transitions.as_mut(),
         None,
     );
-    let [context, assisted, fusion] = profiles;
-    (
-        result,
-        AugmentationProfile {
-            context,
-            assisted,
-            fusion,
-        },
-    )
+    (result, profiles.into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -447,6 +519,8 @@ fn augment_observed<O: Observer>(
         return result;
     }
     let research_mixed = fusion.is_some_and(|value| value.policy != DeepFusion::Protected);
+    let unified = fusion.is_some_and(|value| value.policy.unified());
+    let exact = fusion.is_some_and(|value| value.policy == DeepFusion::UnifiedFrontier);
     // 预算保留和运行计数覆盖各来源入组、证据扫描与最终投影。
     let fusion_reservation = if fusion.is_some() {
         8 * (2 * config.context_pool + config.output_k + 2 * ASSISTED_SLOTS + display_limit)
@@ -464,8 +538,9 @@ fn augment_observed<O: Observer>(
         ..config.clone()
     };
     let mut characters = Vec::new();
+    let mut research = fusion.map(|_| DeepFusionDiagnostics::default());
     if mode.uses_context() {
-        let context_config = Config {
+        let mut context_config = Config {
             output_k: config.context_pool.min(50),
             beam_width: config.beam_width.min(256),
             max_expansions: remaining.max_expansions.min(CONTEXT_EXPANSIONS),
@@ -475,37 +550,62 @@ fn augment_observed<O: Observer>(
         result.context = if let Some(status) = no_capacity(&context_config) {
             status
         } else if let Some(model) = character_model {
-            match bounded_character_pool(
-                graph,
-                &context_config,
-                model,
-                None,
-                cancellation,
-                true,
-                &mut observers[0],
-                transitions.as_deref_mut(),
-                None,
-            ) {
-                Ok(pool) => {
-                    remaining.max_expansions -= pool.work.expansions;
-                    result.prefix_merges = pool.prefix_merges;
-                    result.unreachable_extensions = pool.unreachable_extensions;
-                    result.width_cutoff_rejections = pool.width_cutoff_rejections;
-                    result.context_work = pool.work;
-                    if cancellation.is_cancelled() {
-                        LaneStatus::Cancelled
-                    } else if let Some(budget) = result.context_work.budget {
-                        LaneStatus::BudgetExhausted(budget)
-                    } else {
-                        characters = pool.candidates;
-                        if pool.complete_for_score {
-                            LaneStatus::Complete
+            if exact {
+                let config = Config {
+                    method: Method::ExactDag,
+                    ranker: Ranker::CharacterBigram,
+                    max_resident_paths: remaining.max_resident_paths,
+                    ..context_config.clone()
+                };
+                let trace = research.as_mut().expect("精确前沿仅用于研究融合");
+                let (status, work, completed) =
+                    exact_character_frontier(graph, &config, model, cancellation);
+                remaining.max_expansions -= work.expansions;
+                context_config.max_expansions -= work.expansions;
+                trace.frontier = status;
+                trace.frontier_work = work;
+                characters = completed;
+            }
+            if !characters.is_empty() {
+                LaneStatus::Complete
+            } else if cancellation.is_cancelled() {
+                LaneStatus::Cancelled
+            } else if let Some(status) = no_capacity(&context_config) {
+                status
+            } else {
+                match bounded_character_pool(
+                    graph,
+                    &context_config,
+                    model,
+                    None,
+                    cancellation,
+                    true,
+                    &mut observers[0],
+                    transitions.as_deref_mut(),
+                    None,
+                    unified,
+                ) {
+                    Ok(pool) => {
+                        remaining.max_expansions -= pool.work.expansions;
+                        result.prefix_merges = pool.prefix_merges;
+                        result.unreachable_extensions = pool.unreachable_extensions;
+                        result.width_cutoff_rejections = pool.width_cutoff_rejections;
+                        result.context_work = pool.work;
+                        if cancellation.is_cancelled() {
+                            LaneStatus::Cancelled
+                        } else if let Some(budget) = result.context_work.budget {
+                            LaneStatus::BudgetExhausted(budget)
                         } else {
-                            LaneStatus::Approximate
+                            characters = pool.candidates;
+                            if pool.complete_for_score {
+                                LaneStatus::Complete
+                            } else {
+                                LaneStatus::Approximate
+                            }
                         }
                     }
+                    Err(_) => LaneStatus::Unavailable,
                 }
-                Err(_) => LaneStatus::Unavailable,
             }
         } else {
             LaneStatus::Unavailable
@@ -531,7 +631,7 @@ fn augment_observed<O: Observer>(
                 .min(EXPERIMENT_RESIDENT),
             ..remaining.clone()
         };
-        let mut trace = DeepFusionDiagnostics::default();
+        let trace = research.as_mut().expect("混合通道仅用于研究融合");
         trace.mixed = if let Some(status) = no_capacity(&mixed_config) {
             status
         } else {
@@ -545,6 +645,7 @@ fn augment_observed<O: Observer>(
                 &mut observers[0],
                 transitions,
                 Some(lexical),
+                unified,
             ) {
                 Ok(pool) => {
                     trace.mixed_work = pool.work;
@@ -564,10 +665,8 @@ fn augment_observed<O: Observer>(
                 Err(_) => LaneStatus::Unavailable,
             }
         };
-        result.research_fusion = Some(trace);
-    } else if fusion.is_some() {
-        result.research_fusion = Some(DeepFusionDiagnostics::default());
     }
+    result.research_fusion = research;
 
     let mut rescued = Vec::new();
     if mode.uses_assisted() {
@@ -589,7 +688,7 @@ fn augment_observed<O: Observer>(
             scheme,
             lexical_model,
             character_model.filter(|model| {
-                fusion.is_some_and(|v| v.policy == DeepFusion::Adaptive)
+                fusion.is_some_and(|v| v.policy.assisted())
                     && model.has_character_transitions()
                     && model.is_compatible_lexicon(graph.lexicon)
             }),
@@ -610,11 +709,12 @@ fn augment_observed<O: Observer>(
         + result.width_cutoff_rejections
         + result.assisted_work.beam_pruned;
     if let Some(trace) = &result.research_fusion {
-        result.work.expansions += trace.mixed_work.expansions;
-        result.work.beam_pruned += trace.mixed_work.beam_pruned;
+        result.work.expansions += trace.frontier_work.expansions + trace.mixed_work.expansions;
+        result.work.beam_pruned += trace.frontier_work.beam_pruned + trace.mixed_work.beam_pruned;
         result.work.resident_high_water = result
             .work
             .resident_high_water
+            .max(base_resident + trace.frontier_work.resident_high_water)
             .max(base_resident + characters.len() + trace.mixed_work.resident_high_water)
             .max(
                 base_resident
@@ -662,6 +762,41 @@ fn augment_observed<O: Observer>(
     observers[2].stop(Phase::CandidateFusion, stamp);
     result.work.expansions += result.fusion_work;
     result
+}
+
+fn exact_character_frontier(
+    graph: &Lattice<'_>,
+    config: &Config,
+    model: &BigramModel,
+    cancellation: &Cancellation,
+) -> (LaneStatus, Statistics, Vec<Candidate>) {
+    match search_graph_cancellable(
+        graph.lexicon,
+        graph,
+        config,
+        Some(model),
+        None,
+        cancellation,
+    ) {
+        Ok(result) if result.guaranteed => {
+            (LaneStatus::Complete, result.statistics, result.candidates)
+        }
+        Ok(result) => {
+            let status = result
+                .statistics
+                .budget
+                .map_or(LaneStatus::Unavailable, LaneStatus::BudgetExhausted);
+            (status, result.statistics, Vec::new())
+        }
+        Err(error) => {
+            let status = if error.kind == crate::ErrorKind::Cancelled {
+                LaneStatus::Cancelled
+            } else {
+                LaneStatus::Unavailable
+            };
+            (status, Statistics::default(), Vec::new())
+        }
+    }
 }
 
 impl Augmentation {
@@ -1048,6 +1183,7 @@ fn fuse<O: Observer>(
 
 #[derive(Clone, Copy, Default)]
 struct ResearchRow {
+    ordinary: Option<usize>,
     pure: Option<usize>,
     mixed: Option<usize>,
     rescue: Option<usize>,
@@ -1144,7 +1280,9 @@ fn fuse_research<O: Observer>(
             let strong_word = candidate.features.lexical_observed * 2 > candidate.features.words;
             // 一档来源共识会使该来源实际占据更多席位，平局仍确定。
             let gain = match fusion.policy {
-                DeepFusion::Adaptive => usize::from(agreement) + usize::from(strong_word),
+                DeepFusion::Adaptive | DeepFusion::Unified | DeepFusion::UnifiedFrontier => {
+                    usize::from(agreement) + usize::from(strong_word)
+                }
                 _ => 0,
             };
             let key = (
@@ -1173,4 +1311,66 @@ fn fuse_research<O: Observer>(
     if result.candidates.len() == ordinary.len() {
         result.candidates.clear();
     }
+    if fusion.policy.unified() && !result.candidates.is_empty() {
+        rank_research(ordinary, pure, mixed, rescued, result, observer);
+    }
+}
+
+fn rank_research<O: Observer>(
+    ordinary: &[Candidate],
+    pure: &[Candidate],
+    mixed: &[Candidate],
+    rescued: &[AugmentedCandidate],
+    result: &mut Augmentation,
+    observer: &mut O,
+) {
+    let mut evidence = BTreeMap::<&str, ResearchRow>::new();
+    for (rank, candidate) in ordinary.iter().enumerate() {
+        evidence.entry(&candidate.text).or_default().ordinary = Some(rank);
+    }
+    for (rank, candidate) in pure.iter().enumerate() {
+        evidence.entry(&candidate.text).or_default().pure = Some(rank);
+    }
+    for (rank, candidate) in mixed.iter().enumerate() {
+        evidence.entry(&candidate.text).or_default().mixed = Some(rank);
+    }
+    for (rank, candidate) in rescued.iter().enumerate() {
+        evidence
+            .entry(&candidate.candidate.text)
+            .or_default()
+            .rescue
+            .get_or_insert(rank);
+    }
+    let probes = ordinary.len() + pure.len() + mixed.len() + rescued.len();
+    result.fusion_work += probes + result.candidates.len();
+    observer.count(SearchOperation::FusionBodyProbes, probes);
+    result.candidates.sort_by_cached_key(|entry| {
+        let support = &evidence[entry.candidate.text.as_str()];
+        let feature = &entry.candidate.features;
+        let mut cost = feature.interpretation_cost;
+        // 一个纠错路径只有得到两种评分对同一正文的支持时，才参与靠前展示。
+        if cost.edits == 1
+            && !entry.sources.contains(&CandidateSource::Lexical)
+            && support.pure.is_some()
+            && support.mixed.is_some()
+            && feature.character_unknown == 0
+        {
+            cost.edits = 0;
+        }
+        let rank_score =
+            |rank: Option<usize>, weight: usize| rank.map_or(0, |rank| weight * 1024 / (8 + rank));
+        let character = rank_score(support.pure, 8);
+        let word_character = rank_score(support.mixed, 6);
+        // 字符和词字符共用底模。同一正文的次强支持只作小幅加成。
+        let score = character.max(word_character)
+            + character.min(word_character) / 4
+            + rank_score(support.ordinary, 3)
+            + rank_score(support.rescue, 2);
+        (
+            support.ordinary != Some(0),
+            cost,
+            Reverse(feature.user_preference_units),
+            Reverse(score),
+        )
+    });
 }

@@ -48,11 +48,18 @@ impl LocalMarian {
         sha256: String,
         threads: usize,
         notices: SyncSender<Notice>,
-    ) -> Result<Self, TranslationError> {
+    ) -> Result<Self, IpcError> {
+        let pool = MarianComputePool::for_worker(threads).map_err(|error| {
+            if error == TranslationError::InvalidConfig {
+                IpcError::InvalidConfiguration
+            } else {
+                wire_error(error)
+            }
+        })?;
         Ok(Self {
             catalog,
             sha256,
-            pool: MarianComputePool::new(threads)?,
+            pool,
             notices,
             loaded: Mutex::new(None),
         })

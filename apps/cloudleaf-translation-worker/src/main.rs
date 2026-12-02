@@ -42,7 +42,6 @@ impl Settings {
             || sha_key != "--sha256"
             || threads_key != "--threads"
             || !valid_sha256(&sha256)
-            || std::env::var("RAYON_NUM_THREADS").ok().as_deref() != threads.to_str()
         {
             return None;
         }
@@ -162,8 +161,7 @@ impl Worker {
             settings.sha256.clone(),
             settings.threads.count(),
             notice_sender,
-        )
-        .map_err(wire_error)?;
+        )?;
         registry
             .register(
                 Arc::new(provider),

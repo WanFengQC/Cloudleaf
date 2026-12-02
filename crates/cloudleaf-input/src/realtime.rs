@@ -152,15 +152,19 @@ impl DeepCandidateRequest {
             Some(DeepFusion::Protected) => "cloudleaf-deep-protected-v1",
             Some(DeepFusion::Evidence) => "cloudleaf-deep-evidence-v1",
             Some(DeepFusion::Adaptive) => "cloudleaf-deep-adaptive-v1",
+            Some(DeepFusion::Unified) => "cloudleaf-deep-unified-v1",
+            Some(DeepFusion::UnifiedFrontier) => "cloudleaf-deep-unified-frontier-v1",
         };
         let publish = matches!(
             augmented.context,
             LaneStatus::Complete | LaneStatus::Approximate
-        ) || (fusion == Some(DeepFusion::Adaptive)
-            && matches!(
-                augmented.assisted,
-                LaneStatus::Complete | LaneStatus::Approximate
-            ));
+        ) || (matches!(
+            fusion,
+            Some(DeepFusion::Adaptive | DeepFusion::Unified | DeepFusion::UnifiedFrontier)
+        ) && matches!(
+            augmented.assisted,
+            LaneStatus::Complete | LaneStatus::Approximate
+        ));
         let fusion_diagnostic = augmented.research_fusion.clone();
         let (candidates, paths) = project_augmentation(
             &binding.snapshot,

@@ -1,3 +1,4 @@
+use crate::beam::{self, BeamTokens};
 use crate::manager::{
     ModelState, VerifiedCatalog, VerifiedModel, read_json, verify_catalog, verify_catalog_direction,
 };
@@ -22,7 +23,10 @@ pub const MAX_OUTPUT_TOKENS: usize = 256;
 pub const COMPUTE_THREADS: usize = 4;
 
 #[derive(Clone)]
-pub struct MarianComputePool(Arc<ThreadPool>);
+pub struct MarianComputePool {
+    pool: Arc<ThreadPool>,
+    worker_limit: Option<usize>,
+}
 
 impl MarianComputePool {
     pub fn new(compute_threads: usize) -> Result<Self, TranslationError> {
@@ -37,7 +41,35 @@ impl MarianComputePool {
         if pool.current_num_threads() != compute_threads {
             return Err(TranslationError::ModelLoadFailed);
         }
-        Ok(Self(Arc::new(pool)))
+        Ok(Self {
+            pool: Arc::new(pool),
+            worker_limit: None,
+        })
+    }
+
+    /// 锁定的 Candle CPU GEMM 读环境取计算线程数，实际工作由本地 Rayon 池承载。
+    pub fn for_worker(compute_threads: usize) -> Result<Self, TranslationError> {
+        let mut worker = Self::new(compute_threads)?;
+        worker.worker_limit = Some(compute_threads);
+        worker.install(|| Ok(()))?;
+        Ok(worker)
+    }
+
+    fn install<T: Send>(
+        &self,
+        run: impl FnOnce() -> Result<T, TranslationError> + Send,
+    ) -> Result<T, TranslationError> {
+        self.pool.install(|| {
+            if let Some(expected) = self.worker_limit
+                && (candle_core::utils::has_mkl()
+                    || candle_core::utils::has_accelerate()
+                    || candle_core::utils::get_num_threads() != expected
+                    || rayon::current_num_threads() != expected)
+            {
+                return Err(TranslationError::InvalidConfig);
+            }
+            run()
+        })
     }
 }
 
@@ -145,8 +177,30 @@ pub struct InferenceStats {
     pub generated_steps: usize,
     pub output_truncated: bool,
     pub decoding: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beam_evaluations: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence_log_probability: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_score: Option<f64>,
     pub compute_threads: usize,
     pub resident_models: usize,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MarianDecoding {
+    #[default]
+    Greedy,
+    BeamTwoLengthV1,
+}
+
+impl MarianDecoding {
+    fn identity(self) -> &'static str {
+        match self {
+            Self::Greedy => "greedy-pad-suppressed",
+            Self::BeamTwoLengthV1 => "beam-2-length-v1",
+        }
+    }
 }
 
 struct LoadedModel {
@@ -243,7 +297,7 @@ impl MarianProvider {
         progress(ModelState::Ready);
         let pool = pool().inspect_err(|_| progress(ModelState::Failed))?;
         progress(ModelState::Loading);
-        let models = pool.0.install(|| {
+        let models = pool.install(|| {
             verified
                 .models
                 .into_iter()
@@ -276,6 +330,16 @@ impl MarianProvider {
         request: &TranslationRequest,
         cancellation: &TranslationCancellation,
     ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
+        self.translate_observed_with(request, cancellation, MarianDecoding::Greedy)
+    }
+
+    /// 研究解码保留相同的词表、权重和原始译文机制。默认 Worker 走原贪心路径。
+    pub fn translate_observed_with(
+        &self,
+        request: &TranslationRequest,
+        cancellation: &TranslationCancellation,
+        decoding: MarianDecoding,
+    ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
         request.validate(16 * 1024)?;
         cancellation.check()?;
         let mut models = self.models.try_lock().map_err(|error| match error {
@@ -287,7 +351,7 @@ impl MarianProvider {
             .iter_mut()
             .find(|model| model.direction == request.direction)
             .ok_or(TranslationError::UnsupportedLanguagePair)?;
-        self.pool.0.install(|| {
+        self.pool.install(|| {
             model.model.reset_kv_cache();
             let result = infer(
                 model,
@@ -295,6 +359,7 @@ impl MarianProvider {
                 cancellation,
                 &self.catalog_sha256,
                 resident_models,
+                decoding,
             );
             model.model.reset_kv_cache();
             result
@@ -386,6 +451,7 @@ fn infer(
     cancellation: &TranslationCancellation,
     catalog_sha256: &str,
     resident_models: usize,
+    decoding: MarianDecoding,
 ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
     let started = Instant::now();
     let encoded = model.tokenizer.encode(&request.text)?;
@@ -405,43 +471,31 @@ fn infer(
     let encoder_ns = encoder_started.elapsed().as_nanos() as u64;
     cancellation.check()?;
     let decoder_started = Instant::now();
-    let mut previous = model.config.decoder_start_token_id;
-    let mut output = Vec::new();
-    let mut terminated = false;
-    let mut steps = 0;
-    for position in 0..MAX_OUTPUT_TOKENS {
-        cancellation.check()?;
-        let input = Tensor::new(&[previous], &Device::Cpu)
-            .and_then(|tensor| tensor.unsqueeze(0))
-            .map_err(|_| TranslationError::InternalError)?;
-        let logits = model
-            .model
-            .decode(&input, &encoder, position)
-            .and_then(|tensor| tensor.squeeze(0))
-            .and_then(|tensor| tensor.get(0))
-            .and_then(|tensor| tensor.to_vec1::<f32>())
-            .map_err(|_| TranslationError::InternalError)?;
-        cancellation.check()?;
-        let next = logits
-            .iter()
-            .enumerate()
-            .filter(|(id, value)| *id != model.config.pad_token_id as usize && value.is_finite())
-            .max_by(|(left_id, left), (right_id, right)| {
-                left.total_cmp(right).then_with(|| right_id.cmp(left_id))
-            })
-            .map(|(id, _)| id as u32)
-            .ok_or(TranslationError::InvalidResponse)?;
-        steps += 1;
-        if next == model.config.eos_token_id {
-            terminated = true;
-            break;
+    let (output, beam) = match decoding {
+        MarianDecoding::Greedy => (greedy(model, &encoder, cancellation)?, None),
+        MarianDecoding::BeamTwoLengthV1 => {
+            // Candle 的模型克隆共享权重张量；各活跃候选持有独立的 KV 缓存状态。
+            let result = beam::decode(
+                model.model.clone(),
+                BeamTokens {
+                    start: model.config.decoder_start_token_id,
+                    eos: model.config.eos_token_id,
+                    pad: model.config.pad_token_id,
+                    limit: MAX_OUTPUT_TOKENS,
+                },
+                cancellation,
+                |branch, previous, position| decoder_logits(branch, &encoder, previous, position),
+            )?;
+            (
+                result.tokens,
+                Some((
+                    result.evaluations,
+                    result.log_probability,
+                    result.length_score,
+                )),
+            )
         }
-        output.push(next);
-        previous = next;
-    }
-    if !terminated {
-        return Err(TranslationError::ResponseTooLarge);
-    }
+    };
     let decoder_ns = decoder_started.elapsed().as_nanos() as u64;
     let translated_text = model.tokenizer.decode(&output)?;
     cancellation.check()?;
@@ -469,13 +523,62 @@ fn infer(
             decoder_ns,
             input_tokens: encoded.ids.len(),
             output_tokens: output.len(),
-            generated_steps: steps,
+            generated_steps: output.len() + 1,
             output_truncated: false,
-            decoding: "greedy-pad-suppressed".to_owned(),
+            decoding: decoding.identity().to_owned(),
+            beam_evaluations: beam.map(|result| result.0),
+            sequence_log_probability: beam.map(|result| result.1),
+            length_score: beam.map(|result| result.2),
             compute_threads: rayon::current_num_threads(),
             resident_models,
         },
     ))
+}
+
+fn decoder_logits(
+    model: &mut MTModel,
+    encoder: &Tensor,
+    previous: u32,
+    position: usize,
+) -> Result<Vec<f32>, TranslationError> {
+    let input = Tensor::new(&[previous], &Device::Cpu)
+        .and_then(|tensor| tensor.unsqueeze(0))
+        .map_err(|_| TranslationError::InternalError)?;
+    model
+        .decode(&input, encoder, position)
+        .and_then(|tensor| tensor.squeeze(0))
+        .and_then(|tensor| tensor.get(0))
+        .and_then(|tensor| tensor.to_vec1::<f32>())
+        .map_err(|_| TranslationError::InternalError)
+}
+
+fn greedy(
+    model: &mut LoadedModel,
+    encoder: &Tensor,
+    cancellation: &TranslationCancellation,
+) -> Result<Vec<u32>, TranslationError> {
+    let mut previous = model.config.decoder_start_token_id;
+    let mut output = Vec::new();
+    for position in 0..MAX_OUTPUT_TOKENS {
+        cancellation.check()?;
+        let logits = decoder_logits(&mut model.model, encoder, previous, position)?;
+        cancellation.check()?;
+        let next = logits
+            .iter()
+            .enumerate()
+            .filter(|(id, value)| *id != model.config.pad_token_id as usize && value.is_finite())
+            .max_by(|(left_id, left), (right_id, right)| {
+                left.total_cmp(right).then_with(|| right_id.cmp(left_id))
+            })
+            .map(|(id, _)| id as u32)
+            .ok_or(TranslationError::InvalidResponse)?;
+        if next == model.config.eos_token_id {
+            return Ok(output);
+        }
+        output.push(next);
+        previous = next;
+    }
+    Err(TranslationError::ResponseTooLarge)
 }
 
 #[derive(Deserialize)]
@@ -545,14 +648,14 @@ mod resource_tests {
         for count in [1, 2, 4] {
             let pool = MarianComputePool::new(count).unwrap();
             let identify = |pool: &MarianComputePool| {
-                pool.0.broadcast(|worker| {
+                pool.pool.broadcast(|worker| {
                     let handle = std::thread::current();
                     (handle.id(), worker.index(), rayon::current_num_threads())
                 })
             };
             let before = identify(&pool);
             let load_handle = pool.clone();
-            let output = load_handle.0.install(|| {
+            let output = load_handle.pool.install(|| {
                 assert_eq!(rayon::current_num_threads(), count);
                 let matrix = Tensor::ones((256, 256), DType::F32, &Device::Cpu).unwrap();
                 matrix.matmul(&matrix).unwrap().to_vec2::<f32>().unwrap()

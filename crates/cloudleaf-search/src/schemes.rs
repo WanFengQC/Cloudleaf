@@ -1,5 +1,6 @@
 //! 输入音节图与既有词典Trie相交，不枚举完整拼音字符串或复制中文词库。
 use crate::lexicon::SyllableBoundaries;
+use crate::transition_cache::TransitionKey;
 use crate::{Budget, Config, Edge, ErrorKind, Lattice, Lexicon, MatchKind, SearchError};
 use cloudleaf_pinyin::{
     BaseMatch, ChangeKind, PhoneticArc, PhoneticHypotheses, PinyinScheme, SchemeConfig, interpret,
@@ -9,6 +10,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::OnceLock;
+
+mod intersection_cache;
+pub use intersection_cache::{IntersectionCache, IntersectionCacheStatistics, IntersectionMode};
 
 const MAX_WORD_ARCS: usize = 16;
 // 搜索配置限制归一键数为 512；第 513 位是最后一个合法终点。
@@ -131,6 +135,7 @@ pub struct SchemeGraphDiagnostics {
     pub first_rejected_start: Option<usize>,
     pub published_before_cap: usize,
     pub buffered_before_cap: usize,
+    pub replayed_work: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -393,6 +398,76 @@ impl AdmissionTable {
         outcome
     }
 
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn propose<const DIAGNOSTICS: bool>(
+        &mut self,
+        start: usize,
+        key: WordKey,
+        value: WordTrace,
+        admission: SchemeAdmission,
+        budget: &mut Option<Budget>,
+        diagnostics: &mut SchemeGraphDiagnostics,
+        first_seen: &mut Option<BTreeMap<WordKey, WordTrace>>,
+    ) -> bool {
+        if let Some(first_seen) = first_seen {
+            match first_seen.entry(key) {
+                Entry::Occupied(mut old) => {
+                    diagnostics.duplicate_edges += 1;
+                    if value < *old.get() {
+                        diagnostics.better_representatives += 1;
+                        old.insert(value);
+                    }
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+            }
+        }
+        if DIAGNOSTICS {
+            diagnostics.edge_dedup_probes += 1;
+        }
+        if let Some(&previous) = self.buckets[start].rows.get(&key) {
+            if value < previous {
+                if DIAGNOSTICS {
+                    diagnostics.edge_updates += 1;
+                }
+                self.set(start, key, value);
+            }
+            return true;
+        }
+        if self.occupied == self.capacity {
+            if DIAGNOSTICS && diagnostics.first_rejected_start.is_none() {
+                let buffered = self.buckets[start].rows.len();
+                diagnostics.first_rejected_start = Some(start);
+                diagnostics.published_before_cap = self.occupied - buffered;
+                diagnostics.buffered_before_cap = buffered;
+            }
+            *budget = Some(Budget::GraphEdges);
+            if admission == SchemeAdmission::Forward {
+                return false;
+            }
+        }
+        if DIAGNOSTICS && self.occupied == self.capacity {
+            diagnostics.cap_proposals += 1;
+            if self.priority.is_none() {
+                diagnostics.initial_rank_entries = self.occupied;
+            }
+        }
+        let outcome = self.admit(start, key, value);
+        if DIAGNOSTICS {
+            match outcome {
+                AdmissionOutcome::Added => {}
+                AdmissionOutcome::Replaced => diagnostics.cap_evictions += 1,
+                AdmissionOutcome::Rejected => diagnostics.cap_rejections += 1,
+            }
+        }
+        if admission == SchemeAdmission::ReachableSuffix {
+            self.suffix[start] |= self.suffix[key.0];
+        }
+        true
+    }
+
     fn retained_suffix(&self) -> SuffixReachability {
         let mut retained = SuffixReachability::default();
         retained.insert(self.buckets.len());
@@ -436,7 +511,9 @@ impl<'a> Lattice<'a> {
         config: &Config,
         scheme: &SchemeConfig,
     ) -> Result<Self, SearchError> {
-        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, None, None)
+        Self::build_with_scheme_controlled::<false, false>(
+            lexicon, raw, config, scheme, None, None, None,
+        )
     }
 
     pub fn build_with_scheme_cached(
@@ -446,7 +523,15 @@ impl<'a> Lattice<'a> {
         scheme: &SchemeConfig,
         cache: &mut crate::TransitionCache,
     ) -> Result<Self, SearchError> {
-        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, Some(cache), None)
+        Self::build_with_scheme_controlled::<false, false>(
+            lexicon,
+            raw,
+            config,
+            scheme,
+            Some(cache),
+            None,
+            None,
+        )
     }
 
     /// 显式研究入口，仅复用拼音弧，词格和搜索仍使用当前输入重建。
@@ -458,18 +543,69 @@ impl<'a> Lattice<'a> {
         transitions: Option<&mut crate::TransitionCache>,
         prefix: &mut cloudleaf_pinyin::PrefixInterpretationCache,
     ) -> Result<Self, SearchError> {
-        Self::build_with_scheme_controlled(lexicon, raw, config, scheme, transitions, Some(prefix))
+        Self::build_with_scheme_controlled::<false, false>(
+            lexicon,
+            raw,
+            config,
+            scheme,
+            transitions,
+            Some(prefix),
+            None,
+        )
     }
 
-    fn build_with_scheme_controlled(
+    /// 显式研究入口，按现有预算重建准入和后缀；会话负责管理缓存生命周期。
+    pub fn build_with_scheme_intersection(
+        lexicon: &'a Lexicon,
+        raw: &str,
+        config: &Config,
+        scheme: &SchemeConfig,
+        intersection: &mut IntersectionCache,
+        prefix: Option<&mut cloudleaf_pinyin::PrefixInterpretationCache>,
+    ) -> Result<Self, SearchError> {
+        Self::build_with_scheme_controlled::<true, false>(
+            lexicon,
+            raw,
+            config,
+            scheme,
+            None,
+            prefix,
+            Some(intersection),
+        )
+    }
+
+    /// 离线比较入口，仅此处收集词格阶段的物理操作诊断。
+    pub fn build_with_scheme_intersection_profiled(
+        lexicon: &'a Lexicon,
+        raw: &str,
+        config: &Config,
+        scheme: &SchemeConfig,
+        intersection: &mut IntersectionCache,
+    ) -> Result<Self, SearchError> {
+        Self::build_with_scheme_controlled::<true, true>(
+            lexicon,
+            raw,
+            config,
+            scheme,
+            None,
+            None,
+            Some(intersection),
+        )
+    }
+
+    fn build_with_scheme_controlled<const RESEARCH: bool, const DIAGNOSTICS: bool>(
         lexicon: &'a Lexicon,
         raw: &str,
         config: &Config,
         scheme: &SchemeConfig,
         cache: Option<&mut crate::TransitionCache>,
         prefix: Option<&mut cloudleaf_pinyin::PrefixInterpretationCache>,
+        intersection: Option<&mut IntersectionCache>,
     ) -> Result<Self, SearchError> {
         if scheme.is_default() {
+            if let Some(cache) = intersection {
+                cache.clear();
+            }
             return Self::build(lexicon, raw, config);
         }
         config.validate()?;
@@ -484,7 +620,7 @@ impl<'a> Lattice<'a> {
             None => interpret(raw, scheme),
         }
         .map_err(|_| SearchError::new(ErrorKind::InvalidInput, "输入方案配置或按键无效"))?;
-        Self::from_phonetic_controlled::<false>(
+        Self::from_phonetic_controlled::<DIAGNOSTICS, RESEARCH>(
             lexicon,
             raw,
             config,
@@ -492,6 +628,7 @@ impl<'a> Lattice<'a> {
             hypotheses,
             cache,
             SchemeAdmission::for_scheme(scheme),
+            intersection,
         )
     }
 
@@ -503,12 +640,13 @@ impl<'a> Lattice<'a> {
         hypotheses: PhoneticHypotheses,
         admission: SchemeAdmission,
     ) -> Result<Self, SearchError> {
-        Self::from_phonetic_controlled::<true>(
-            lexicon, raw, config, scheme, hypotheses, None, admission,
+        Self::from_phonetic_controlled::<true, false>(
+            lexicon, raw, config, scheme, hypotheses, None, admission, None,
         )
     }
 
-    fn from_phonetic_controlled<const DIAGNOSTICS: bool>(
+    #[allow(clippy::too_many_arguments)]
+    fn from_phonetic_controlled<const DIAGNOSTICS: bool, const RESEARCH: bool>(
         lexicon: &'a Lexicon,
         raw: &str,
         config: &Config,
@@ -516,6 +654,7 @@ impl<'a> Lattice<'a> {
         hypotheses: PhoneticHypotheses,
         mut cache: Option<&mut crate::TransitionCache>,
         admission: SchemeAdmission,
+        mut intersection: Option<&mut IntersectionCache>,
     ) -> Result<Self, SearchError> {
         if hypotheses.keys.len() > config.max_letters {
             return Err(SearchError::new(
@@ -525,6 +664,9 @@ impl<'a> Lattice<'a> {
         }
         if let Some(cache) = cache.as_mut() {
             cache.bind(lexicon);
+        }
+        if let Some(cache) = intersection.as_mut() {
+            cache.begin(lexicon, raw, config, scheme, admission);
         }
         let max_edits = scheme.correction.as_ref().map_or(0, |c| c.max_edit_cost);
         let mut graph = Self {
@@ -555,6 +697,9 @@ impl<'a> Lattice<'a> {
         };
         graph.outgoing = vec![Vec::new(); graph.letters.len() + 1];
         if graph.budget.is_some() || graph.waiting {
+            if let Some(cache) = intersection {
+                cache.finish(false);
+            }
             return Ok(graph);
         }
         // 解释器已按起点排序，连续的音节弧可用一对偏移定位。
@@ -570,6 +715,15 @@ impl<'a> Lattice<'a> {
             .iter()
             .map(InterpretationCost::arc)
             .collect();
+        let arc_keys: Vec<_> = if RESEARCH {
+            hypotheses
+                .arcs
+                .iter()
+                .map(|arc| TransitionKey::new(&arc.syllable))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut visits = 0;
         let mut diagnostics = SchemeGraphDiagnostics::default();
         // 相交预算独立于搜索展开，原搜索上限不因方案扩展而增加。
@@ -585,6 +739,39 @@ impl<'a> Lattice<'a> {
                 index
             };
             unfinished = Some(start);
+            let mut first_seen = DIAGNOSTICS.then(BTreeMap::<WordKey, WordTrace>::new);
+            if RESEARCH {
+                let cache = intersection.as_mut().unwrap();
+                if let Some(trace) = cache.replay(start, max_states.saturating_sub(visits)) {
+                    for i in trace.start..trace.end {
+                        let (key, value) = cache.proposal(i);
+                        let traversable = table.propose::<DIAGNOSTICS>(
+                            start,
+                            key,
+                            value,
+                            admission,
+                            &mut graph.budget,
+                            &mut diagnostics,
+                            &mut first_seen,
+                        );
+                        debug_assert!(traversable, "仅逆序方案可回放完整起点");
+                    }
+                    visits += trace.work;
+                    if DIAGNOSTICS {
+                        diagnostics.replayed_work += trace.work;
+                    }
+                    cache.reuse(start, trace);
+                    unfinished = None;
+                    continue;
+                }
+            }
+            let before_start = visits;
+            let mut last_visited = start;
+            let (record_offset, mut record) = if RESEARCH {
+                intersection.as_mut().unwrap().record_start(start)
+            } else {
+                (0, false)
+            };
             pending.clear();
             pending.push(IntersectionState {
                 node: 0,
@@ -595,8 +782,10 @@ impl<'a> Lattice<'a> {
                 cost: InterpretationCost::default(),
             });
             let mut seen = BTreeMap::new();
-            let mut first_seen = DIAGNOSTICS.then(BTreeMap::<WordKey, WordTrace>::new);
             'intersection: while let Some(state) = pending.pop() {
+                if RESEARCH {
+                    last_visited = last_visited.max(state.position);
+                }
                 visits += 1;
                 if DIAGNOSTICS {
                     diagnostics.state_pops += 1;
@@ -633,7 +822,22 @@ impl<'a> Lattice<'a> {
                         }
                         Some(node)
                     };
-                    let target = if let Some(cache) = cache.as_mut() {
+                    let target = if RESEARCH {
+                        let transitions = &mut intersection.as_mut().unwrap().transitions;
+                        let probes = transitions.physical_statistics().trie_byte_probes;
+                        let target = transitions.follow_encoded(
+                            lexicon,
+                            state.node,
+                            arc_keys[arc_index],
+                            &arc.syllable,
+                        );
+                        if DIAGNOSTICS {
+                            diagnostics.trie_byte_probes +=
+                                (transitions.physical_statistics().trie_byte_probes - probes)
+                                    as usize;
+                        }
+                        target
+                    } else if let Some(cache) = cache.as_mut() {
                         cache.follow(lexicon, state.node, &arc.syllable)
                     } else {
                         follow()
@@ -660,60 +864,24 @@ impl<'a> Lattice<'a> {
                         }
                         let key = (arc.end, entry);
                         let value = (cost, source_arcs);
-                        if let Some(first_seen) = &mut first_seen {
-                            match first_seen.entry(key) {
-                                Entry::Occupied(mut old) => {
-                                    diagnostics.duplicate_edges += 1;
-                                    if value < *old.get() {
-                                        diagnostics.better_representatives += 1;
-                                        old.insert(value);
-                                    }
-                                }
-                                Entry::Vacant(slot) => {
-                                    slot.insert(value);
-                                }
-                            }
+                        if RESEARCH {
+                            intersection.as_mut().unwrap().record(
+                                record_offset,
+                                &mut record,
+                                key,
+                                value,
+                            );
                         }
-                        if DIAGNOSTICS {
-                            diagnostics.edge_dedup_probes += 1;
-                        }
-                        if let Some(&previous) = table.buckets[start].rows.get(&key) {
-                            if value < previous {
-                                if DIAGNOSTICS {
-                                    diagnostics.edge_updates += 1;
-                                }
-                                table.set(start, key, value);
-                            }
-                            continue;
-                        }
-                        if table.occupied == config.max_edges {
-                            if DIAGNOSTICS && diagnostics.first_rejected_start.is_none() {
-                                let buffered = table.buckets[start].rows.len();
-                                diagnostics.first_rejected_start = Some(start);
-                                diagnostics.published_before_cap = table.occupied - buffered;
-                                diagnostics.buffered_before_cap = buffered;
-                            }
-                            graph.budget = Some(Budget::GraphEdges);
-                            if admission == SchemeAdmission::Forward {
-                                break 'intersection;
-                            }
-                        }
-                        if DIAGNOSTICS && table.occupied == config.max_edges {
-                            diagnostics.cap_proposals += 1;
-                            if table.priority.is_none() {
-                                diagnostics.initial_rank_entries = table.occupied;
-                            }
-                        }
-                        let outcome = table.admit(start, key, value);
-                        if DIAGNOSTICS {
-                            match outcome {
-                                AdmissionOutcome::Added => {}
-                                AdmissionOutcome::Replaced => diagnostics.cap_evictions += 1,
-                                AdmissionOutcome::Rejected => diagnostics.cap_rejections += 1,
-                            }
-                        }
-                        if admission == SchemeAdmission::ReachableSuffix {
-                            table.suffix[start] |= table.suffix[arc.end];
+                        if !table.propose::<DIAGNOSTICS>(
+                            start,
+                            key,
+                            value,
+                            admission,
+                            &mut graph.budget,
+                            &mut diagnostics,
+                            &mut first_seen,
+                        ) {
+                            break 'intersection;
                         }
                     }
                     // Trie 叶节点无法再接受任何完整音节，跳过已证实无后继的状态。
@@ -757,10 +925,22 @@ impl<'a> Lattice<'a> {
                     }
                 }
             }
+            if RESEARCH {
+                intersection.as_mut().unwrap().finish_start(
+                    start,
+                    record_offset,
+                    last_visited,
+                    visits - before_start,
+                    record,
+                );
+            }
             unfinished = None;
             if graph.budget.is_some() && admission == SchemeAdmission::Forward {
                 break;
             }
+        }
+        if let Some(cache) = intersection {
+            cache.finish(unfinished.is_none());
         }
         if admission == SchemeAdmission::Forward
             && let Some(start) = unfinished

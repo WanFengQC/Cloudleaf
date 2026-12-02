@@ -1,4 +1,4 @@
-use cloudleaf_offline::{MarianProvider, MarianTokenizer};
+use cloudleaf_offline::{MarianDecoding, MarianProvider, MarianTokenizer};
 use cloudleaf_translation::*;
 use std::io::BufRead;
 use std::path::Path;
@@ -24,11 +24,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    if args.len() != 1 {
-        return Err("usage: offline_translate CATALOG < samples.jsonl; or tokenize SOURCE_SPM TARGET_SPM VOCAB DIRECTION".into());
-    }
+    let (catalog, decoding) = match args.as_slice() {
+        [catalog] => (catalog, MarianDecoding::Greedy),
+        [catalog, experiment] if experiment == "--beam-2-length-v1" => {
+            (catalog, MarianDecoding::BeamTwoLengthV1)
+        }
+        _ => return Err("usage: offline_translate CATALOG [--beam-2-length-v1] < samples.jsonl; or tokenize SOURCE_SPM TARGET_SPM VOCAB DIRECTION".into()),
+    };
     let start = Instant::now();
-    let provider = MarianProvider::load(Path::new(&args[0]))?;
+    let provider = MarianProvider::load(Path::new(catalog))?;
     println!(
         "{}",
         serde_json::json!({"event":"loaded","load_ms":start.elapsed().as_millis(),"version":provider.identity().version})
@@ -66,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             use_cache: false,
         };
         let start = Instant::now();
-        let record = match provider.translate_observed(&request, &cancellation) {
+        let record = match provider.translate_observed_with(&request, &cancellation, decoding) {
             Ok((output, stats)) => {
                 serde_json::json!({"index":index,"input":text,"direction":value["direction"],"output":output.translated_text,"quality":"Generated","stats":stats})
             }

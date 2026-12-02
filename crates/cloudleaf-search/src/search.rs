@@ -203,6 +203,17 @@ impl Scorer<'_> {
         worst: &Path,
         observer: &mut O,
     ) -> bool {
+        let order = self.position_bound_key(path, edge_index, worst, observer);
+        order.then_with(|| self.extension_tie(path, edge_index, worst)) == Ordering::Greater
+    }
+
+    fn position_bound_key<O: Observer>(
+        &self,
+        path: &Path,
+        edge_index: usize,
+        worst: &Path,
+        observer: &mut O,
+    ) -> Ordering {
         // 只有解释代价相同时才读偏好；仅当上一级相等时再读后续静态信息。
         observer.count(SearchOperation::PositionBoundChecks, 1);
         observer.count(SearchOperation::RankComparisons, 1);
@@ -240,8 +251,6 @@ impl Scorer<'_> {
                 }
                 worst.features.lexical_units.cmp(&lexical)
             })
-            .then_with(|| self.extension_tie(path, edge_index, worst))
-            == Ordering::Greater
     }
 
     fn extend<O: Observer>(
@@ -739,7 +748,7 @@ fn interpreted_dynamic<O: Observer>(
         .collect()
 }
 
-fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool>(
+fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool, const BATCH: bool>(
     scorer: &Scorer<'_>,
     config: &Config,
     stats: &mut Statistics,
@@ -750,12 +759,32 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool>(
     let positions = scorer.graph.letters.len() + 1;
     let suffix = scorer.graph.retained_suffix();
     let mut spare = PathBuffers::default();
+    let mut frontier = Vec::new();
     let mut states: Vec<Vec<Path>> = vec![Vec::new(); positions];
     states[0].push(Path::default());
     let mut resident = 1;
     stats.resident_high_water = 1;
     for position in 0..scorer.graph.letters.len() {
         let current = std::mem::take(&mut states[position]);
+        if USE_BOUND && BATCH && scorer.cancellation.is_none() && current.len() > 1 {
+            if !position_batch::<O, RECYCLE>(
+                scorer,
+                config,
+                stats,
+                k,
+                observer,
+                &mut spare,
+                &mut states,
+                &mut resident,
+                current,
+                &scorer.graph.outgoing[position],
+                suffix,
+                &mut frontier,
+            ) {
+                return Vec::new();
+            }
+            continue;
+        }
         // 取出的整批路径仍计入resident，不能只计算尚留在states中的容器。
         for path in current {
             for edge_index in &scorer.graph.outgoing[position] {
@@ -786,24 +815,16 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool>(
                     observer.count(SearchOperation::PositionSafelyExcluded, 1);
                     continue;
                 }
-                let unchecked_cutoff = if USE_BOUND { None } else { cutoff };
-                let next = scorer.extend_with_buffers(
+                admit_position_extension::<O, RECYCLE>(
+                    scorer,
                     &path,
                     *edge_index,
-                    unchecked_cutoff,
+                    !USE_BOUND,
+                    bucket,
+                    k,
                     observer,
-                    None,
-                    RECYCLE.then_some(&mut spare),
+                    &mut spare,
                 );
-                if let Some(next) = next {
-                    if RECYCLE {
-                        insert_unique_with_discard(bucket, next, k, observer, |path| {
-                            spare.reclaim(path);
-                        });
-                    } else {
-                        insert_unique(bucket, next, k, observer);
-                    }
-                }
                 resident = resident + bucket.len() - old;
             }
             if RECYCLE {
@@ -813,6 +834,146 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool>(
         }
     }
     states.pop().unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn admit_position_extension<O: Observer, const RECYCLE: bool>(
+    scorer: &Scorer<'_>,
+    path: &Path,
+    edge_index: usize,
+    use_existing_cutoff: bool,
+    bucket: &mut Vec<Path>,
+    limit: usize,
+    observer: &mut O,
+    spare: &mut PathBuffers,
+) {
+    let cutoff = (use_existing_cutoff && bucket.len() == limit).then(|| bucket.last().unwrap());
+    if let Some(next) = scorer.extend_with_buffers(
+        path,
+        edge_index,
+        cutoff,
+        observer,
+        None,
+        RECYCLE.then_some(&mut *spare),
+    ) {
+        if RECYCLE {
+            insert_unique_with_discard(bucket, next, limit, observer, |path| spare.reclaim(path));
+        } else {
+            insert_unique(bucket, next, limit, observer);
+        }
+    }
+}
+
+fn charge_position_batch<O: Observer>(
+    count: usize,
+    resident: usize,
+    statistics: &mut Statistics,
+    config: &Config,
+    observer: &mut O,
+) -> bool {
+    if count == 0 {
+        return true;
+    }
+    // 原顺序先对首个组合收取展开，再检查驻留；整段都不会改变桶或驻留数。
+    if !expand_allowed(statistics, config) {
+        return false;
+    }
+    observer.count(SearchOperation::PositionLogicalExpansions, 1);
+    if !resident_allowed(statistics, resident + 1, config) {
+        return false;
+    }
+    let rest = (count - 1).min(config.max_expansions - statistics.expansions);
+    statistics.expansions += rest;
+    observer.count(SearchOperation::PositionLogicalExpansions, rest);
+    observer.count(SearchOperation::PositionSafelyExcluded, rest + 1);
+    observer.count(SearchOperation::PositionBatchExcluded, rest + 1);
+    if rest + 1 == count {
+        true
+    } else {
+        statistics.budget = Some(Budget::Expansions);
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn position_batch<O: Observer, const RECYCLE: bool>(
+    scorer: &Scorer<'_>,
+    config: &Config,
+    statistics: &mut Statistics,
+    limit: usize,
+    observer: &mut O,
+    spare: &mut PathBuffers,
+    states: &mut [Vec<Path>],
+    resident: &mut usize,
+    current: Vec<Path>,
+    outgoing: &[usize],
+    suffix: Option<&crate::schemes::SuffixReachability>,
+    frontier: &mut Vec<(usize, usize)>,
+) -> bool {
+    frontier.clear();
+    for &edge in outgoing {
+        observer.count(SearchOperation::PositionEdgeVisits, 1);
+        if suffix.is_none_or(|reachable| reachable.contains(scorer.graph.edges[edge].end)) {
+            frontier.push((frontier.len(), edge));
+        }
+    }
+    let logical_count = frontier.len();
+    for path in current {
+        let mut charged = 0;
+        let mut retained = 0;
+        for index in 0..frontier.len() {
+            let (ordinal, edge) = frontier[index];
+            if !charge_position_batch(ordinal - charged, *resident, statistics, config, observer)
+                || !expand_allowed(statistics, config)
+            {
+                return false;
+            }
+            charged = ordinal + 1;
+            observer.count(SearchOperation::PositionEdgeVisits, 1);
+            observer.count(SearchOperation::PositionLogicalExpansions, 1);
+            if !resident_allowed(statistics, *resident + 1, config) {
+                return false;
+            }
+            let bucket = &mut states[scorer.graph.edges[edge].end];
+            let old = bucket.len();
+            if old == limit {
+                let worst = bucket.last().unwrap();
+                let order = scorer.position_bound_key(&path, edge, worst, observer);
+                if order.is_gt() {
+                    // 同边数值键保持源桶顺序，目标桶末位也只会改善。
+                    observer.count(SearchOperation::PositionSafelyExcluded, 1);
+                    continue;
+                }
+                if order.is_eq() && scorer.extension_tie(&path, edge, worst).is_gt() {
+                    frontier[retained] = (ordinal, edge);
+                    retained += 1;
+                    observer.count(SearchOperation::PositionSafelyExcluded, 1);
+                    continue;
+                }
+            }
+            frontier[retained] = (ordinal, edge);
+            retained += 1;
+            admit_position_extension::<O, RECYCLE>(
+                scorer, &path, edge, false, bucket, limit, observer, spare,
+            );
+            *resident = *resident + bucket.len() - old;
+        }
+        frontier.truncate(retained);
+        if !charge_position_batch(
+            logical_count - charged,
+            *resident,
+            statistics,
+            config,
+            observer,
+        ) {
+            return false;
+        }
+        if RECYCLE {
+            spare.reclaim(path);
+        }
+        *resident -= 1;
+    }
+    true
 }
 
 struct BoundedPath {
@@ -1669,13 +1830,12 @@ pub(crate) fn search_controlled_observed<O: Observer>(
         interpreted_character_exact(&scorer, config, &mut statistics, k, observer)
     } else if config.method == Method::PositionDag && graph.max_edit_cost() == 0 {
         // 无历史评分、无编辑记账时，每个位置只有一个桶。仍按逐弧来源比较。
-        position_dynamic::<_, true, { cfg!(feature = "position-recycle-research") }>(
-            &scorer,
-            config,
-            &mut statistics,
-            k,
-            observer,
-        )
+        position_dynamic::<
+            _,
+            true,
+            { cfg!(feature = "position-recycle-research") },
+            { cfg!(feature = "position-batch-research") },
+        >(&scorer, config, &mut statistics, k, observer)
     } else if graph.is_interpreted() || lexicon.has_user_preferences() {
         interpreted_dynamic(&scorer, config, &mut statistics, k, observer)
     } else if config.method == Method::ExactDag && config.ranker == Ranker::CharacterBigram {
@@ -1806,6 +1966,7 @@ mod bucket_regression {
             .unwrap();
         let snapshot = crate::LanguageModelSnapshot::from_tsv(&artifact, &lexicon, SHA).unwrap();
         let mut observed_exclusions = 0;
+        let mut observed_batch_exclusions = 0;
         for ranker in [Ranker::Structural, Ranker::Weighted, Ranker::Lexical] {
             for input in ["n", "nnh", "nnnhh", "nihaoni", "ninih", "nihh", "hnhnh"] {
                 let scheme = SchemeConfig {
@@ -1827,7 +1988,15 @@ mod bucket_regression {
                     lexical_cache: None,
                 };
                 for k in [1, 2, 4] {
-                    for (expansions, resident) in [(1, 100), (1000, 1), (1000, 100)] {
+                    for (expansions, resident) in [
+                        (1, 100),
+                        (10, 100),
+                        (40, 100),
+                        (100, 100),
+                        (1000, 1),
+                        (1000, 8),
+                        (1000, 100),
+                    ] {
                         let config = Config {
                             output_k: k,
                             max_expansions: expansions,
@@ -1837,14 +2006,14 @@ mod bucket_regression {
                         let mut legacy = Statistics::default();
                         let mut bounded = Statistics::default();
                         let mut profile = crate::Profile::default();
-                        let expected = position_dynamic::<_, false, false>(
+                        let expected = position_dynamic::<_, false, false, false>(
                             &scorer,
                             &config,
                             &mut legacy,
                             k,
                             &mut Noop,
                         );
-                        let actual = position_dynamic::<_, true, false>(
+                        let actual = position_dynamic::<_, true, false, false>(
                             &scorer,
                             &config,
                             &mut bounded,
@@ -1852,16 +2021,26 @@ mod bucket_regression {
                             &mut profile,
                         );
                         let mut recycled = Statistics::default();
-                        let reused = position_dynamic::<_, true, true>(
+                        let reused = position_dynamic::<_, true, true, false>(
                             &scorer,
                             &config,
                             &mut recycled,
                             k,
                             &mut Noop,
                         );
+                        let mut grouped_work = Statistics::default();
+                        let mut grouped_profile = crate::Profile::default();
+                        let grouped = position_dynamic::<_, true, false, true>(
+                            &scorer,
+                            &config,
+                            &mut grouped_work,
+                            k,
+                            &mut grouped_profile,
+                        );
                         assert_eq!(legacy, bounded, "{input}/{ranker:?}/{k}");
                         assert_eq!(legacy, recycled, "{input}/{ranker:?}/{k}");
-                        for candidates in [&actual, &reused] {
+                        assert_eq!(legacy, grouped_work, "{input}/{ranker:?}/{k}");
+                        for candidates in [&actual, &reused, &grouped] {
                             assert_eq!(expected.len(), candidates.len(), "{input}/{ranker:?}/{k}");
                             for (a, b) in expected.iter().zip(candidates) {
                                 assert_eq!(a.text, b.text);
@@ -1874,6 +2053,8 @@ mod bucket_regression {
                         }
                         let excluded = profile.operation(SearchOperation::PositionSafelyExcluded);
                         observed_exclusions += excluded;
+                        observed_batch_exclusions +=
+                            grouped_profile.operation(SearchOperation::PositionBatchExcluded);
                         assert_eq!(
                             profile.operation(SearchOperation::PositionLogicalExpansions),
                             bounded.expansions as u64
@@ -1888,6 +2069,7 @@ mod bucket_regression {
             }
         }
         assert!(observed_exclusions > 0);
+        assert!(observed_batch_exclusions > 0);
     }
 
     #[test]

@@ -647,6 +647,8 @@ pub(crate) struct SentenceBackend {
     scheme: cloudleaf_pinyin::SchemeConfig,
     transitions: cloudleaf_search::TransitionCache,
     prefix_cache: Option<Box<cloudleaf_pinyin::PrefixInterpretationCache>>,
+    intersection_mode: Option<cloudleaf_search::IntersectionMode>,
+    intersection_cache: Option<Box<cloudleaf_search::IntersectionCache>>,
     capture_deep: bool,
     deep_owner: Option<Arc<()>>,
     pub(crate) profile_candidates: bool,
@@ -713,6 +715,8 @@ impl SentenceBackend {
             scheme: cloudleaf_pinyin::SchemeConfig::default(),
             transitions,
             prefix_cache: None,
+            intersection_mode: None,
+            intersection_cache: None,
             capture_deep: true,
             deep_owner: None,
             profile_candidates: false,
@@ -828,6 +832,7 @@ impl SentenceBackend {
             .transitions
             .set_enabled(self.transitions.is_enabled());
         replacement.set_prefix_enabled(self.prefix_cache.is_some());
+        replacement.intersection_mode = self.intersection_mode;
         Ok(replacement)
     }
 
@@ -857,6 +862,7 @@ impl SentenceBackend {
             .transitions
             .set_enabled(self.transitions.is_enabled());
         replacement.set_prefix_enabled(self.prefix_cache.is_some());
+        replacement.intersection_mode = self.intersection_mode;
         Ok(replacement)
     }
 
@@ -889,6 +895,7 @@ impl SentenceBackend {
             .transitions
             .set_enabled(self.transitions.is_enabled());
         replacement.set_prefix_enabled(self.prefix_cache.is_some());
+        replacement.intersection_mode = self.intersection_mode;
         Ok(replacement)
     }
 
@@ -945,6 +952,29 @@ impl SentenceBackend {
         if let Some(cache) = &mut self.prefix_cache {
             cache.clear();
         }
+        self.intersection_cache = None;
+    }
+
+    pub(crate) fn intersection_mode(&self) -> Option<cloudleaf_search::IntersectionMode> {
+        self.intersection_mode
+    }
+
+    pub(crate) fn set_intersection_mode(
+        &mut self,
+        mode: Option<cloudleaf_search::IntersectionMode>,
+    ) {
+        if self.intersection_mode != mode {
+            self.intersection_mode = mode;
+            self.intersection_cache = None;
+        }
+    }
+
+    pub(crate) fn intersection_statistics(
+        &self,
+    ) -> Option<cloudleaf_search::IntersectionCacheStatistics> {
+        self.intersection_cache
+            .as_ref()
+            .map(|cache| cache.statistics())
     }
 
     pub(crate) fn prefix_statistics(&self) -> Option<cloudleaf_pinyin::PrefixCacheStatistics> {
@@ -1149,7 +1179,28 @@ impl SentenceBackend {
         let mut diagnostic = self.empty_diagnostic(input, revision);
         let config = limited.unwrap_or(&self.config);
         let started = self.profile_candidates.then(Instant::now);
+        if allow_prefix
+            && limited.is_none()
+            && !self.scheme.is_default()
+            && let Some(mode) = self.intersection_mode
+            && self.intersection_cache.is_none()
+        {
+            self.intersection_cache =
+                cloudleaf_search::IntersectionCache::try_new(mode).map(Box::new);
+        }
         let graph = if allow_prefix
+            && limited.is_none()
+            && let Some(cache) = &mut self.intersection_cache
+        {
+            Lattice::build_with_scheme_intersection(
+                &self.snapshot.lexicon,
+                input,
+                config,
+                &self.scheme,
+                cache,
+                self.prefix_cache.as_deref_mut(),
+            )
+        } else if allow_prefix
             && limited.is_none()
             && let Some(prefix) = &mut self.prefix_cache
         {

@@ -29,12 +29,20 @@ pub struct TransitionCacheStatistics {
     pub resident_entries: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TransitionPhysicalStatistics {
+    pub negative_hits: u64,
+    pub negative_misses: u64,
+    pub trie_byte_probes: u64,
+}
+
 /// 只复用不可变词典的音节转移，不缓存输入、候选、解释路径或评分。
 pub struct TransitionCache {
     identity: Option<Arc<()>>,
     slots: Vec<Slot>,
     enabled: bool,
     statistics: TransitionCacheStatistics,
+    physical: TransitionPhysicalStatistics,
 }
 
 impl Default for TransitionCache {
@@ -44,6 +52,7 @@ impl Default for TransitionCache {
             slots: Vec::new(),
             enabled: true,
             statistics: TransitionCacheStatistics::default(),
+            physical: TransitionPhysicalStatistics::default(),
         }
     }
 }
@@ -55,6 +64,10 @@ impl TransitionCache {
 
     pub fn statistics(&self) -> TransitionCacheStatistics {
         self.statistics
+    }
+
+    pub fn physical_statistics(&self) -> TransitionPhysicalStatistics {
+        self.physical
     }
 
     pub fn capacity_bytes() -> usize {
@@ -71,6 +84,11 @@ impl TransitionCache {
         }
         self.slots.clear();
         self.statistics.resident_entries = 0;
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.clear();
+        self.slots = Vec::new();
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -104,24 +122,37 @@ impl TransitionCache {
         syllable: &str,
     ) -> Option<usize> {
         if !self.enabled {
-            return follow(lexicon, node, syllable);
+            return follow(lexicon, node, syllable, &mut 0);
         }
+        self.follow_encoded(lexicon, node, TransitionKey::new(syllable), syllable)
+    }
+
+    pub(crate) fn follow_encoded(
+        &mut self,
+        lexicon: &Lexicon,
+        node: usize,
+        key: TransitionKey,
+        syllable: &str,
+    ) -> Option<usize> {
         self.statistics.lookups = self.statistics.lookups.saturating_add(1);
-        // 解释器已限定为至多六个小写字母；base27保留长度，编码不会相撞或溢出u32。
-        let code = syllable
-            .bytes()
-            .fold(1u32, |value, byte| value * 27 + u32::from(byte - b'a' + 1));
-        let mut hash = (node as u64) ^ u64::from(code).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut hash = (node as u64) ^ key.hash;
         hash ^= hash >> 30;
         hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         hash ^= hash >> 27;
         let slot = &mut self.slots[hash as usize & (SLOTS - 1)];
-        if slot.node == node && slot.syllable == code {
+        if slot.node == node && slot.syllable == key.code {
             self.statistics.hits = self.statistics.hits.saturating_add(1);
-            return (slot.next != ABSENT).then_some(slot.next);
+            let next = (slot.next != ABSENT).then_some(slot.next);
+            if next.is_none() {
+                self.physical.negative_hits = self.physical.negative_hits.saturating_add(1);
+            }
+            return next;
         }
         self.statistics.misses = self.statistics.misses.saturating_add(1);
-        let next = follow(lexicon, node, syllable);
+        let next = follow(lexicon, node, syllable, &mut self.physical.trie_byte_probes);
+        if next.is_none() {
+            self.physical.negative_misses = self.physical.negative_misses.saturating_add(1);
+        }
         if slot.node == ABSENT {
             self.statistics.resident_entries += 1;
         } else {
@@ -130,14 +161,34 @@ impl TransitionCache {
         *slot = Slot {
             node,
             next: next.unwrap_or(ABSENT),
-            syllable: code,
+            syllable: key.code,
         };
         next
     }
 }
 
-fn follow(lexicon: &Lexicon, mut node: usize, syllable: &str) -> Option<usize> {
+#[derive(Clone, Copy)]
+pub(crate) struct TransitionKey {
+    code: u32,
+    hash: u64,
+}
+
+impl TransitionKey {
+    pub(crate) fn new(syllable: &str) -> Self {
+        // 核心解释器只产生至多六个小写字母。base27 还保留长度，因此可核验完整键。
+        let code = syllable
+            .bytes()
+            .fold(1u32, |value, byte| value * 27 + u32::from(byte - b'a' + 1));
+        Self {
+            code,
+            hash: u64::from(code).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+        }
+    }
+}
+
+fn follow(lexicon: &Lexicon, mut node: usize, syllable: &str, probes: &mut u64) -> Option<usize> {
     for byte in syllable.bytes() {
+        *probes = probes.saturating_add(1);
         node = *lexicon.trie[node].next.get(&byte)?;
     }
     Some(node)

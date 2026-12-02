@@ -22,8 +22,8 @@ pub use profiling::{
     profile_scheme_query_with_admission,
 };
 pub use schemes::{
-    EdgeInterpretation, InterpretationCost, SchemeAdmission, SchemeGraphDiagnostics,
-    SchemeStatistics,
+    EdgeInterpretation, InterpretationCost, IntersectionCache, IntersectionCacheStatistics,
+    IntersectionMode, SchemeAdmission, SchemeGraphDiagnostics, SchemeStatistics,
 };
 pub use search::augmentation;
 pub use search::{
@@ -32,7 +32,9 @@ pub use search::{
     reference_recall_context, research_character_pool, research_fused_pool, search_graph,
     search_graph_cancellable,
 };
-pub use transition_cache::{TransitionCache, TransitionCacheStatistics};
+pub use transition_cache::{
+    TransitionCache, TransitionCacheStatistics, TransitionPhysicalStatistics,
+};
 
 pub use word_context::{
     MAX_RESEARCH_POOL, ResearchRanker, ResearchScore, SupportedContextScore, WordContextModel,
