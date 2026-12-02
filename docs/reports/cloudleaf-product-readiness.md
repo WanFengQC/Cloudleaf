@@ -1,6 +1,6 @@
 # Cloudleaf 产品能力追踪
 
-Round 36 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见[产品范围](../product-scope.md)，本轮证据见[交付状态](integration-round36-status.md)。
+Round 37 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见 [产品范围](../product-scope.md) 和 [本轮交付状态](integration-round37-status.md)。
 
 | 原需求 | 当前状态 | 证据与缺口 |
 | --- | --- | --- |
@@ -11,29 +11,29 @@ Round 36 延续原始 50 项要求和验收定义。真实桌面为 `not-run/use
 | REQ-IN-05 | implemented | 默认关闭。小数、型号、前后零和复杂字面回归保留，原文在自绘窗口可明确提交。实际混排质量待验 |
 | REQ-PY-01 | automated-verified | 标准全拼、分隔符及音节解析回归 |
 | REQ-PY-02 | automated-verified | 多切分候选格和固定 Scheme 差分 |
-| REQ-PY-03 | research-only | 一次邻位交换可进入显式实验帧并提交。多词条路径共享一次编辑额度，长句目标召回待验证 |
+| REQ-PY-03 | research-only | Round 36 已实测长句误键一次邻位交换，目标排第 18 且 Applied。共享编辑额度及原字节范围保留，通用纠错质量待独立验证 |
 | REQ-PY-04 | research-only | 只使用明确配置方向，固定实验帧中可选择尾部救援候选。产品默认配置未启用 |
 | REQ-PY-05 | automated-verified | 固定 16,384 边内两条目标仍排第 1，事件 79 空格 Applied，既有 43 个恢复图及 349 个未触顶对照保持一致 |
 | REQ-PY-06 | automated-verified | 小鹤双拼配置、输入轨迹与关闭语义已测 |
 | REQ-CA-01 | automated-verified | 可追溯词条格、来源和多条合法路径 |
-| REQ-CA-02 | implemented | 确定性预算相同。16 KiB 路径缓冲复用仅研究，简拼尾延迟未放行 |
-| REQ-CA-03 | research-only | 基础候选保护、证据和自适应深度在既有帧实际选词。真实独立评测待补 |
+| REQ-CA-02 | implemented | PositionDag 完整图和确定性预算。新增物理成组排除仅研究，正式简拼尾延迟未放行 |
+| REQ-CA-03 | research-only | 新增多通道统一排序与精确前沿研究，保留显式候选身份和事务。正式独立质量待验 |
 | REQ-CA-04 | automated-verified | 候选去重、预算诊断和修订过滤 |
-| REQ-CA-05 | research-only | 单会话有界前缀缓存已接入研究引擎，实际帧和完整重算差分。默认关闭 |
+| REQ-CA-05 | research-only | 新增单会话词典转移和稳定前缀有序提议复用，重新做候选格准入及后缀达性。默认关闭 |
 | REQ-CA-06 | research-only | 独立释义按任务和输入修订隔离；宿主活动词典变动使旧释义失效 |
 | REQ-LE-01 | automated-verified | 仅可信 Applied 可产生学习凭据。显式实验候选、原文、译文与 Unknown 不学习 |
 | REQ-LE-02 | automated-verified | 关闭与清理学习的存储回归，敏感场景人工验证待做 |
 | REQ-LE-03 | automated-verified | 用户词库编辑、持久化、备份与恢复自动回归 |
-| REQ-DI-01 | blocked | 固定词库可追溯，正式现代统计词频与独立质量未获批 |
-| REQ-DI-02 | automated-verified | 已有发布管线保护；独立读音证据包双构建一致并保留人工复核队列 |
+| REQ-DI-01 | blocked | Tatoeba 研究统计分别记录 token、DF 和 Zipf，正式现代频率仍为 unknown |
+| REQ-DI-02 | automated-verified | 保留发布管线，229 条来源读音可交独立双审、仲裁及冻结。当前全数待审，正式发布待验 |
 | REQ-DI-03 | automated-verified | 基础和补充槽独立加载、切换与回退；双 Windows 无窗口宿主可收敛，进程中断和既有发布回退保留 |
-| REQ-DI-04 | research-only | 语义索引可按中文词头和完整英语义项查询，保留来源和缺失词性；正式词性和显式义项关系仍缺 |
+| REQ-DI-04 | research-only | 语义索引可按中文词头和完整英语义项查询。待审核 POS、义项关联和定向翻译仍缺真实内容 |
 | REQ-DI-05 | automated-verified | 源身份及准备失败不改变活动快照；Unknown 待明确处置后应用，用户词库代次保全 |
 | REQ-TR-01 | research-only | Bridge 与独立 Win32 长释义页具有输入修订门禁，可核验研究索引及来源。真实桌面和正式语义数据待验收 |
-| REQ-TR-02 | research-only | 63 条双向原译与 51 条机制对照复跑，有限显式先后关系提示已实现 |
+| REQ-TR-02 | research-only | 63 条双向真实 Greedy／Beam 和 51 条机制对照；Beam 有新漏译且增耗时，默认 Greedy 保留 |
 | REQ-TR-03 | manual-not-run | 原生面板及隔离宿主确认代码保留，真实交互继续暂停 |
-| REQ-TR-04 | automated-verified | 隔离宿主、独立面板和 Bridge 使用同一后台 Worker 协议，定额计算池、取消、方向切换和结果身份均有无窗口回归 |
-| REQ-TR-05 | blocked | 已核对替代权重及部署方案，新增权重授权、实测和独立分发审批待交付 |
+| REQ-TR-04 | automated-verified | 同一后台协议。Candle 和 Rayon 的线程配置在 Worker 就绪前核对，实际推理池大小可观测，生产并发准入继续待验 |
+| REQ-TR-05 | blocked | 固定 Marian 研究实推与 M2M-100、MADLAD 选型仍分开，新增权重授权和正式分发审批待交付 |
 | REQ-TR-06 | implemented | 独立面板支持用户自定义在线 API 与本地协议回归 |
 | REQ-TR-07 | automated-verified | 显式授权、凭据隔离和禁默认联网，独立人工安全验证未执行 |
 | REQ-WIN-01 | blocked | 已有原生 TSF 代码，隔离环境和注册批准缺失 |
