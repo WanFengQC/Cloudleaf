@@ -12,6 +12,10 @@ use crate::{
 use cloudleaf_pinyin::{ChangeKind, PinyinScheme, SchemeConfig};
 use std::{cmp::Reverse, collections::BTreeMap};
 
+#[path = "augmentation/language.rs"]
+mod language;
+pub use language::{LanguageOrder, WordRankingTrace, rerank_with_words};
+
 pub const LIGHTWEIGHT_VERSION: &str = "round35-ordinary-character-v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,15 +162,22 @@ pub enum DeepFusion {
     Adaptive,
     Unified,
     UnifiedFrontier,
+    SelectiveFrontier,
 }
 
 impl DeepFusion {
     fn unified(self) -> bool {
-        matches!(self, Self::Unified | Self::UnifiedFrontier)
+        matches!(
+            self,
+            Self::Unified | Self::UnifiedFrontier | Self::SelectiveFrontier
+        )
     }
 
     fn assisted(self) -> bool {
-        matches!(self, Self::Adaptive | Self::Unified | Self::UnifiedFrontier)
+        matches!(
+            self,
+            Self::Adaptive | Self::Unified | Self::UnifiedFrontier | Self::SelectiveFrontier
+        )
     }
 }
 
@@ -183,6 +194,8 @@ pub struct DeepFusionDiagnostics {
     pub mixed_work: Statistics,
     pub frontier: LaneStatus,
     pub frontier_work: Statistics,
+    pub selective_added: usize,
+    pub selective_supported: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -522,8 +535,14 @@ fn augment_observed<O: Observer>(
     let unified = fusion.is_some_and(|value| value.policy.unified());
     let exact = fusion.is_some_and(|value| value.policy == DeepFusion::UnifiedFrontier);
     // 预算保留和运行计数覆盖各来源入组、证据扫描与最终投影。
+    let selective_extra = if fusion.is_some_and(|v| v.policy == DeepFusion::SelectiveFrontier) {
+        config.context_pool.min(50)
+    } else {
+        0
+    };
     let fusion_reservation = if fusion.is_some() {
         8 * (2 * config.context_pool + config.output_k + 2 * ASSISTED_SLOTS + display_limit)
+            + selective_extra
     } else {
         6 * (config.context_pool + config.output_k + 2 * ASSISTED_SLOTS)
     };
@@ -747,6 +766,21 @@ fn augment_observed<O: Observer>(
             &mut result,
             &mut observers[2],
         );
+        if fusion.policy == DeepFusion::SelectiveFrontier
+            && let Some(model) = character_model
+        {
+            extend_selective_frontier(
+                graph,
+                model,
+                cancellation,
+                &remaining,
+                fusion.limit,
+                ordinary.candidates.len() + rescued.len(),
+                &characters,
+                &mixed,
+                &mut result,
+            );
+        }
     } else {
         fuse(
             graph,
@@ -797,6 +831,88 @@ fn exact_character_frontier(
             (status, Statistics::default(), Vec::new())
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extend_selective_frontier(
+    graph: &Lattice<'_>,
+    model: &BigramModel,
+    cancellation: &Cancellation,
+    remaining: &Config,
+    limit: usize,
+    ordinary_and_rescued: usize,
+    characters: &[Candidate],
+    mixed: &[Candidate],
+    result: &mut Augmentation,
+) {
+    let expansions = remaining
+        .max_expansions
+        .saturating_sub(result.assisted_work.expansions);
+    let resident = remaining.max_resident_paths.saturating_sub(
+        characters.len() + mixed.len() + result.candidates.len() + ordinary_and_rescued,
+    );
+    let disagrees = characters
+        .first()
+        .zip(mixed.first())
+        .is_some_and(|(a, b)| a.text != b.text);
+    if result.width_cutoff_rejections == 0
+        || (!disagrees && result.candidates.len() == limit)
+        || expansions < 2 * graph.edges.len()
+        || resident <= limit
+    {
+        return;
+    }
+    let config = Config {
+        method: Method::ExactDag,
+        ranker: Ranker::CharacterBigram,
+        output_k: remaining.context_pool.min(50),
+        max_expansions: expansions.min(CONTEXT_EXPANSIONS),
+        max_resident_paths: resident,
+        ..remaining.clone()
+    };
+    let (status, work, exact) = exact_character_frontier(graph, &config, model, cancellation);
+    let trace = result.research_fusion.as_mut().expect("精确前沿研究");
+    trace.frontier = status;
+    trace.frontier_work = work;
+    result.work.expansions += trace.frontier_work.expansions;
+    result.work.resident_high_water = result.work.resident_high_water.max(
+        limit
+            + ordinary_and_rescued
+            + characters.len()
+            + mixed.len()
+            + result.candidates.len()
+            + trace.frontier_work.resident_high_water,
+    );
+    // 已在用户帧中的候选保留位置。精确前沿只能补充支持证据或填充空位。
+    let indexed: BTreeMap<_, _> = result
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.candidate.text.as_str(), i))
+        .collect();
+    let mut supported = Vec::new();
+    let mut added = Vec::new();
+    for candidate in exact {
+        result.fusion_work += 1;
+        if let Some(i) = indexed.get(candidate.text.as_str()) {
+            supported.push(*i);
+        } else if result.candidates.len() + added.len() < limit {
+            added.push(candidate);
+        }
+    }
+    for i in supported {
+        let row = &mut result.candidates[i];
+        if !row.sources.contains(&CandidateSource::Character) {
+            row.merge_sources(&[CandidateSource::Character]);
+            trace.selective_supported += 1;
+        }
+    }
+    trace.selective_added = added.len();
+    result.candidates.extend(
+        added
+            .into_iter()
+            .map(|row| AugmentedCandidate::from_graph(graph, row, CandidateSource::Character)),
+    );
 }
 
 impl Augmentation {
@@ -1280,7 +1396,10 @@ fn fuse_research<O: Observer>(
             let strong_word = candidate.features.lexical_observed * 2 > candidate.features.words;
             // 一档来源共识会使该来源实际占据更多席位，平局仍确定。
             let gain = match fusion.policy {
-                DeepFusion::Adaptive | DeepFusion::Unified | DeepFusion::UnifiedFrontier => {
+                DeepFusion::Adaptive
+                | DeepFusion::Unified
+                | DeepFusion::UnifiedFrontier
+                | DeepFusion::SelectiveFrontier => {
                     usize::from(agreement) + usize::from(strong_word)
                 }
                 _ => 0,

@@ -1,5 +1,8 @@
-use cloudleaf_offline::{MarianDecoding, MarianProvider, MarianTokenizer};
+use cloudleaf_offline::{MAX_OUTPUT_TOKENS, MarianDecoding, MarianProvider, MarianTokenizer};
 use cloudleaf_translation::*;
+use cloudleaf_translation_integrity::{
+    Direction, FindingKind, FindingStatus, Glossary, IntegrityReport, check_translation,
+};
 use std::io::BufRead;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -24,12 +27,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    let (catalog, decoding) = match args.as_slice() {
-        [catalog] => (catalog, MarianDecoding::Greedy),
+    let (catalog, decoding, glossary) = match args.as_slice() {
+        [catalog] => (catalog, MarianDecoding::Greedy, None),
         [catalog, experiment] if experiment == "--beam-2-length-v1" => {
-            (catalog, MarianDecoding::BeamTwoLengthV1)
+            (catalog, MarianDecoding::BeamTwoLengthV1, None)
         }
-        _ => return Err("usage: offline_translate CATALOG [--beam-2-length-v1] < samples.jsonl; or tokenize SOURCE_SPM TARGET_SPM VOCAB DIRECTION".into()),
+        [catalog, experiment] if experiment == "--beam-2-length-bound-v2" => {
+            (catalog, MarianDecoding::BeamTwoLengthBoundV2, None)
+        }
+        [catalog, experiment] if experiment == "--beam-2-length-full-budget-v2" => {
+            (catalog, MarianDecoding::BeamTwoLengthFullBudgetV2, None)
+        }
+        [catalog, experiment, path] if experiment == "--audit-greedy" => (
+            catalog,
+            MarianDecoding::Greedy,
+            Some(Glossary::parse_tsv(&std::fs::read_to_string(path)?)?),
+        ),
+        _ => return Err(concat!("usage: offline_translate CATALOG ",
+            "[--beam-2-length-v1|--beam-2-length-bound-v2|--beam-2-length-full-budget-v2|--audit-greedy GLOSSARY] ",
+            "< samples.jsonl; or tokenize SOURCE_SPM TARGET_SPM VOCAB DIRECTION").into()),
     };
     let start = Instant::now();
     let provider = MarianProvider::load(Path::new(catalog))?;
@@ -51,9 +67,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             _ => return Err("unknown direction".into()),
         };
-        let cancellation = TranslationCancellation::new(Duration::from_secs(
-            value["timeout_seconds"].as_u64().unwrap_or(120),
-        ));
+        let seconds = value["timeout_seconds"].as_u64().unwrap_or(120);
+        let cancellation =
+            TranslationCancellation::new(Duration::from_secs(if glossary.is_some() {
+                seconds.min(8)
+            } else {
+                seconds
+            }));
         if value["cancel"].as_bool().unwrap_or(false) {
             cancellation.cancel();
         }
@@ -70,9 +90,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             use_cache: false,
         };
         let start = Instant::now();
-        let record = match provider.translate_observed_with(&request, &cancellation, decoding) {
+        let record = match provider.translate_research(
+            &request,
+            &cancellation,
+            decoding,
+            MAX_OUTPUT_TOKENS,
+        ) {
             Ok((output, stats)) => {
-                serde_json::json!({"index":index,"input":text,"direction":value["direction"],"output":output.translated_text,"quality":"Generated","stats":stats})
+                let mut observation = serde_json::json!({"index":index,"input":text,"direction":value["direction"],"output":output.translated_text,"quality":"Generated","stats":stats});
+                if let Some(glossary) = &glossary {
+                    observation["alternative"] = audit(
+                        &provider,
+                        &request,
+                        &cancellation,
+                        &output.translated_text,
+                        glossary,
+                    );
+                }
+                observation
             }
             Err(error) => {
                 serde_json::json!({"index":index,"input":text,"direction":value["direction"],"error":error.to_string(),"elapsed_ms":start.elapsed().as_millis()})
@@ -81,4 +116,87 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{record}");
     }
     Ok(())
+}
+
+fn audit(
+    provider: &MarianProvider,
+    request: &TranslationRequest,
+    cancellation: &TranslationCancellation,
+    original: &str,
+    glossary: &Glossary,
+) -> serde_json::Value {
+    let direction = match request.direction.source {
+        Language::Chinese => Direction::ChineseToEnglish,
+        Language::English => Direction::EnglishToChinese,
+        _ => unreachable!("已验证研究语言方向"),
+    };
+    let baseline = check_translation(&request.text, original, direction, glossary);
+    let before = concrete_risks(&baseline);
+    if before.is_empty() {
+        return serde_json::json!({"state":"no-concrete-trigger"});
+    }
+    if cancellation.remaining() < Duration::from_millis(250) {
+        return serde_json::json!({"state":"insufficient-time"});
+    }
+
+    // 同一个取消令牌和截止时间覆盖两个译文。最多一个备用，宽 2、最多 96 个生成位置。
+    let started = Instant::now();
+    match provider.translate_research(
+        request,
+        cancellation,
+        MarianDecoding::BeamTwoLengthBoundV2,
+        96,
+    ) {
+        Ok((output, stats)) => {
+            let checked =
+                check_translation(&request.text, &output.translated_text, direction, glossary);
+            let after = concrete_risks(&checked);
+            let strict_subset =
+                after.len() < before.len() && after.iter().all(|risk| before.contains(risk));
+            serde_json::json!({
+                "state": "generated",
+                "output": output.translated_text,
+                "stats": stats,
+                "before": before.len(),
+                "after": after.len(),
+                "strict_structural_improvement": strict_subset,
+                "baseline_retained": true,
+            })
+        }
+        Err(error) => {
+            serde_json::json!({"state":"attempt-failed","error":error.to_string(),
+                               "elapsed_ms":started.elapsed().as_millis(),"baseline_retained":true})
+        }
+    }
+}
+
+fn concrete_risks(report: &IntegrityReport) -> Vec<(FindingKind, std::ops::Range<usize>)> {
+    report
+        .findings
+        .iter()
+        .filter_map(|finding| {
+            let observable = matches!(
+                finding.kind,
+                FindingKind::Number
+                    | FindingKind::Percentage
+                    | FindingKind::Money
+                    | FindingKind::Time
+                    | FindingKind::Date
+                    | FindingKind::Unit
+                    | FindingKind::Term
+                    | FindingKind::FileName
+                    | FindingKind::Url
+                    | FindingKind::Version
+                    | FindingKind::ModelCode
+                    | FindingKind::SwitchSetting
+            );
+            (observable
+                && matches!(
+                    finding.status,
+                    FindingStatus::Missing | FindingStatus::Changed
+                ))
+            .then(|| finding.source.clone().map(|source| (finding.kind, source)))
+            .flatten()
+        })
+        .collect()
 }

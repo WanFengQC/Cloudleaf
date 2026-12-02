@@ -8,7 +8,7 @@ pub use sentence::{
     CandidateProvenance, CandidateTimings, DeepCandidateRequest, DeepCandidateResult, EdgeSource,
     ExperimentalDiagnostic, ExperimentalStrategy, LanguageSnapshot, MAX_DEEP_SNAPSHOT_BYTES,
     RealtimeDiagnostic, ResearchLanguageSnapshot, SearchCapacityBounds, SearchDiagnostic,
-    SearchPath, SearchSnapshot, entry_fingerprint,
+    SearchPath, SearchSnapshot, WordResearchPolicy, entry_fingerprint,
 };
 
 use cloudleaf_dictionary::Dictionary;

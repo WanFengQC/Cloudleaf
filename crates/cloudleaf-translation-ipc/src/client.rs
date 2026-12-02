@@ -17,6 +17,7 @@ use transport::Process;
 const EVENT_CAPACITY: usize = 32;
 const TICK: Duration = Duration::from_millis(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const ACTIVITY_INTERVAL: Duration = Duration::from_millis(10);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub struct WorkerConfig {
     pub(super) catalog_sha256: String,
     pub(super) threads: ResourceThreads,
     pub(super) scheduling: WorkerScheduling,
+    pub(super) cooperative: bool,
     pub(super) host_executable: Option<PathBuf>,
 }
 
@@ -50,6 +52,7 @@ impl WorkerConfig {
             catalog_sha256,
             threads,
             scheduling: WorkerScheduling::Normal,
+            cooperative: false,
             host_executable: None,
         })
     }
@@ -82,6 +85,12 @@ impl WorkerConfig {
         }
         self.scheduling = scheduling;
         Ok(self)
+    }
+
+    /// 显式研究档。要求当前 Worker 支持协作协议。
+    pub fn with_cooperative_scheduling(mut self) -> Self {
+        self.cooperative = true;
+        self
     }
 
     /// 从显式的宿主路径定位兄弟程序，供独立命令和测试宿主使用。
@@ -179,6 +188,7 @@ struct Backend {
     events: Receiver<WorkerEvent>,
     stop: Arc<AtomicBool>,
     pid: Arc<AtomicU32>,
+    activity: Option<Arc<AtomicBool>>,
     handle: JoinHandle<()>,
 }
 
@@ -236,6 +246,13 @@ impl WorkerClient {
             .as_ref()
             .map(|backend| backend.pid.load(Ordering::Acquire))
             .filter(|pid| *pid != 0)
+    }
+
+    /// 合并短时活动信号，不启动进程、不阻塞、不传递输入正文。
+    pub fn note_input_activity(&self) {
+        if let Some(activity) = self.backend.as_ref().and_then(|b| b.activity.as_ref()) {
+            activity.store(true, Ordering::Release);
+        }
     }
 
     pub fn submit(
@@ -403,6 +420,10 @@ impl WorkerClient {
         let (events, receiver) = sync_channel(EVENT_CAPACITY);
         let stop = Arc::new(AtomicBool::new(false));
         let pid = Arc::new(AtomicU32::new(0));
+        let activity = self
+            .config
+            .cooperative
+            .then(|| Arc::new(AtomicBool::new(false)));
         let manager = Supervisor {
             config: self.config.clone(),
             generation,
@@ -410,6 +431,7 @@ impl WorkerClient {
             events,
             stop: Arc::clone(&stop),
             pid: Arc::clone(&pid),
+            activity: activity.clone(),
             pending: initial.into_iter().collect(),
             ready: false,
             last_task_id: 0,
@@ -424,6 +446,7 @@ impl WorkerClient {
             events: receiver,
             stop,
             pid,
+            activity,
             handle,
         });
         self.state = WorkerState::Starting;
@@ -452,6 +475,7 @@ struct Supervisor {
     events: SyncSender<WorkerEvent>,
     stop: Arc<AtomicBool>,
     pid: Arc<AtomicU32>,
+    activity: Option<Arc<AtomicBool>>,
     pending: VecDeque<Pending>,
     ready: bool,
     last_task_id: u64,
@@ -502,9 +526,22 @@ impl Supervisor {
             },
         ))?;
         let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+        let mut next_activity = Instant::now();
         while !self.stop.load(Ordering::Acquire) {
             self.pending.extend(self.requests.try_iter());
             self.dispatch(process)?;
+            if let Some(activity) = &self.activity
+                && self.ready
+                && !self.pending.is_empty()
+                && Instant::now() >= next_activity
+                && activity.swap(false, Ordering::AcqRel)
+            {
+                next_activity = Instant::now() + ACTIVITY_INTERVAL;
+                match process.send(Envelope::new(self.generation, Command::InputActivity {})) {
+                    Ok(()) | Err(IpcError::Busy) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             if !self.ready && Instant::now() >= handshake_deadline {
                 return Err(IpcError::HandshakeTimeout);
             }
@@ -718,6 +755,7 @@ mod tests {
             events,
             stop: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(AtomicU32::new(0)),
+            activity: None,
             pending: VecDeque::from([Pending {
                 key,
                 direction: Direction::ZhEn,
@@ -775,6 +813,7 @@ mod tests {
             events,
             stop: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(AtomicU32::new(42)),
+            activity: None,
             handle: thread::spawn(|| {}),
         });
         assert!(!client.wait_for_shutdown(Duration::from_secs(1)));

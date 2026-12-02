@@ -1,14 +1,15 @@
 use super::{
     AugmentationMode, Candidate, Config, ExperimentalDiagnostic, ExperimentalStrategy, LaneStatus,
-    LanguageSnapshot, Lattice, LightweightRerank, SearchDiagnostic, SearchPath, SearchSnapshot,
-    SentenceBackend, project_augmentation,
+    LanguageSnapshot, Lattice, LightweightRerank, ResearchLanguageSnapshot, SearchDiagnostic,
+    SearchPath, SearchSnapshot, SentenceBackend, project_augmentation,
 };
 use cloudleaf_pinyin::SchemeConfig;
 use cloudleaf_search::{
     Cancellation, LatticeSnapshot, SearchResult,
     augmentation::{
-        DeepFusion, DeepFusionDiagnostics, LightweightResult, augment_candidates_realtime,
-        augment_candidates_with_fusion, rerank_ordinary,
+        DeepFusion, DeepFusionDiagnostics, LanguageOrder, LightweightResult, WordRankingTrace,
+        augment_candidates_realtime, augment_candidates_with_fusion, rerank_ordinary,
+        rerank_with_words,
     },
 };
 use cloudleaf_types::{CoreError, ErrorCode};
@@ -76,6 +77,14 @@ pub struct DeepCandidateRequest {
     preparation: DeepPreparation,
     config: Config,
     display_limit: usize,
+    previous_word: Option<String>,
+    context_identity: Option<Arc<()>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WordResearchPolicy {
+    pub order: LanguageOrder,
+    pub selective_frontier: bool,
 }
 
 impl DeepCandidateRequest {
@@ -84,7 +93,7 @@ impl DeepCandidateRequest {
     }
 
     pub fn compute(self, cancellation: &Cancellation) -> Result<DeepCandidateResult, CoreError> {
-        self.compute_with_policy(cancellation, None)
+        self.compute_with_policy(cancellation, None, None)
     }
 
     pub fn compute_with_fusion(
@@ -92,19 +101,58 @@ impl DeepCandidateRequest {
         cancellation: &Cancellation,
         fusion: DeepFusion,
     ) -> Result<DeepCandidateResult, CoreError> {
-        self.compute_with_policy(cancellation, Some(fusion))
+        self.compute_with_policy(cancellation, Some(fusion), None)
+    }
+
+    /// 模型仅来自已经预载入的研究资源，不接触同步按键路径。
+    pub fn compute_with_words(
+        self,
+        cancellation: &Cancellation,
+        snapshot: &ResearchLanguageSnapshot,
+        policy: WordResearchPolicy,
+    ) -> Result<DeepCandidateResult, CoreError> {
+        if snapshot.binding != self.binding.snapshot.version()
+            || !snapshot
+                .words
+                .is_compatible_lexicon(&self.binding.snapshot.lexicon)
+            || snapshot.words.source_policy_sha256().is_none()
+            || snapshot
+                .character
+                .as_ref()
+                .is_some_and(|model| !Arc::ptr_eq(model, &self.binding.character))
+        {
+            return Err(CoreError::new(
+                ErrorCode::InvalidConfig,
+                "深度词级模型与当前资源不符",
+            ));
+        }
+        let fusion = if policy.selective_frontier {
+            DeepFusion::SelectiveFrontier
+        } else {
+            DeepFusion::Unified
+        };
+        self.compute_with_policy(cancellation, Some(fusion), Some((snapshot, policy.order)))
+    }
+
+    pub(crate) fn with_previous_word(mut self, previous: Option<String>, context: Arc<()>) -> Self {
+        self.previous_word = previous;
+        self.context_identity = Some(context);
+        self
     }
 
     fn compute_with_policy(
         self,
         cancellation: &Cancellation,
         fusion: Option<DeepFusion>,
+        words: Option<(&ResearchLanguageSnapshot, LanguageOrder)>,
     ) -> Result<DeepCandidateResult, CoreError> {
         let Self {
             binding,
             preparation,
             mut config,
             display_limit,
+            previous_word,
+            context_identity,
         } = self;
         let DeepPreparation {
             graph,
@@ -118,7 +166,7 @@ impl DeepCandidateRequest {
             .map_err(|_| CoreError::new(ErrorCode::InvalidConfig, "深度词格与词典身份不符"))?;
         let lexical_model = binding.lexical.snapshot.model();
         let character_model = binding.character.snapshot.model();
-        let augmented = if let Some(policy) = fusion {
+        let mut augmented = if let Some(policy) = fusion {
             augment_candidates_with_fusion(
                 &graph,
                 &ordinary,
@@ -142,6 +190,19 @@ impl DeepCandidateRequest {
                 cancellation,
             )
         };
+        let word_ranking = words.map(|(snapshot, order)| {
+            rerank_with_words(
+                &graph,
+                &ordinary,
+                &mut augmented,
+                &snapshot.words,
+                character_model,
+                previous_word.as_deref(),
+                order,
+                config.max_expansions,
+                cancellation,
+            )
+        });
         if cancellation.is_cancelled() {
             return Err(CoreError::new(ErrorCode::StaleCandidate, "深度候选已取消"));
         }
@@ -154,13 +215,27 @@ impl DeepCandidateRequest {
             Some(DeepFusion::Adaptive) => "cloudleaf-deep-adaptive-v1",
             Some(DeepFusion::Unified) => "cloudleaf-deep-unified-v1",
             Some(DeepFusion::UnifiedFrontier) => "cloudleaf-deep-unified-frontier-v1",
+            Some(DeepFusion::SelectiveFrontier) => "cloudleaf-deep-selective-frontier-v1",
         };
+        let research_version = words.map(|(model, order)| {
+            experiment.version = order.version();
+            format!(
+                "{}:{}:{fusion:?}",
+                binding.lexical.version(),
+                model.version()
+            )
+        });
         let publish = matches!(
             augmented.context,
             LaneStatus::Complete | LaneStatus::Approximate
         ) || (matches!(
             fusion,
-            Some(DeepFusion::Adaptive | DeepFusion::Unified | DeepFusion::UnifiedFrontier)
+            Some(
+                DeepFusion::Adaptive
+                    | DeepFusion::Unified
+                    | DeepFusion::UnifiedFrontier
+                    | DeepFusion::SelectiveFrontier
+            )
         ) && matches!(
             augmented.assisted,
             LaneStatus::Complete | LaneStatus::Approximate
@@ -168,7 +243,11 @@ impl DeepCandidateRequest {
         let fusion_diagnostic = augmented.research_fusion.clone();
         let (candidates, paths) = project_augmentation(
             &binding.snapshot,
-            Some(binding.lexical.version()),
+            Some(
+                research_version
+                    .as_deref()
+                    .unwrap_or(binding.lexical.version()),
+            ),
             &binding.raw,
             &graph,
             &mut experiment,
@@ -184,6 +263,8 @@ impl DeepCandidateRequest {
             paths,
             cancellation: cancellation.clone(),
             fusion_diagnostic,
+            word_ranking,
+            context_identity,
         })
     }
 }
@@ -195,6 +276,8 @@ pub struct DeepCandidateResult {
     pub(crate) paths: Vec<SearchPath>,
     cancellation: Cancellation,
     fusion_diagnostic: Option<DeepFusionDiagnostics>,
+    word_ranking: Option<WordRankingTrace>,
+    pub(crate) context_identity: Option<Arc<()>>,
 }
 
 impl DeepCandidateResult {
@@ -208,6 +291,10 @@ impl DeepCandidateResult {
 
     pub fn fusion_diagnostic(&self) -> Option<&DeepFusionDiagnostics> {
         self.fusion_diagnostic.as_ref()
+    }
+
+    pub fn word_ranking(&self) -> Option<&WordRankingTrace> {
+        self.word_ranking.as_ref()
     }
 }
 
@@ -308,6 +395,8 @@ impl SentenceBackend {
             preparation,
             config: self.config.clone(),
             display_limit,
+            previous_word: None,
+            context_identity: None,
         })
     }
 

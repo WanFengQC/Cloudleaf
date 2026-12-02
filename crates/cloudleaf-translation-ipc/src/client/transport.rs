@@ -37,6 +37,9 @@ impl Process {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if config.cooperative {
+            command.arg("--cooperative-v1");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

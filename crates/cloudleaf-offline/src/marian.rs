@@ -1,4 +1,5 @@
-use crate::beam::{self, BeamTokens};
+pub use crate::beam::DecodeEnd;
+use crate::beam::{self, BeamTokens, StopPolicy};
 use crate::manager::{
     ModelState, VerifiedCatalog, VerifiedModel, read_json, verify_catalog, verify_catalog_direction,
 };
@@ -177,6 +178,7 @@ pub struct InferenceStats {
     pub generated_steps: usize,
     pub output_truncated: bool,
     pub decoding: String,
+    pub decode_end: DecodeEnd,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub beam_evaluations: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +194,8 @@ pub enum MarianDecoding {
     #[default]
     Greedy,
     BeamTwoLengthV1,
+    BeamTwoLengthBoundV2,
+    BeamTwoLengthFullBudgetV2,
 }
 
 impl MarianDecoding {
@@ -199,8 +203,20 @@ impl MarianDecoding {
         match self {
             Self::Greedy => "greedy-pad-suppressed",
             Self::BeamTwoLengthV1 => "beam-2-length-v1",
+            Self::BeamTwoLengthBoundV2 => "beam-2-length-bound-v2",
+            Self::BeamTwoLengthFullBudgetV2 => "beam-2-length-full-budget-v2",
         }
     }
+}
+
+type DecoderBoundary<'a> =
+    dyn FnMut(&TranslationCancellation) -> Result<(), TranslationError> + Send + 'a;
+
+struct DecoderOptions<'a> {
+    decoding: MarianDecoding,
+    limit: usize,
+    collect_greedy_score: bool,
+    boundary: Option<&'a mut DecoderBoundary<'a>>,
 }
 
 struct LoadedModel {
@@ -340,6 +356,66 @@ impl MarianProvider {
         cancellation: &TranslationCancellation,
         decoding: MarianDecoding,
     ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
+        self.translate_configured(
+            request,
+            cancellation,
+            DecoderOptions {
+                decoding,
+                limit: MAX_OUTPUT_TOKENS,
+                collect_greedy_score: false,
+                boundary: None,
+            },
+        )
+    }
+
+    /// 研究入口记录真实分词词表上的对数概率，并允许额外解码使用更小预算。
+    pub fn translate_research(
+        &self,
+        request: &TranslationRequest,
+        cancellation: &TranslationCancellation,
+        decoding: MarianDecoding,
+        limit: usize,
+    ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
+        if !(2..=MAX_OUTPUT_TOKENS).contains(&limit) {
+            return Err(TranslationError::InvalidConfig);
+        }
+        self.translate_configured(
+            request,
+            cancellation,
+            DecoderOptions {
+                decoding,
+                limit,
+                collect_greedy_score: decoding == MarianDecoding::Greedy,
+                boundary: None,
+            },
+        )
+    }
+
+    /// 只在离线 Greedy 解码步骤之间调用，宿主不参与本地计算或缓存。
+    pub fn translate_with_decoder_boundary(
+        &self,
+        request: &TranslationRequest,
+        cancellation: &TranslationCancellation,
+        boundary: &mut DecoderBoundary<'_>,
+    ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
+        self.translate_configured(
+            request,
+            cancellation,
+            DecoderOptions {
+                decoding: MarianDecoding::Greedy,
+                limit: MAX_OUTPUT_TOKENS,
+                collect_greedy_score: false,
+                boundary: Some(boundary),
+            },
+        )
+    }
+
+    fn translate_configured(
+        &self,
+        request: &TranslationRequest,
+        cancellation: &TranslationCancellation,
+        options: DecoderOptions<'_>,
+    ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
         request.validate(16 * 1024)?;
         cancellation.check()?;
         let mut models = self.models.try_lock().map_err(|error| match error {
@@ -359,7 +435,7 @@ impl MarianProvider {
                 cancellation,
                 &self.catalog_sha256,
                 resident_models,
-                decoding,
+                options,
             );
             model.model.reset_kv_cache();
             result
@@ -451,7 +527,7 @@ fn infer(
     cancellation: &TranslationCancellation,
     catalog_sha256: &str,
     resident_models: usize,
-    decoding: MarianDecoding,
+    mut options: DecoderOptions<'_>,
 ) -> Result<(ProviderOutput, InferenceStats), TranslationError> {
     let started = Instant::now();
     let encoded = model.tokenizer.encode(&request.text)?;
@@ -471,9 +547,18 @@ fn infer(
     let encoder_ns = encoder_started.elapsed().as_nanos() as u64;
     cancellation.check()?;
     let decoder_started = Instant::now();
-    let (output, beam) = match decoding {
-        MarianDecoding::Greedy => (greedy(model, &encoder, cancellation)?, None),
-        MarianDecoding::BeamTwoLengthV1 => {
+    let (output, evaluations, probability, length_score, decode_end) = match options.decoding {
+        MarianDecoding::Greedy => {
+            let (tokens, probability) = greedy(model, &encoder, cancellation, &mut options)?;
+            (tokens, None, probability, None, DecodeEnd::Eos)
+        }
+        beam => {
+            let policy = match beam {
+                MarianDecoding::BeamTwoLengthV1 => StopPolicy::Legacy,
+                MarianDecoding::BeamTwoLengthBoundV2 => StopPolicy::ProvenBound,
+                MarianDecoding::BeamTwoLengthFullBudgetV2 => StopPolicy::FullBudget,
+                MarianDecoding::Greedy => unreachable!("已匹配贪心解码"),
+            };
             // Candle 的模型克隆共享权重张量；各活跃候选持有独立的 KV 缓存状态。
             let result = beam::decode(
                 model.model.clone(),
@@ -481,18 +566,18 @@ fn infer(
                     start: model.config.decoder_start_token_id,
                     eos: model.config.eos_token_id,
                     pad: model.config.pad_token_id,
-                    limit: MAX_OUTPUT_TOKENS,
+                    limit: options.limit,
                 },
+                policy,
                 cancellation,
                 |branch, previous, position| decoder_logits(branch, &encoder, previous, position),
             )?;
             (
                 result.tokens,
-                Some((
-                    result.evaluations,
-                    result.log_probability,
-                    result.length_score,
-                )),
+                Some(result.evaluations),
+                Some(result.log_probability),
+                Some(result.length_score),
+                result.end,
             )
         }
     };
@@ -525,10 +610,11 @@ fn infer(
             output_tokens: output.len(),
             generated_steps: output.len() + 1,
             output_truncated: false,
-            decoding: decoding.identity().to_owned(),
-            beam_evaluations: beam.map(|result| result.0),
-            sequence_log_probability: beam.map(|result| result.1),
-            length_score: beam.map(|result| result.2),
+            decoding: options.decoding.identity().to_owned(),
+            decode_end,
+            beam_evaluations: evaluations,
+            sequence_log_probability: probability,
+            length_score,
             compute_threads: rayon::current_num_threads(),
             resident_models,
         },
@@ -556,11 +642,18 @@ fn greedy(
     model: &mut LoadedModel,
     encoder: &Tensor,
     cancellation: &TranslationCancellation,
-) -> Result<Vec<u32>, TranslationError> {
+    options: &mut DecoderOptions<'_>,
+) -> Result<(Vec<u32>, Option<f64>), TranslationError> {
     let mut previous = model.config.decoder_start_token_id;
     let mut output = Vec::new();
-    for position in 0..MAX_OUTPUT_TOKENS {
+    let mut score = 0.0;
+    for position in 0..options.limit {
         cancellation.check()?;
+        if position != 0
+            && let Some(boundary) = &mut options.boundary
+        {
+            boundary(cancellation)?;
+        }
         let logits = decoder_logits(&mut model.model, encoder, previous, position)?;
         cancellation.check()?;
         let next = logits
@@ -570,10 +663,19 @@ fn greedy(
             .max_by(|(left_id, left), (right_id, right)| {
                 left.total_cmp(right).then_with(|| right_id.cmp(left_id))
             })
-            .map(|(id, _)| id as u32)
             .ok_or(TranslationError::InvalidResponse)?;
+        let (next, value) = (next.0 as u32, f64::from(*next.1));
+        if options.collect_greedy_score {
+            score -= logits
+                .iter()
+                .enumerate()
+                .filter(|(id, v)| *id != model.config.pad_token_id as usize && v.is_finite())
+                .map(|(_, v)| (f64::from(*v) - value).exp())
+                .sum::<f64>()
+                .ln();
+        }
         if next == model.config.eos_token_id {
-            return Ok(output);
+            return Ok((output, options.collect_greedy_score.then_some(score)));
         }
         output.push(next);
         previous = next;

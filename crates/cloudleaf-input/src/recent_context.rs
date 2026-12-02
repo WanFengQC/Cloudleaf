@@ -1,7 +1,10 @@
 //! 研究宿主显式使用的短期连续输入上下文。
 
-use crate::InputEngine;
-use cloudleaf_types::{CommitOutcome, EventResult, InputEvent, InputMode, Key};
+use crate::{DeepCandidateRequest, DeepCandidateResult, InputEngine};
+use cloudleaf_types::{
+    CommitOutcome, CoreError, ErrorCode, EventResult, InputEvent, InputFrame, InputMode, Key,
+};
+use std::sync::Arc;
 
 pub struct ResearchLocalInput {
     engine: InputEngine,
@@ -9,6 +12,9 @@ pub struct ResearchLocalInput {
     caret_known: bool,
     eligible_commit: Option<u64>,
     previous: Option<char>,
+    previous_word: Option<String>,
+    word_commit: Option<u64>,
+    context_identity: Arc<()>,
 }
 
 impl ResearchLocalInput {
@@ -19,6 +25,9 @@ impl ResearchLocalInput {
             caret_known: false,
             eligible_commit: None,
             previous: None,
+            previous_word: None,
+            word_commit: None,
+            context_identity: Arc::new(()),
         }
     }
 
@@ -43,11 +52,38 @@ impl ResearchLocalInput {
         &self.engine
     }
 
+    pub fn prepare_deep_candidates(&mut self) -> Result<DeepCandidateRequest, CoreError> {
+        self.engine.prepare_deep_candidates().map(|request| {
+            request.with_previous_word(self.previous_word.clone(), self.context_identity.clone())
+        })
+    }
+
+    pub fn publish_deep_candidates(
+        &mut self,
+        revision: u64,
+        result: &DeepCandidateResult,
+    ) -> Result<InputFrame, CoreError> {
+        if result
+            .context_identity
+            .as_ref()
+            .is_none_or(|id| !Arc::ptr_eq(id, &self.context_identity))
+        {
+            return Err(CoreError::new(
+                ErrorCode::StaleCandidate,
+                "当前输入上下文已失效",
+            ));
+        }
+        self.engine.publish_deep_candidates(revision, result)
+    }
+
     /// 用于外部光标、词典、模型、模式或设置变化。重新绑定前没有可靠上下文。
     pub fn invalidate(&mut self) {
         self.caret_known = false;
         self.eligible_commit = None;
         self.previous = None;
+        self.previous_word = None;
+        self.word_commit = None;
+        self.context_identity = Arc::new(());
     }
 
     pub fn engine_after_invalidation(&mut self) -> &mut InputEngine {
@@ -72,26 +108,41 @@ impl ResearchLocalInput {
         if key && !result.handled {
             self.invalidate();
         }
-        self.mark_commit(&result);
+        self.mark_commit(&result, key);
         result
     }
 
     pub fn select_candidate(&mut self, revision: u64, candidate_id: &str) -> EventResult {
         let result = self.engine.select_candidate(revision, candidate_id);
-        self.mark_commit(&result);
+        self.mark_commit(&result, true);
         result
     }
 
     pub fn confirm_literal(&mut self, revision: u64) -> EventResult {
         let result = self.engine.confirm_literal(revision, "");
-        self.mark_commit(&result);
+        self.mark_commit(&result, false);
         result
     }
 
-    fn mark_commit(&mut self, result: &EventResult) {
+    fn mark_commit(&mut self, result: &EventResult, can_select: bool) {
         if let Some(request) = &result.commit {
             self.eligible_commit =
                 (self.caret_known && result.frame.mode == InputMode::Chinese).then_some(request.id);
+            self.word_commit = (can_select
+                && self.eligible_commit.is_some()
+                && self.engine.search_diagnostic().is_some_and(|diagnostic| {
+                    self.engine.candidates.iter().any(|candidate| {
+                        candidate.text == request.text
+                            && diagnostic.paths.iter().any(|path| {
+                                path.candidate_id == candidate.id
+                                    && path.provenance.is_none()
+                                    && !path.edges.is_empty()
+                                    && path.features.interpretation_cost.edits == 0
+                                    && path.features.interpretation_cost.fuzzy == 0
+                            })
+                    })
+                }))
+            .then_some(request.id);
         }
     }
 
@@ -106,20 +157,28 @@ impl ResearchLocalInput {
         if self.target != Some(target_epoch) || pending.id != commit_id {
             return None;
         }
-        let value = (outcome == CommitOutcome::Applied
+        let eligible = outcome == CommitOutcome::Applied
             && self.eligible_commit == Some(commit_id)
             && self.engine.pending_selection().is_some_and(|evidence| {
                 evidence.commit_id == commit_id && !evidence.entries.is_empty()
-            }))
-        .then(|| {
-            pending
-                .text
-                .chars()
-                .next_back()
-                .filter(|c| han_character(*c))
-        })
-        .flatten();
+            });
+        let value = eligible
+            .then(|| {
+                pending
+                    .text
+                    .chars()
+                    .next_back()
+                    .filter(|c| han_character(*c))
+            })
+            .flatten();
+        // 只保留连续且已确认上屏的小词，长句与未经确认的内容不保留。
+        let word = (outcome == CommitOutcome::Applied
+            && self.word_commit == Some(commit_id)
+            && pending.text.len() <= 48
+            && pending.text.chars().all(han_character))
+        .then(|| pending.text.clone());
         self.eligible_commit = None;
+        self.word_commit = None;
         let event = match outcome {
             CommitOutcome::Applied => InputEvent::CommitSucceeded { id: commit_id },
             CommitOutcome::NotApplied => InputEvent::CommitFailed { id: commit_id },
@@ -130,6 +189,7 @@ impl ResearchLocalInput {
         };
         let result = self.engine.handle(event);
         self.previous = if result.error.is_none() { value } else { None };
+        self.previous_word = if result.error.is_none() { word } else { None };
         Some(result)
     }
 }

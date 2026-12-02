@@ -427,6 +427,26 @@ impl AdmissionTable {
         if DIAGNOSTICS {
             diagnostics.edge_dedup_probes += 1;
         }
+        // 首次触顶前没有排名索引，用一次词条槽查询完成查重和写入。
+        if cfg!(feature = "compact-admission-research") && self.occupied < self.capacity {
+            match self.buckets[start].rows.entry(key) {
+                Entry::Occupied(mut row) if value < *row.get() => {
+                    row.insert(value);
+                    if DIAGNOSTICS {
+                        diagnostics.edge_updates += 1;
+                    }
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(value);
+                    self.occupied += 1;
+                    if admission == SchemeAdmission::ReachableSuffix {
+                        self.suffix[start] |= self.suffix[key.0];
+                    }
+                }
+                Entry::Occupied(_) => {}
+            }
+            return true;
+        }
         if let Some(&previous) = self.buckets[start].rows.get(&key) {
             if value < previous {
                 if DIAGNOSTICS {

@@ -15,6 +15,7 @@ use cloudleaf_types::{Candidate, CoreError, ErrorCode};
 use realtime::DeepPreparation;
 pub use realtime::{
     DeepCandidateRequest, DeepCandidateResult, MAX_DEEP_SNAPSHOT_BYTES, RealtimeDiagnostic,
+    WordResearchPolicy,
 };
 use ring::digest::{Context, SHA256, digest};
 use std::{collections::BTreeMap, fmt::Write, sync::Arc, time::Instant};

@@ -1,6 +1,6 @@
 use crate::character::{BOS as CHARACTER_BOS, CharacterModel};
 use crate::model::log2_fixed;
-use crate::{BigramModel, ErrorKind, Lattice, Lexicon, SearchError, SearchResult};
+use crate::{BigramModel, Candidate, ErrorKind, Lattice, Lexicon, SearchError, SearchResult};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -10,13 +10,13 @@ const UNKNOWN: &str = "<unk>";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 200_000;
 const MAX_COUNT: u64 = 1_100_000;
-const PRIOR: u64 = 8;
 pub const MAX_RESEARCH_POOL: usize = 50;
 
 #[derive(Clone, Debug)]
 pub struct WordContextModel {
     lexicon_sha256: String,
     corpus_sha256: String,
+    source_policy_sha256: Option<String>,
     identity: Arc<()>,
     words: Vec<String>,
     counts: Vec<u64>,
@@ -27,6 +27,7 @@ pub struct WordContextModel {
     denominator_units: Vec<i64>,
     unigram_total: u64,
     unigram_total_units: i64,
+    prior: u64,
     vocabulary: u64,
     bos: u32,
     eos: u32,
@@ -59,6 +60,12 @@ pub struct ResearchScore {
     pub boundary_units: i64,
     pub observed_words: usize,
     pub unknown_words: usize,
+    pub observed_pairs: usize,
+    pub internal_observed_pairs: usize,
+    pub character_count: usize,
+    pub unknown_characters: usize,
+    pub prior_context_observed: bool,
+    pub prior_context_gain: Option<i64>,
     pub final_units: i64,
 }
 
@@ -119,14 +126,22 @@ impl WordContextModel {
             return Err(invalid());
         }
         let mut lines = text.lines();
-        if lines.next() != Some("# cloudleaf-word-context-v1") {
-            return Err(invalid());
-        }
+        let prior = match lines.next() {
+            Some("# cloudleaf-word-context-v1") => 8,
+            Some("# cloudleaf-word-context-v2") => 4,
+            _ => return Err(invalid()),
+        };
         let lexicon_sha256 = metadata(lines.next(), "lexicon_sha256")?;
         if lexicon_sha256 != expected_lexicon {
             return Err(invalid());
         }
         let corpus_sha256 = metadata(lines.next(), "corpus_sha256")?;
+        let source_policy_sha256 = (prior == 4)
+            .then(|| metadata(lines.next(), "source_policy_sha256"))
+            .transpose()?;
+        if source_policy_sha256.is_some() && lines.next() != Some("usage\tresearch_only") {
+            return Err(invalid());
+        }
         let mut words = Vec::<String>::new();
         let mut counts = Vec::new();
         let mut pairs = Vec::new();
@@ -218,6 +233,7 @@ impl WordContextModel {
                 outgoing[previous],
                 counts[next],
                 unigram_total,
+                prior,
             );
         }
         for index in 1..starts.len() {
@@ -245,7 +261,7 @@ impl WordContextModel {
         let numerator_units = counts.iter().map(|count| log2_fixed(count + 1)).collect();
         let denominator_units = outgoing
             .iter()
-            .map(|count| log2_fixed((count + PRIOR) * unigram_total))
+            .map(|count| log2_fixed((count + prior) * unigram_total))
             .collect();
         let entries = lexicon
             .entries()
@@ -255,6 +271,7 @@ impl WordContextModel {
         Ok(Self {
             lexicon_sha256: lexicon_sha256.to_owned(),
             corpus_sha256: corpus_sha256.to_owned(),
+            source_policy_sha256: source_policy_sha256.map(str::to_owned),
             identity: lexicon.identity.clone(),
             words,
             counts,
@@ -265,6 +282,7 @@ impl WordContextModel {
             denominator_units,
             unigram_total,
             unigram_total_units: log2_fixed(unigram_total),
+            prior,
             vocabulary,
             bos,
             eos,
@@ -278,6 +296,10 @@ impl WordContextModel {
 
     pub fn lexicon_sha256(&self) -> &str {
         &self.lexicon_sha256
+    }
+
+    pub fn source_policy_sha256(&self) -> Option<&str> {
+        self.source_policy_sha256.as_deref()
     }
 
     pub fn is_compatible_lexicon(&self, lexicon: &Lexicon) -> bool {
@@ -294,6 +316,10 @@ impl WordContextModel {
         std::mem::size_of::<Self>()
             + self.lexicon_sha256.capacity()
             + self.corpus_sha256.capacity()
+            + self
+                .source_policy_sha256
+                .as_ref()
+                .map_or(0, String::capacity)
             + self.words.iter().map(String::capacity).sum::<usize>()
             + self.words.capacity() * std::mem::size_of::<String>()
             + self.counts.capacity() * std::mem::size_of::<u64>()
@@ -308,17 +334,27 @@ impl WordContextModel {
         self.numerator_units[next as usize] - self.unigram_total_units
     }
 
-    fn transition(&self, previous: u32, next: u32) -> i64 {
+    fn transition(&self, previous: u32, next: u32) -> (i64, u64) {
         let previous_index = previous as usize;
-        let rows = &self.pairs[self.starts[previous_index]..self.starts[previous_index + 1]];
-        if let Ok(index) = rows.binary_search_by_key(&next, |pair| pair.next) {
-            return rows[index].units;
+        if let Some(pair) = self.pair(previous, next) {
+            return (pair.units, pair.observed);
         }
-        self.numerator_units[next as usize] + log2_fixed(PRIOR)
-            - self.denominator_units[previous_index]
+        (
+            self.numerator_units[next as usize] + log2_fixed(self.prior)
+                - self.denominator_units[previous_index],
+            0,
+        )
     }
 
-    fn literal_transition(&self, previous: u32, next: u32) -> i64 {
+    fn pair(&self, previous: u32, next: u32) -> Option<&Pair> {
+        let index = previous as usize;
+        let rows = &self.pairs[self.starts[index]..self.starts[index + 1]];
+        rows.binary_search_by_key(&next, |pair| pair.next)
+            .ok()
+            .map(|index| &rows[index])
+    }
+
+    fn literal_transition(&self, previous: u32, next: u32) -> (i64, u64) {
         let mut outgoing = 0;
         let mut observed = 0;
         for pair in &self.pairs {
@@ -329,24 +365,26 @@ impl WordContextModel {
                 }
             }
         }
-        transition_units(
+        (
+            transition_units(
+                observed,
+                outgoing,
+                self.counts[next as usize],
+                self.unigram_total,
+                self.prior,
+            ),
             observed,
-            outgoing,
-            self.counts[next as usize],
-            self.unigram_total,
         )
     }
 
-    fn score(
+    fn path_score(
         &self,
         graph: &Lattice<'_>,
-        pool: &SearchResult,
-        index: usize,
-        ranker: ResearchRanker,
+        candidate: &Candidate,
         character: Option<&CharacterModel>,
+        prior_word: Option<u32>,
         literal: bool,
     ) -> ResearchScore {
-        let candidate = &pool.candidates[index];
         let transition = if literal {
             Self::literal_transition
         } else {
@@ -355,13 +393,18 @@ impl WordContextModel {
         let mut previous = self.bos;
         let mut observed_words = 0;
         let mut unknown_words = 0;
+        let mut observed_pairs = 0;
+        let mut internal_observed_pairs = 0;
         let mut words = 0i64;
         let mut unigram_units = 0;
         let mut word_units = 0;
         let mut boundary_units = 0;
         let mut character_units = 0;
         let mut character_count = 0;
+        let mut unknown_characters = 0;
         let mut last_character = CHARACTER_BOS;
+        let mut prior_context_gain = None;
+        let mut prior_context_observed = false;
         for &edge in &candidate.edge_indices {
             let entry = graph.edges[edge].entry;
             let next = if literal {
@@ -375,9 +418,19 @@ impl WordContextModel {
                 observed_words += 1;
             }
             unigram_units += self.unigram(next);
-            let current = transition(self, previous, next);
+            let (current, pair_observations) = transition(self, previous, next);
+            let observed =
+                pair_observations != 0 && previous != self.unknown && next != self.unknown;
+            observed_pairs += usize::from(observed);
             if previous == self.bos {
                 boundary_units += current;
+                if let Some(prior) = prior_word.filter(|_| next != self.unknown) {
+                    let (units, count) = transition(self, prior, next);
+                    prior_context_gain = Some(units - current);
+                    prior_context_observed = count != 0;
+                }
+            } else {
+                internal_observed_pairs += usize::from(observed);
             }
             word_units += current;
             previous = next;
@@ -385,24 +438,25 @@ impl WordContextModel {
             if let Some(model) = character {
                 let score = model.entry(entry);
                 character_units += model.transition(last_character, score.first) + score.internal;
-                character_count += score.characters as i64;
+                character_count += score.characters;
+                unknown_characters += score.unknown;
                 last_character = score.last;
             }
         }
-        let finish = transition(self, previous, self.eos);
+        let (finish, finish_count) = transition(self, previous, self.eos);
+        observed_pairs += usize::from(finish_count != 0 && previous != self.unknown);
         boundary_units += finish;
         word_units = (word_units + finish) / (words + 1);
-        unigram_units /= words.max(1);
-        let character_units = character
-            .map(|model| (character_units + model.finish(last_character)) / (character_count + 1));
-        let contents = match ranker {
-            ResearchRanker::Unigram => unigram_units,
-            ResearchRanker::Word => word_units,
-            ResearchRanker::Character => character_units.unwrap_or(0),
-            ResearchRanker::Mixed => (word_units + character_units.unwrap_or(0)) / 2,
+        unigram_units = if self.source_policy_sha256.is_some() {
+            (unigram_units + self.unigram(self.eos)) / (words + 1)
+        } else {
+            unigram_units / words.max(1)
         };
+        let character_units = character.map(|model| {
+            (character_units + model.finish(last_character)) / (character_count as i64 + 1)
+        });
         ResearchScore {
-            pool_index: index,
+            pool_index: 0,
             base_units: candidate.score,
             unigram_units,
             word_units,
@@ -410,8 +464,75 @@ impl WordContextModel {
             boundary_units,
             observed_words,
             unknown_words,
-            final_units: contents + candidate.features.structural_units,
+            observed_pairs,
+            internal_observed_pairs,
+            character_count,
+            unknown_characters,
+            prior_context_observed,
+            prior_context_gain,
+            final_units: word_units + candidate.features.structural_units,
         }
+    }
+
+    fn score(
+        &self,
+        graph: &Lattice<'_>,
+        pool: &SearchResult,
+        index: usize,
+        ranker: ResearchRanker,
+        character: Option<&CharacterModel>,
+        literal: bool,
+    ) -> ResearchScore {
+        let candidate = &pool.candidates[index];
+        let mut score = self.path_score(graph, candidate, character, None, literal);
+        score.pool_index = index;
+        let contents = match ranker {
+            ResearchRanker::Unigram => score.unigram_units,
+            ResearchRanker::Word => score.word_units,
+            ResearchRanker::Character => score.character_units.unwrap_or(0),
+            ResearchRanker::Mixed => (score.word_units + score.character_units.unwrap_or(0)) / 2,
+        };
+        score.final_units = contents + candidate.features.structural_units;
+        score
+    }
+
+    /// 深度重排只评分本图的完整路径。前文证据独立报告，不更改句首模型分数。
+    pub fn score_candidate(
+        &self,
+        graph: &Lattice<'_>,
+        candidate: &Candidate,
+        character: Option<&BigramModel>,
+        previous: Option<&str>,
+    ) -> Result<ResearchScore, SearchError> {
+        let model = character.and_then(|model| model.character.as_ref());
+        if !self.is_compatible_lexicon(graph.lexicon)
+            || character.is_some() != model.is_some()
+            || character.is_some_and(|model| !model.is_compatible_lexicon(graph.lexicon))
+            || candidate.edge_indices.is_empty()
+            || candidate.edge_indices.len() != candidate.entry_ids.len()
+        {
+            return Err(invalid());
+        }
+        let mut position = 0;
+        let mut remaining = candidate.text.as_str();
+        for (&index, entry_id) in candidate.edge_indices.iter().zip(&candidate.entry_ids) {
+            let edge = graph.edges.get(index).ok_or_else(invalid)?;
+            let entry = &graph.lexicon.entries()[edge.entry];
+            if edge.start != position || entry.id != *entry_id {
+                return Err(invalid());
+            }
+            remaining = remaining
+                .strip_prefix(entry.text.as_str())
+                .ok_or_else(invalid)?;
+            position = edge.end;
+        }
+        if !remaining.is_empty() || position != graph.letters().len() {
+            return Err(invalid());
+        }
+        let prior_word = previous
+            .filter(|previous| !matches!(*previous, START | END | UNKNOWN))
+            .and_then(|previous| id(&self.words, previous));
+        Ok(self.path_score(graph, candidate, model, prior_word, false))
     }
 
     fn shape<'a>(
@@ -566,23 +687,22 @@ impl WordContextModel {
         if previous == self.unknown || next == self.unknown {
             return 0;
         }
-        let index = previous as usize;
-        let rows = &self.pairs[self.starts[index]..self.starts[index + 1]];
-        let Some(row) = rows
-            .binary_search_by_key(&next, |pair| pair.next)
-            .ok()
-            .map(|index| &rows[index])
-            .filter(|row| row.observed >= 2)
-        else {
+        let Some(row) = self.pair(previous, next).filter(|row| row.observed >= 2) else {
             return 0;
         };
         (row.units - self.unigram(next)).clamp(0, 1024)
     }
 }
 
-fn transition_units(pair_count: u64, prior_count: u64, word_count: u64, total: u64) -> i64 {
-    log2_fixed(pair_count * total + PRIOR * (word_count + 1))
-        - log2_fixed((prior_count + PRIOR) * total)
+fn transition_units(
+    pair_count: u64,
+    prior_count: u64,
+    word_count: u64,
+    total: u64,
+    prior: u64,
+) -> i64 {
+    log2_fixed(pair_count * total + prior * (word_count + 1))
+        - log2_fixed((prior_count + prior) * total)
 }
 
 fn preference(pool: &SearchResult, left: usize, right: usize) -> Ordering {

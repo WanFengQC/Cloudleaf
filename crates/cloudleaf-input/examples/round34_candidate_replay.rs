@@ -1,9 +1,13 @@
 //! 使用固定开发轨迹重放实际选词与回执，不读取应用窗口。
 use cloudleaf_input::{
     CorrectionConfig, ExperimentalStrategy, FuzzyDirection, FuzzyPair, FuzzyRule, InputConfig,
-    InputEngine, LanguageSnapshot, LightweightRerank, PinyinScheme, SchemeConfig, SearchSnapshot,
+    InputEngine, LanguageSnapshot, LightweightRerank, PinyinScheme, ResearchLanguageSnapshot,
+    SchemeConfig, SearchSnapshot, WordResearchPolicy,
 };
-use cloudleaf_search::{Cancellation, Config, Method, Ranker, augmentation::DeepFusion};
+use cloudleaf_search::{
+    Cancellation, Config, Method, Ranker, ResearchRanker,
+    augmentation::{DeepFusion, LanguageOrder},
+};
 use cloudleaf_types::{InputEvent, Key};
 use std::time::Instant;
 use std::{error::Error, sync::Arc};
@@ -42,6 +46,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         character_sha,
         &snapshot,
     )?);
+    let language_order = match selector {
+        Some("word-unigram") => Some(LanguageOrder::Unigram),
+        Some("word-bigram") => Some(LanguageOrder::Bigram),
+        Some("word-character") => Some(LanguageOrder::Character),
+        Some("word-joint") => Some(LanguageOrder::Joint),
+        Some("word-conditional" | "word-selective") => Some(LanguageOrder::Conditional),
+        _ => None,
+    };
+    let words = if language_order.is_some() {
+        let [artifact, sha] = &args[8..] else {
+            return Err("词级回放需要固定模型路径与 SHA".into());
+        };
+        let words = ResearchLanguageSnapshot::from_verified_tsv(
+            &std::fs::read_to_string(artifact)?,
+            sha,
+            &snapshot,
+            Some(character.clone()),
+            ResearchRanker::Word,
+            50,
+        )?;
+        println!(
+            "WORD_MODEL\t{sha}\t{}\t{}",
+            words.version(),
+            words.estimated_bytes()
+        );
+        Some(words)
+    } else {
+        None
+    };
     println!(
         "READY\t{runtime_sha}\t{lexical_sha}\t{character_sha}\t{}\t{}\t{}\t{}",
         started.elapsed().as_nanos(),
@@ -53,6 +86,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         let fields: Vec<_> = line.split('\t').collect();
         let [id, _, scheme, raw, target, ..] = fields.as_slice() else {
             return Err("开发用例需包含 id/group/scheme/raw/target".into());
+        };
+        let interactive = || ExperimentalStrategy::Realtime {
+            character: character.clone(),
+            rerank: LightweightRerank::Confidence,
         };
         for (label, strategy) in [
             ("stable", ExperimentalStrategy::Stable),
@@ -112,6 +149,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                     rerank: LightweightRerank::Confidence,
                 },
             ),
+            ("deep-selective", interactive()),
+            ("word-unigram", interactive()),
+            ("word-bigram", interactive()),
+            ("word-character", interactive()),
+            ("word-joint", interactive()),
+            ("word-conditional", interactive()),
+            ("word-selective", interactive()),
             (
                 "context",
                 ExperimentalStrategy::Context {
@@ -140,8 +184,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "deep-adaptive" => Some(DeepFusion::Adaptive),
                 "deep-unified" => Some(DeepFusion::Unified),
                 "deep-unified-frontier" => Some(DeepFusion::UnifiedFrontier),
+                "deep-selective" => Some(DeepFusion::SelectiveFrontier),
                 _ => None,
             };
+            let round38 = label == "deep-selective" || label.starts_with("word-");
+            if round38 && selector != Some(label) {
+                continue;
+            }
             if match selector {
                 Some("all") => policy.is_some(),
                 Some("round36") => !matches!(
@@ -236,7 +285,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     println!("KEY\t{id}\t{label}\t{offset}\t{elapsed}\t0\t0\t0\tNone\t0\t0");
                 }
             }
-            if label == "deep" || policy.is_some() {
+            if label == "deep" || policy.is_some() || round38 {
                 let before = engine.frame();
                 let start = Instant::now();
                 match engine.prepare_deep_candidates() {
@@ -245,11 +294,21 @@ fn main() -> Result<(), Box<dyn Error>> {
                         let bytes = request.estimated_bytes();
                         let start = Instant::now();
                         let cancellation = Cancellation::default();
-                        let output = if let Some(policy) = policy {
-                            request.compute_with_fusion(&cancellation, policy)?
-                        } else {
-                            request.compute(&cancellation)?
-                        };
+                        let output =
+                            if let Some((snapshot, order)) = words.as_ref().zip(language_order) {
+                                request.compute_with_words(
+                                    &cancellation,
+                                    snapshot,
+                                    WordResearchPolicy {
+                                        order,
+                                        selective_frontier: label == "word-selective",
+                                    },
+                                )?
+                            } else if let Some(policy) = policy {
+                                request.compute_with_fusion(&cancellation, policy)?
+                            } else {
+                                request.compute(&cancellation)?
+                            };
                         let finished = start.elapsed().as_nanos();
                         assert_eq!(engine.frame(), before);
                         let mark = output.diagnostic();
@@ -269,7 +328,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 trace.mixed_work.expansions,
                                 trace.mixed_work.resident_high_water
                             );
-                            if policy == Some(DeepFusion::UnifiedFrontier) {
+                            if policy == Some(DeepFusion::UnifiedFrontier) || round38 {
                                 println!(
                                     "FRONTIER\t{id}\t{label}\t{:?}\t{}\t{}",
                                     trace.frontier,
@@ -277,6 +336,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     trace.frontier_work.resident_high_water
                                 );
                             }
+                            if round38 {
+                                println!(
+                                    "FRONTIER_SELECTIVE\t{id}\t{label}\t{}\t{}",
+                                    trace.selective_supported, trace.selective_added
+                                );
+                            }
+                        }
+                        if let Some(trace) = output.word_ranking() {
+                            println!(
+                                "WORD\t{id}\t{label}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{:?}\t{:?}",
+                                trace.scored,
+                                trace.unscored,
+                                trace.comparisons,
+                                trace.promoted_from,
+                                trace.previous_observed,
+                                trace.budget_refused,
+                                trace.anchor,
+                                trace.proposed
+                            );
                         }
                         if output.is_publishable() {
                             let start = Instant::now();
@@ -352,7 +430,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let candidate = &frame.candidates[rank];
             let mut selection = frame.clone();
-            if policy.is_some() {
+            if policy.is_some() || round38 {
                 while rank >= selection.page_start.saturating_add(selection.page_size) {
                     let previous = selection.page_start;
                     selection = engine.handle(InputEvent::Key(Key::PageDown)).frame;

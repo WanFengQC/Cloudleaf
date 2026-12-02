@@ -140,6 +140,17 @@ pub struct WorkerMetrics {
     pub generated_steps: usize,
     pub queue_wait_ns: u64,
     pub output_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooperation: Option<CooperationMetrics>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CooperationMetrics {
+    pub hints_observed: u64,
+    pub yields: u32,
+    pub cumulative_wait_ns: u64,
+    pub max_wait_ns: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +213,8 @@ pub enum Command {
     Cancel {
         key: RequestKey,
     },
+    /// 只在显式研究档通过同代私有管道发送，不承载输入内容或调度参数。
+    InputActivity {},
     Shutdown {},
 }
 

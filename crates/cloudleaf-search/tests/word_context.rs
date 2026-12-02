@@ -89,6 +89,86 @@ fn strict_schema_rejects_corruption_and_untrusted_resources() {
 }
 
 #[test]
+fn locked_corpus_v2_exposes_observed_pairs_and_rejects_foreign_paths() {
+    let lex = lexicon();
+    let v1 = text();
+    let v2 = v1
+        .replacen("cloudleaf-word-context-v1", "cloudleaf-word-context-v2", 1)
+        .replacen(
+            "W\t</s>",
+            &format!("source_policy_sha256\t{SHA}\nusage\tresearch_only\nW\t</s>"),
+            1,
+        );
+    let model = WordContextModel::from_tsv(&v2, &lex, SHA).unwrap();
+    assert_eq!(model.source_policy_sha256(), Some(SHA));
+    assert_eq!(model.observed_count("乙"), Some(8));
+    assert_eq!(model.observed_count("无"), None);
+    for invalid in [
+        v2.replace("usage\tresearch_only", "usage\tproduction"),
+        v2.replace("source_policy_sha256", "source_sha256"),
+        v2.replace("cloudleaf-word-context-v2", "cloudleaf-word-context-v1"),
+    ] {
+        assert!(WordContextModel::from_tsv(&invalid, &lex, SHA).is_err());
+    }
+    let config = Config {
+        method: Method::PositionDag,
+        ranker: Ranker::Structural,
+        ..Config::default()
+    };
+    let graph = Lattice::build(&lex, "mana", &config).unwrap();
+    let pool = search_graph(&lex, &graph, &config, None, None).unwrap();
+    let in_pool = |text| {
+        pool.candidates
+            .iter()
+            .find(|candidate| candidate.text == text)
+            .unwrap()
+    };
+    let good = in_pool("乙丁");
+    let supported = model.score_candidate(&graph, good, None, None).unwrap();
+    let unsupported = model
+        .score_candidate(&graph, in_pool("甲丁"), None, None)
+        .unwrap();
+    assert_eq!(supported.observed_words, 2);
+    assert_eq!(supported.observed_pairs, 3);
+    assert_eq!(supported.internal_observed_pairs, 1);
+    assert_eq!(unsupported.internal_observed_pairs, 0);
+    assert!(supported.word_units > unsupported.word_units);
+    assert_eq!(supported.unigram_units, unsupported.unigram_units);
+    assert_eq!(supported.prior_context_gain, None);
+    let old = WordContextModel::from_tsv(&v1, &lex, SHA).unwrap();
+    assert_ne!(
+        supported.word_units,
+        old.score_candidate(&graph, good, None, None)
+            .unwrap()
+            .word_units
+    );
+    for ranker in [ResearchRanker::Word, ResearchRanker::Unigram] {
+        assert_eq!(
+            model.rank_pool(&graph, &pool, ranker, None).unwrap(),
+            model.reference_pool(&graph, &pool, ranker, None).unwrap()
+        );
+    }
+    let mut altered = good.clone();
+    altered.text = "乙丙".into();
+    assert!(model.score_candidate(&graph, &altered, None, None).is_err());
+    altered = good.clone();
+    altered.entry_ids[0] = "a".into();
+    assert!(model.score_candidate(&graph, &altered, None, None).is_err());
+    let after = Lattice::build(&lex, "na", &config).unwrap();
+    let after_pool = search_graph(&lex, &after, &config, None, None).unwrap();
+    let with_history = model
+        .score_candidate(&after, &after_pool.candidates[0], None, Some("乙"))
+        .unwrap();
+    assert!(with_history.prior_context_observed);
+    assert!(with_history.prior_context_gain.unwrap() > 0);
+    let unknown_history = model
+        .score_candidate(&after, &after_pool.candidates[0], None, Some("他"))
+        .unwrap();
+    assert_eq!(with_history.word_units, unknown_history.word_units);
+    assert_eq!(unknown_history.prior_context_gain, None);
+}
+
+#[test]
 fn indexed_and_literal_reference_match_every_bounded_candidate() {
     let lex = lexicon();
     let model = WordContextModel::from_tsv(&text(), &lex, SHA).unwrap();

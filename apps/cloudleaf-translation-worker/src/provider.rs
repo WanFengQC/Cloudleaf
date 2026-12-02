@@ -1,3 +1,4 @@
+use crate::cooperation::InputActivity;
 use cloudleaf_offline::{MarianComputePool, MarianProvider, ModelState};
 use cloudleaf_translation::{
     Language, ProviderCapabilities, ProviderIdentity, ProviderOutput, TranslationCancellation,
@@ -6,7 +7,7 @@ use cloudleaf_translation::{
 };
 use cloudleaf_translation_ipc::{Direction, IpcError, PROVIDER_ID, ProgressStage, WorkerMetrics};
 use std::path::PathBuf;
-use std::sync::{Mutex, mpsc::SyncSender};
+use std::sync::{Arc, Mutex, mpsc::SyncSender};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) struct Observation {
@@ -39,6 +40,7 @@ pub(crate) struct LocalMarian {
     sha256: String,
     pool: MarianComputePool,
     notices: SyncSender<Notice>,
+    activity: Option<Arc<InputActivity>>,
     loaded: Mutex<Option<(TranslationDirection, MarianProvider)>>,
 }
 
@@ -48,6 +50,7 @@ impl LocalMarian {
         sha256: String,
         threads: usize,
         notices: SyncSender<Notice>,
+        activity: Option<Arc<InputActivity>>,
     ) -> Result<Self, IpcError> {
         let pool = MarianComputePool::for_worker(threads).map_err(|error| {
             if error == TranslationError::InvalidConfig {
@@ -61,6 +64,7 @@ impl LocalMarian {
             sha256,
             pool,
             notices,
+            activity,
             loaded: Mutex::new(None),
         })
     }
@@ -127,7 +131,15 @@ impl LocalMarian {
         let provider = &loaded.as_ref().expect("同方向模型已加载").1;
         self.send_progress(request_id, ProgressStage::Inferring);
         let inference_started_unix_ns = unix_ns();
-        let result = provider.translate_observed(request, cancellation);
+        let mut cooperation = self.activity.as_ref().map(|activity| activity.request());
+        let result = match cooperation.as_mut() {
+            Some(cooperation) => {
+                provider.translate_with_decoder_boundary(request, cancellation, &mut |token| {
+                    cooperation.at_boundary(token)
+                })
+            }
+            None => provider.translate_observed(request, cancellation),
+        };
         let inference_finished_unix_ns = unix_ns();
         let (output, stats) = result.map_err(both_errors)?;
         Ok((
@@ -150,6 +162,7 @@ impl LocalMarian {
                     generated_steps: stats.generated_steps,
                     queue_wait_ns: 0,
                     output_truncated: stats.output_truncated,
+                    cooperation: cooperation.map(|control| control.metrics()),
                 },
             },
         ))

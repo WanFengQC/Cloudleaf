@@ -1,3 +1,4 @@
+mod cooperation;
 mod provider;
 
 use cloudleaf_translation::{
@@ -10,6 +11,7 @@ use cloudleaf_translation_ipc::{
     RequestKey, ResourceThreads, WorkerOutput, read_frame, valid_sha256, validate_text,
     write_frame,
 };
+use cooperation::InputActivity;
 use provider::{LocalMarian, Notice, Observation, translation_direction, wire_error};
 use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Write};
@@ -26,15 +28,17 @@ struct Settings {
     catalog: PathBuf,
     sha256: String,
     threads: ResourceThreads,
+    cooperative: bool,
 }
 
 impl Settings {
     fn parse() -> Option<Self> {
-        let args: [OsString; 6] = std::env::args_os()
-            .skip(1)
-            .collect::<Vec<_>>()
-            .try_into()
-            .ok()?;
+        let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        let cooperative = args.last().is_some_and(|value| value == "--cooperative-v1");
+        if cooperative {
+            args.pop();
+        }
+        let args: [OsString; 6] = args.try_into().ok()?;
         let [catalog_key, catalog, sha_key, sha, threads_key, threads] = args;
         let sha256 = sha.into_string().ok()?;
         let count = threads.to_str()?.parse::<usize>().ok()?;
@@ -49,6 +53,7 @@ impl Settings {
             catalog: PathBuf::from(catalog),
             sha256,
             threads: ResourceThreads::try_from(count).ok()?,
+            cooperative,
         })
     }
 }
@@ -147,6 +152,7 @@ struct Worker {
     latest_request: u64,
     sha256: String,
     threads: ResourceThreads,
+    activity: Option<Arc<InputActivity>>,
 }
 
 impl Worker {
@@ -156,11 +162,13 @@ impl Worker {
         notices: Receiver<Notice>,
     ) -> Result<Self, IpcError> {
         let mut registry = ProviderRegistry::new();
+        let activity = settings.cooperative.then(|| Arc::new(InputActivity::new()));
         let provider = LocalMarian::new(
             settings.catalog,
             settings.sha256.clone(),
             settings.threads.count(),
             notice_sender,
+            activity.clone(),
         )?;
         registry
             .register(
@@ -193,6 +201,7 @@ impl Worker {
             latest_request: 0,
             sha256: settings.sha256,
             threads: settings.threads,
+            activity,
         })
     }
 
@@ -224,6 +233,14 @@ impl Worker {
                             }
                         }
                         Command::Cancel { .. } => return Err(IpcError::InvalidIdentity),
+                        Command::InputActivity {} => {
+                            let Some(activity) = &self.activity else {
+                                return Err(IpcError::InvalidMessage);
+                            };
+                            if !self.active.is_empty() {
+                                activity.pulse();
+                            }
+                        }
                         Command::Handshake { .. } => return Err(IpcError::InvalidMessage),
                         Command::Shutdown {} => return Ok(()),
                     }

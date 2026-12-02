@@ -149,6 +149,23 @@ fn worker_limit_disagreement_is_rejected_before_advertising_capabilities() {
     assert!(!child.wait());
 }
 
+#[test]
+fn default_worker_refuses_experimental_activity_command() {
+    let directory = TestDir::new();
+    let mut child = ChildWire::start(directory.0.join("catalog.json"));
+    child.handshake(31);
+    child.send(31, Command::InputActivity {});
+    let failed = child.reply();
+    assert!(matches!(
+        failed.message,
+        Reply::Error {
+            key: None,
+            error: IpcError::InvalidMessage
+        }
+    ));
+    assert!(!child.wait());
+}
+
 impl Drop for ChildWire {
     fn drop(&mut self) {
         let _ = self.child.kill();

@@ -82,6 +82,12 @@ struct Path {
     interpreted: bool,
 }
 
+struct PathScore {
+    score: i64,
+    features: Features,
+    last_character: Option<u32>,
+}
+
 // 单次查询最多留下一份已清空的物理缓冲；逻辑驻留路径仍由搜索预算计数。
 const POSITION_SPARE_BYTES: usize = 16 * 1024;
 
@@ -283,12 +289,74 @@ impl Scorer<'_> {
         transitions: Option<&mut context_pool::CharacterTransitions>,
         spare: Option<&mut PathBuffers>,
     ) -> Option<Path> {
+        let PathScore {
+            score,
+            features,
+            last_character,
+        } = self.score_extension(
+            path.score,
+            &path.features,
+            path.ids.last().copied(),
+            path.last_character,
+            edge_index,
+            observer,
+            transitions,
+        )?;
+        // 满桶中严格劣于末项的扩展必被丢弃，先比较借用ID，避免复制整条路径。
+        let rejected = if let Some(worst) = cutoff {
+            let stamp = observer.start(Phase::BucketAdmission);
+            observer.count(SearchOperation::RankComparisons, 1);
+            let rejected = features
+                .interpretation_cost
+                .cmp(&worst.features.interpretation_cost)
+                .then_with(|| {
+                    worst
+                        .features
+                        .user_preference_units
+                        .cmp(&features.user_preference_units)
+                })
+                .then_with(|| worst.score.cmp(&score))
+                .then_with(|| worst.features.lexical_units.cmp(&features.lexical_units))
+                .then_with(|| self.extension_tie(path, edge_index, worst))
+                == Ordering::Greater;
+            observer.stop(Phase::BucketAdmission, stamp);
+            rejected
+        } else {
+            false
+        };
+        if rejected {
+            return None;
+        }
+        let PathBuffers { text, ids, edges } =
+            self.materialize_extension(path, edge_index, observer, spare);
+        Some(Path {
+            text,
+            score,
+            ids,
+            edges,
+            features,
+            last_character,
+            interpreted: self.graph.is_interpreted(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_extension<O: Observer>(
+        &self,
+        mut score: i64,
+        previous_features: &Features,
+        previous_entry: Option<usize>,
+        mut last_character: Option<u32>,
+        edge_index: usize,
+        observer: &mut O,
+        transitions: Option<&mut context_pool::CharacterTransitions>,
+    ) -> Option<PathScore> {
         let edge = &self.graph.edges[edge_index];
         let entry = &self.lexicon.entries[edge.entry];
         let stamp = observer.start(Phase::Scoring);
         observer.count(SearchOperation::ScoreAttempts, 1);
         observer.count(SearchOperation::StaticFeatureReads, 1);
-        let mut features = path.features.clone();
+        let mut features = previous_features.clone();
         features.interpretation_cost = features
             .interpretation_cost
             .plus(self.graph.interpretation_cost(edge_index));
@@ -298,7 +366,6 @@ impl Scorer<'_> {
         }
         observer.count(SearchOperation::StaticFeatureReads, 2);
         features.user_preference_units += self.lexicon.user_preference(edge.entry);
-        let mut score = path.score;
         features.structural_units -= WORD_COST;
         if self.ranker != Ranker::CharacterBigram {
             score -= WORD_COST;
@@ -335,21 +402,17 @@ impl Scorer<'_> {
             .model
             .filter(|_| matches!(self.ranker, Ranker::Bigram | Ranker::ContextRerank))
         {
-            let previous = path
-                .ids
-                .last()
-                .map(|index| self.lexicon.entries[*index].id.as_str());
+            let previous = previous_entry.map(|index| self.lexicon.entries[index].id.as_str());
             observer.count(SearchOperation::WordModelLookups, 1);
             let units = model.transition(previous, Some(&entry.id));
             features.bigram_units += units;
             score += units;
         }
-        let mut last_character = path.last_character;
         if self.ranker == Ranker::CharacterBigram {
             let model = self.model.unwrap().character.as_ref().unwrap();
             let stamp = observer.start(Phase::CharacterScoring);
             let entry_score = model.entry(edge.entry);
-            let previous = path.last_character.unwrap_or(crate::character::BOS);
+            let previous = last_character.unwrap_or(crate::character::BOS);
             let between = match transitions {
                 Some(memo) => memo.transition(model, previous, entry_score.first, observer),
                 None => {
@@ -366,31 +429,22 @@ impl Scorer<'_> {
             last_character = Some(entry_score.last);
         }
         observer.stop(Phase::Scoring, stamp);
-        // 满桶中严格劣于末项的扩展必被丢弃，先比较借用ID，避免复制整条路径。
-        let rejected = if let Some(worst) = cutoff {
-            let stamp = observer.start(Phase::BucketAdmission);
-            observer.count(SearchOperation::RankComparisons, 1);
-            let rejected = features
-                .interpretation_cost
-                .cmp(&worst.features.interpretation_cost)
-                .then_with(|| {
-                    worst
-                        .features
-                        .user_preference_units
-                        .cmp(&features.user_preference_units)
-                })
-                .then_with(|| worst.score.cmp(&score))
-                .then_with(|| worst.features.lexical_units.cmp(&features.lexical_units))
-                .then_with(|| self.extension_tie(path, edge_index, worst))
-                == Ordering::Greater;
-            observer.stop(Phase::BucketAdmission, stamp);
-            rejected
-        } else {
-            false
-        };
-        if rejected {
-            return None;
-        }
+        Some(PathScore {
+            score,
+            features,
+            last_character,
+        })
+    }
+
+    fn materialize_extension<O: Observer>(
+        &self,
+        path: &Path,
+        edge_index: usize,
+        observer: &mut O,
+        spare: Option<&mut PathBuffers>,
+    ) -> PathBuffers {
+        let edge = &self.graph.edges[edge_index];
+        let entry = &self.lexicon.entries[edge.entry];
         let stamp = observer.start(Phase::PathMaterialize);
         observer.count(SearchOperation::ConstructedPaths, 1);
         observer.count(
@@ -448,32 +502,39 @@ impl Scorer<'_> {
         edges.extend_from_slice(&path.edges);
         edges.push(edge_index);
         observer.stop(Phase::PathMaterialize, stamp);
-        Some(Path {
-            text,
-            score,
-            ids,
-            edges,
-            features,
-            last_character,
-            interpreted: self.graph.is_interpreted(),
-        })
+        PathBuffers { text, ids, edges }
     }
 
     fn finish<O: Observer>(&self, mut path: Path, observer: &mut O) -> Path {
+        self.finish_score(
+            &mut path.score,
+            &mut path.features,
+            path.ids.last().copied(),
+            path.last_character,
+            observer,
+        );
+        path
+    }
+
+    fn finish_score<O: Observer>(
+        &self,
+        score: &mut i64,
+        features: &mut Features,
+        previous_entry: Option<usize>,
+        last_character: Option<u32>,
+        observer: &mut O,
+    ) {
         let stamp = observer.start(Phase::Scoring);
         observer.count(SearchOperation::FinishScores, 1);
         if let Some(model) = self
             .model
             .filter(|_| matches!(self.ranker, Ranker::Bigram | Ranker::ContextRerank))
         {
-            let previous = path
-                .ids
-                .last()
-                .map(|index| self.lexicon.entries[*index].id.as_str());
+            let previous = previous_entry.map(|index| self.lexicon.entries[index].id.as_str());
             observer.count(SearchOperation::WordModelLookups, 1);
             let units = model.transition(previous, None);
-            path.features.bigram_units += units;
-            path.score += units;
+            features.bigram_units += units;
+            *score += units;
         }
         if self.ranker == Ranker::CharacterBigram {
             observer.count(SearchOperation::CharacterModelLookups, 1);
@@ -483,12 +544,11 @@ impl Scorer<'_> {
                 .character
                 .as_ref()
                 .unwrap()
-                .finish(path.last_character.unwrap_or(crate::character::BOS));
-            path.features.character_units += units;
-            path.score += units;
+                .finish(last_character.unwrap_or(crate::character::BOS));
+            features.character_units += units;
+            *score += units;
         }
         observer.stop(Phase::Scoring, stamp);
-        path
     }
 }
 
@@ -748,7 +808,13 @@ fn interpreted_dynamic<O: Observer>(
         .collect()
 }
 
-fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool, const BATCH: bool>(
+fn position_dynamic<
+    O: Observer,
+    const USE_BOUND: bool,
+    const RECYCLE: bool,
+    const BATCH: bool,
+    const SELECTIVE: bool,
+>(
     scorer: &Scorer<'_>,
     config: &Config,
     stats: &mut Statistics,
@@ -766,7 +832,14 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool, con
     stats.resident_high_water = 1;
     for position in 0..scorer.graph.letters.len() {
         let current = std::mem::take(&mut states[position]);
-        if USE_BOUND && BATCH && scorer.cancellation.is_none() && current.len() > 1 {
+        let outgoing = &scorer.graph.outgoing[position];
+        // 低分支或没有稳定后缀证明的图优先使用原逐项入口，避免为小批次先复制出边。
+        if USE_BOUND
+            && BATCH
+            && scorer.cancellation.is_none()
+            && current.len() > 1
+            && (!SELECTIVE || (suffix.is_some() && current.len() * outgoing.len() >= 256))
+        {
             if !position_batch::<O, RECYCLE>(
                 scorer,
                 config,
@@ -777,7 +850,7 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool, con
                 &mut states,
                 &mut resident,
                 current,
-                &scorer.graph.outgoing[position],
+                outgoing,
                 suffix,
                 &mut frontier,
             ) {
@@ -787,7 +860,7 @@ fn position_dynamic<O: Observer, const USE_BOUND: bool, const RECYCLE: bool, con
         }
         // 取出的整批路径仍计入resident，不能只计算尚留在states中的容器。
         for path in current {
-            for edge_index in &scorer.graph.outgoing[position] {
+            for edge_index in outgoing {
                 if scorer.cancelled() {
                     return Vec::new();
                 }
@@ -1835,6 +1908,7 @@ pub(crate) fn search_controlled_observed<O: Observer>(
             true,
             { cfg!(feature = "position-recycle-research") },
             { cfg!(feature = "position-batch-research") },
+            { cfg!(feature = "position-batch-selective-research") },
         >(&scorer, config, &mut statistics, k, observer)
     } else if graph.is_interpreted() || lexicon.has_user_preferences() {
         interpreted_dynamic(&scorer, config, &mut statistics, k, observer)
@@ -2006,14 +2080,14 @@ mod bucket_regression {
                         let mut legacy = Statistics::default();
                         let mut bounded = Statistics::default();
                         let mut profile = crate::Profile::default();
-                        let expected = position_dynamic::<_, false, false, false>(
+                        let expected = position_dynamic::<_, false, false, false, false>(
                             &scorer,
                             &config,
                             &mut legacy,
                             k,
                             &mut Noop,
                         );
-                        let actual = position_dynamic::<_, true, false, false>(
+                        let actual = position_dynamic::<_, true, false, false, false>(
                             &scorer,
                             &config,
                             &mut bounded,
@@ -2021,7 +2095,7 @@ mod bucket_regression {
                             &mut profile,
                         );
                         let mut recycled = Statistics::default();
-                        let reused = position_dynamic::<_, true, true, false>(
+                        let reused = position_dynamic::<_, true, true, false, false>(
                             &scorer,
                             &config,
                             &mut recycled,
@@ -2030,17 +2104,26 @@ mod bucket_regression {
                         );
                         let mut grouped_work = Statistics::default();
                         let mut grouped_profile = crate::Profile::default();
-                        let grouped = position_dynamic::<_, true, false, true>(
+                        let grouped = position_dynamic::<_, true, false, true, false>(
                             &scorer,
                             &config,
                             &mut grouped_work,
                             k,
                             &mut grouped_profile,
                         );
+                        let mut selective_work = Statistics::default();
+                        let selective = position_dynamic::<_, true, false, true, true>(
+                            &scorer,
+                            &config,
+                            &mut selective_work,
+                            k,
+                            &mut Noop,
+                        );
                         assert_eq!(legacy, bounded, "{input}/{ranker:?}/{k}");
                         assert_eq!(legacy, recycled, "{input}/{ranker:?}/{k}");
                         assert_eq!(legacy, grouped_work, "{input}/{ranker:?}/{k}");
-                        for candidates in [&actual, &reused, &grouped] {
+                        assert_eq!(legacy, selective_work, "{input}/{ranker:?}/{k}");
+                        for candidates in [&actual, &reused, &grouped, &selective] {
                             assert_eq!(expected.len(), candidates.len(), "{input}/{ranker:?}/{k}");
                             for (a, b) in expected.iter().zip(candidates) {
                                 assert_eq!(a.text, b.text);

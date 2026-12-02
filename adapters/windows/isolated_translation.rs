@@ -740,6 +740,7 @@ mod tests {
                     generated_steps: 1,
                     queue_wait_ns: 0,
                     output_truncated: false,
+                    cooperation: None,
                 }),
             },
         }

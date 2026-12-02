@@ -166,10 +166,12 @@ pub enum SearchOperation {
     PathEntryReservations,
     PathEdgeReservations,
     PositionBufferReuses,
+    CompactRetainedSteps,
+    CompactCopiedEdgeSlots,
 }
 
 impl SearchOperation {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 32] = [
         Self::ScoreAttempts,
         Self::FinishScores,
         Self::StaticFeatureReads,
@@ -200,6 +202,8 @@ impl SearchOperation {
         Self::PathEntryReservations,
         Self::PathEdgeReservations,
         Self::PositionBufferReuses,
+        Self::CompactRetainedSteps,
+        Self::CompactCopiedEdgeSlots,
     ];
 
     pub fn name(self) -> &'static str {
@@ -234,6 +238,8 @@ impl SearchOperation {
             Self::PathEntryReservations => "path_entry_reservations",
             Self::PathEdgeReservations => "path_edge_reservations",
             Self::PositionBufferReuses => "position_buffer_reuses",
+            Self::CompactRetainedSteps => "compact_retained_steps",
+            Self::CompactCopiedEdgeSlots => "compact_copied_edge_slots",
         }
     }
 }

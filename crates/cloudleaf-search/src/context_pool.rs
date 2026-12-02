@@ -5,8 +5,8 @@ use super::{
 use crate::character::{BOS, CharacterModel};
 use crate::profiling::{Observer, Phase, SearchOperation};
 use crate::{
-    BigramModel, Budget, Cancellation, Candidate, Config, ErrorKind, Lattice, Method, Ranker,
-    SearchError, SearchResult, Statistics,
+    BigramModel, Budget, Cancellation, Candidate, Config, ErrorKind, Features, Lattice, Method,
+    Ranker, SearchError, SearchResult, Statistics,
 };
 use std::{
     collections::HashMap,
@@ -19,6 +19,9 @@ const MAX_EXPANSIONS: usize = 200_000;
 const MAX_RESIDENT: usize = 50_000;
 const MAX_WIDTH: usize = 256;
 const TRANSITION_SLOTS: usize = 512;
+
+#[path = "context_pool/compact_paths.rs"]
+mod compact_paths;
 
 pub(super) struct CharacterTransitions {
     entries: [(u64, i64); TRANSITION_SLOTS],
@@ -388,6 +391,38 @@ pub(super) fn bounded_character_pool<O: Observer>(
     lexical: Option<&BigramModel>,
     indexed: bool,
 ) -> Result<CharacterPool, SearchError> {
+    let direct = indexed
+        .then_some(cfg!(feature = "compact-character-research"))
+        .filter(|compact| *compact || cfg!(feature = "direct-character-index-research"));
+    character_pool_with_body(
+        graph,
+        config,
+        character,
+        previous_character,
+        cancellation,
+        reject_before_materializing,
+        observer,
+        transitions,
+        lexical,
+        indexed,
+        direct,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn character_pool_with_body<O: Observer>(
+    graph: &Lattice<'_>,
+    config: &Config,
+    character: &BigramModel,
+    previous_character: Option<char>,
+    cancellation: &Cancellation,
+    reject_before_materializing: bool,
+    observer: &mut O,
+    transitions: Option<&mut CharacterTransitions>,
+    lexical: Option<&BigramModel>,
+    indexed: bool,
+    direct: Option<bool>,
+) -> Result<CharacterPool, SearchError> {
     cancellation.check()?;
     let model = bindings(graph, config, character)?;
     let mut result = prepared(graph);
@@ -418,18 +453,33 @@ pub(super) fn bounded_character_pool<O: Observer>(
             };
             let previous = previous_character.map_or(BOS, |value| model.known(value));
             let traversal = observer.start(Phase::CharacterTraversal);
-            let paths = character_paths(
-                &scorer,
-                config,
-                previous,
-                &reachable,
-                reject_before_materializing,
-                &mut result,
-                observer,
-                transitions,
-                &word_evidence,
-                indexed,
-            );
+            let paths = if let Some(compact) = direct {
+                compact_paths::character_paths(
+                    &scorer,
+                    config,
+                    previous,
+                    &reachable,
+                    reject_before_materializing,
+                    &mut result,
+                    observer,
+                    transitions,
+                    &word_evidence,
+                    compact,
+                )
+            } else {
+                character_paths(
+                    &scorer,
+                    config,
+                    previous,
+                    &reachable,
+                    reject_before_materializing,
+                    &mut result,
+                    observer,
+                    transitions,
+                    &word_evidence,
+                    indexed,
+                )
+            };
             observer.stop(Phase::CharacterTraversal, traversal);
             let materialize = observer.start(Phase::Materialize);
             result.candidates = paths
@@ -486,13 +536,17 @@ pub(super) fn word_evidence<O: Observer>(
 }
 
 pub(super) fn apply_word_evidence(path: &mut Path, evidence: Option<i64>) {
+    apply_word_features(&mut path.features, &mut path.score, evidence);
+}
+
+fn apply_word_features(features: &mut Features, score: &mut i64, evidence: Option<i64>) {
     match evidence {
         Some(units) => {
-            path.features.lexical_observed += 1;
-            path.features.lexical_units += units;
-            path.score += units / 4;
+            features.lexical_observed += 1;
+            features.lexical_units += units;
+            *score += units / 4;
         }
-        None => path.features.lexical_missing += 1,
+        None => features.lexical_missing += 1,
     }
 }
 
@@ -680,8 +734,8 @@ mod cancellation_tests {
                 beam_width: 8,
                 ..config.clone()
             };
-            let search = |indexed| {
-                bounded_character_pool(
+            let search = |indexed, direct| {
+                character_pool_with_body(
                     &graph,
                     &config,
                     model.model(),
@@ -692,10 +746,14 @@ mod cancellation_tests {
                     Some(&mut CharacterTransitions::default()),
                     None,
                     indexed,
+                    direct,
                 )
                 .unwrap()
             };
-            assert_eq!(search(false), search(true));
+            let baseline = search(false, None);
+            assert_eq!(baseline, search(true, None));
+            assert_eq!(baseline, search(true, Some(false)));
+            assert_eq!(baseline, search(true, Some(true)));
         }
     }
 
@@ -703,13 +761,18 @@ mod cancellation_tests {
     fn character_work_stops_inside_traversal_after_cancellation() {
         let (dictionary, model, config) = fixture();
         let graph = Lattice::build(&dictionary, "mamamamama", &config).unwrap();
-        for indexed in [false, true] {
+        for (indexed, direct) in [
+            (false, None),
+            (true, None),
+            (true, Some(false)),
+            (true, Some(true)),
+        ] {
             let cancellation = Cancellation::default();
             let mut observer = CancelAfterVisit {
                 cancellation: cancellation.clone(),
                 visits: 0,
             };
-            let result = bounded_character_pool(
+            let result = character_pool_with_body(
                 &graph,
                 &config,
                 model.model(),
@@ -720,6 +783,7 @@ mod cancellation_tests {
                 Some(&mut CharacterTransitions::default()),
                 None,
                 indexed,
+                direct,
             );
             assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
             assert_eq!(observer.visits, 1);

@@ -631,6 +631,7 @@ fn researched_fusion_protects_ordinary_ids_by_revision_and_commits_later_page() 
         DeepFusion::Adaptive,
         DeepFusion::Unified,
         DeepFusion::UnifiedFrontier,
+        DeepFusion::SelectiveFrontier,
     ] {
         let mut engine = InputEngine::with_language(
             snapshot.clone(),
@@ -703,4 +704,120 @@ fn researched_fusion_protects_ordinary_ids_by_revision_and_commits_later_page() 
                 .is_none()
         );
     }
+}
+
+#[test]
+fn word_research_uses_only_confirmed_session_context_and_keeps_commit_contract() {
+    use cloudleaf_input::{
+        ExperimentalStrategy, LightweightRerank, ResearchLanguageSnapshot, ResearchLocalInput,
+        WordResearchPolicy,
+    };
+    use cloudleaf_search::{Cancellation, ResearchRanker, augmentation::LanguageOrder};
+    use cloudleaf_types::CommitOutcome;
+    let (snapshot, lexical) = fixtures(true);
+    let source = format!(
+        "# cloudleaf-language-v1\nlexicon_sha256\t{}\nsource_sha256\t{}\nsource_id\tmechanical\nlicense_id\tMIT\ntokenization\tunicode-scalar-v1\nusage\tmechanical\nkind\tcharacter_bigram\ntraining_split\ttrain\nprevious\tnext\tcount\n<bos>\t丙\t10\n<bos>\t乙\t10\n<bos>\t甲\t10\n丙\t<eos>\t10\n乙\t<eos>\t10\n甲\t<eos>\t10\n",
+        snapshot.version(),
+        "a".repeat(64)
+    );
+    let character =
+        Arc::new(LanguageSnapshot::from_verified_tsv(&source, &hash(&source), &snapshot).unwrap());
+    let words = format!(
+        "# cloudleaf-word-context-v2\nlexicon_sha256\t{}\ncorpus_sha256\t{}\nsource_policy_sha256\t{}\nusage\tresearch_only\nW\t</s>\t21\nW\t<s>\t21\nW\t丙\t20\nW\t乙\t20\nW\t甲\t1\nB\t<s>\t乙\t20\nB\t<s>\t甲\t1\nB\t丙\t</s>\t20\nB\t乙\t丙\t20\nB\t甲\t</s>\t1\n",
+        snapshot.version(),
+        "b".repeat(64),
+        "a".repeat(64)
+    );
+    let model = ResearchLanguageSnapshot::from_verified_tsv(
+        &words,
+        &hash(&words),
+        &snapshot,
+        Some(character.clone()),
+        ResearchRanker::Word,
+        20,
+    )
+    .unwrap();
+    let mut engine =
+        InputEngine::with_language(snapshot, cfg(), lexical, None, InputConfig::default()).unwrap();
+    engine
+        .configure_experimental_strategy(ExperimentalStrategy::Realtime {
+            character,
+            rerank: LightweightRerank::Confidence,
+        })
+        .unwrap();
+    let mut host = ResearchLocalInput::new(engine);
+    host.bind_target(17, true);
+    host.handle(InputEvent::Activate);
+    for ch in "ma".chars() {
+        host.handle(InputEvent::Key(Key::Char(ch)));
+    }
+    let selected = host.handle(InputEvent::Key(Key::Space)).commit.unwrap();
+    assert_eq!(selected.text, "乙");
+    assert!(
+        host.acknowledge(18, selected.id, CommitOutcome::Applied)
+            .is_none()
+    );
+    assert!(
+        host.acknowledge(17, selected.id, CommitOutcome::Applied)
+            .unwrap()
+            .error
+            .is_none()
+    );
+    for ch in "na".chars() {
+        host.handle(InputEvent::Key(Key::Char(ch)));
+    }
+    let before = host.engine().frame();
+    let request = host.prepare_deep_candidates().unwrap();
+    let plan = WordResearchPolicy {
+        order: LanguageOrder::Conditional,
+        selective_frontier: true,
+    };
+    let result = request
+        .compute_with_words(&Cancellation::default(), &model, plan)
+        .unwrap();
+    let trace = result.word_ranking().unwrap();
+    assert!(trace.previous_observed && trace.scored >= 1);
+    assert!(trace.anchor.unwrap().prior_context_observed);
+    assert_eq!(host.engine().frame(), before);
+    host.invalidate();
+    assert!(
+        host.publish_deep_candidates(before.revision, &result)
+            .is_err()
+    );
+    host.bind_target(19, true);
+    assert!(
+        host.engine()
+            .validate_deep_candidates(before.revision, &result)
+            .is_err()
+    );
+    for ch in "na".chars() {
+        host.handle(InputEvent::Key(Key::Char(ch)));
+    }
+    let request = host.prepare_deep_candidates().unwrap();
+    let result = request
+        .compute_with_words(&Cancellation::default(), &model, plan)
+        .unwrap();
+    assert!(!result.word_ranking().unwrap().previous_observed);
+    let before = host.engine().frame();
+    let published = host
+        .publish_deep_candidates(before.revision, &result)
+        .unwrap();
+    let selected = host
+        .select_candidate(published.revision, &published.candidates[0].id)
+        .commit
+        .unwrap();
+    assert!(host.engine().pending_selection().is_none());
+    assert!(
+        host.acknowledge(19, selected.id, CommitOutcome::Unknown)
+            .is_none()
+    );
+    assert!(host.prepare_deep_candidates().is_err());
+    assert!(
+        host.acknowledge(19, selected.id, CommitOutcome::NotApplied)
+            .is_some()
+    );
+    assert!(
+        host.acknowledge(19, selected.id, CommitOutcome::Applied)
+            .is_none()
+    );
 }
