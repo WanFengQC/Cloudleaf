@@ -66,7 +66,7 @@ M1/M2 的41条手写事件序列负责固定行为回归，64条原型词典负�
 统一入口是Python标准库脚本，它构建并调用Rust `cloudleaf-evaluate` 二进制执行实际候选计算；Python只整理评估，不进入产品输入路径：
 
 ```text
-python scripts/evaluate_algorithms.py --output-dir docs/reports/algorithm-v1
+python scripts/evaluate_algorithms.py --output-dir .local/algorithm-v1
 ```
 
 评估程序和脚本的具体输出以生成产物为准；必须含每例结果、分组/总体指标、排序变化、版本指纹和能力缺口。生成报告之后，不允许回改种子gold、原型词频或规则再把同一heldout称作未经查看的测试。
@@ -156,6 +156,6 @@ CL-005 的种子集和基线工具可以先作为“评估基础设施完成”�
 
 ## 7. 本轮实测登记
 
-数据为 `tests/evaluation/algorithm-v1.tsv`，83条手工诊断seed（16 dev、67 heldout），train为空、dev未调参；SHA-256与来源见资源清单。运行 `python scripts/evaluate_algorithms.py --output-dir docs/reports/algorithm-v1`，比较E0/E0a，产物见[实测报告](reports/algorithm-v1/report.md)及[本轮验收](reports/cl001-cl006-validation.md)。
+数据为 `tests/evaluation/algorithm-v1.tsv`，83条手工诊断seed（16 dev、67 heldout），train为空、dev未调参；SHA-256与来源见资源清单。运行 `python scripts/evaluate_algorithms.py --output-dir .local/algorithm-v1`，比较E0/E0a，产物见[实测报告](reports/round-01/foundation/algorithm-v1/report.md)及[本轮验收](reports/round-01/foundation/cl001-cl006-validation.md)。
 
 heldout的Top-1为31/67、Top-5为37/67；移除Exact优先没有提高这两项，MRR从0.501244降到0.498756。保留本轮固定生产规则，不据此选定未来候选格或语言模型。超限、无候选、未支持能力均未删分母。正式集、E1..E6及生产选型门禁保持未完成。

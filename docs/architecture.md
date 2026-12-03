@@ -298,4 +298,4 @@ cloudleaf/
 
 ## 15. M1/M2 工程决策补充
 
-2026-10-22 建立六个实际crate：types、pinyin、dictionary、candidate、input及CLI；其他模块随对应阶段引入。Rust/MSRV固定1.90.0，零第三方Rust库依赖。原型接口/日志策略见[M1/M2约定](m1-m2-design.md)，v2设计见本文件前述链接。Windows/Linux基线CI已真实通过；平台独立指源码与业务边界，不免除宿主工具链的系统链接要求。
+2026-10-22 建立六个实际crate：types、pinyin、dictionary、candidate、input及CLI；其他模块随对应阶段引入。Rust/MSRV固定1.90.0，零第三方Rust库依赖。原型接口/日志策略见[M1/M2约定](reports/round-01/foundation/m1-m2-design.md)，v2设计见本文件前述链接。Windows/Linux基线CI已真实通过；平台独立指源码与业务边界，不免除宿主工具链的系统链接要求。

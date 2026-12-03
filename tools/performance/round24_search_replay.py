@@ -28,14 +28,14 @@ if Path(args.label).name != args.label or args.label in {'', '.', '..'}:
     raise ValueError('报告目录名无效')
 output = LOCAL / args.label
 output.mkdir(exist_ok=False)
-archive = ROOT / 'docs/reports/input-round20-evidence/search'
+archive = ROOT / 'docs/reports/round-20/input-round20-evidence/search'
 previous = get_json(archive / 'paired837/summary.json')
 source_binding = get_json(archive / 'source-binding.json')
 baseline = Path(previous['binaries']['r20']['path'])
 assert identity(baseline)['sha256'] == previous['binaries']['r20']['sha256']
 runtime = Path(previous['runtime']['path'])
 models = {name: Path(value['path']) for name, value in previous['models'].items()}
-cases = {name: ROOT / 'docs/reports/input-round18-evidence/performance' / f'{name}-cases.tsv'
+cases = {name: ROOT / 'docs/reports/round-18/input-round18-evidence/performance' / f'{name}-cases.tsv'
          for name in previous['inputs']}
 for path, expected in [(runtime, previous['runtime']), *
                        ((p, previous['models'][name]) for name, p in models.items()), *

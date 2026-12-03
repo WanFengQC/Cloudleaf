@@ -1,6 +1,6 @@
 # Cloudleaf 产品能力追踪
 
-Round 38 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见 [产品范围](../product-scope.md) 和 [本轮交付状态](integration-round38-status.md)。
+Round 38 延续原始 50 项要求和验收定义。真实桌面为 `not-run/user-paused`。原始需求与交付条件见 [产品范围](../product-scope.md) 和 [本轮交付状态](round-38/integration-round38-status.md)。
 
 | 原需求 | 当前状态 | 证据与缺口 |
 | --- | --- | --- |

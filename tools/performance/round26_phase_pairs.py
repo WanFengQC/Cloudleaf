@@ -55,7 +55,7 @@ def main():
         assert identity(record['path'])['sha256'] == record['sha256']
     paths = {
         'full': ROOT / 'tests/fixtures/round25-worker-input.tsv',
-        'abbreviated': ROOT / 'docs/reports/input-round18-evidence/performance/abbreviated-cases.tsv',
+        'abbreviated': ROOT / 'docs/reports/round-18/input-round18-evidence/performance/abbreviated-cases.tsv',
     }
     report = {'head': head(), 'binaries': binaries, 'tool': identity(__file__),
               'runtime': runtime, 'lexical': lexical, 'cases': {}}

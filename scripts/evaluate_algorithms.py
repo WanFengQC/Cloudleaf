@@ -219,7 +219,7 @@ def write_reports(output: Path, dataset: list[dict], rows: list[dict], provenanc
 
 def run() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "docs/reports/algorithm-v1")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / ".local/algorithm-v1")
     args = parser.parse_args()
     dataset = read_dataset(DATASET, ROOT / "tests/fixtures/input-v1.tsv")
     args.output_dir.mkdir(parents=True, exist_ok=True)

@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def copy_inputs(folder):
     for name in ['data/sources', 'data/licenses']:
         shutil.copytree(ROOT / name, folder / name)
-    target = folder / 'docs/reports/cl009/round6'
+    target = folder / 'docs/reports/round-06/cl009'
     target.mkdir(parents=True)
     for name in ['wikipedia-gate.json', 'wikipedia-acquisition.json']:
-        shutil.copyfile(ROOT / 'docs/reports/cl009/round6' / name, target / name)
+        shutil.copyfile(ROOT / 'docs/reports/round-06/cl009' / name, target / name)
 
 
 class SourceReviewTests(unittest.TestCase):

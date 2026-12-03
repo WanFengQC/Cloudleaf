@@ -170,7 +170,7 @@ def main():
     articles = [json.loads(row) for row in gzip.decompress(read_locked(ROOT / news["path"], news)).decode("utf-8").splitlines()]
     records, _ = load_train(train, excluded, protected_development(articles))
     corpus_sha = sha("".join(row["sha256"] + "\n" for row in records).encode("ascii"))
-    manifest = json.loads((ROOT / "docs/reports/input-round17-evidence/supplement/manifest.json").read_bytes())
+    manifest = json.loads((ROOT / "docs/reports/round-17/input-round17-evidence/supplement/manifest.json").read_bytes())
     base, supplement = args.base.read_bytes(), args.supplement.read_bytes()
     if not (sha(base) == manifest["baseline_sha256"] and sha(supplement) == manifest["combined_sha256"]
             and supplement.startswith(base)):

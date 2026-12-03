@@ -33,4 +33,4 @@
 - 每个 split/category/group 统计数量、命中、Top-1/Top-5、MRR、覆盖、纠错与延迟分位数。样例级差异列出两算法候选、rank、排名变化与新增/移除候选，不能只给总体均值。
 - 当前纠错能力为 false，零纠错预测 precision 为 null，required>0 时 recall=0；不是“算法判断全部不需纠错”。context ignored、数据微型且手工等限制进入 JSON/Markdown。
 
-运行：`python scripts/evaluate_algorithms.py --output-dir docs/reports/algorithm-v1`。脚本先执行固定 workspace 的离线 release 构建，从 Cargo JSON 的 `compiler-artifact.executable` 取得实际产物路径，记录数据、源码、二进制指纹、工具链、Git 提交、环境与逐样例结果。结果只是本 seed 上的真实测量，不能据此宣称排序成熟或消融方案总体更优。
+运行：`python scripts/evaluate_algorithms.py --output-dir .local/algorithm-v1`。脚本先执行固定 workspace 的离线 release 构建，从 Cargo JSON 的 `compiler-artifact.executable` 取得实际产物路径，记录数据、源码、二进制指纹、工具链、Git 提交、环境与逐样例结果。结果只是本 seed 上的真实测量，不能据此宣称排序成熟或消融方案总体更优。

@@ -21,8 +21,8 @@ INDEX_FIELDS = {"case_id", "family_id", "source_id", "source_unit_id", "near_dup
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 # 只读取已经公开执行的开发输入，绝不读取相邻的保留集。
 DEVELOPMENT_PINYIN = (
-    "docs/reports/input-round17-evidence/corpus/r16-combined-targets.tsv",
-    "docs/reports/input-round17-evidence/corpus/audit/dev-targets.tsv",
+    "docs/reports/round-17/input-round17-evidence/corpus/r16-combined-targets.tsv",
+    "docs/reports/round-17/input-round17-evidence/corpus/audit/dev-targets.tsv",
 )
 DEVELOPMENT_SCHEMES = ("full", "abbreviated", "xiaohe", "fuzzy-nl", "correction")
 
@@ -107,10 +107,10 @@ def known_seen_inputs() -> set[str]:
                 require(isinstance(row.get("pinyin"), str) and bool(row["pinyin"]), "历史开发输入缺失")
                 excluded.add(normalized_digest(row["pinyin"]))
     paths = [
-        ROOT / "docs/reports/input-round18-evidence/performance" / f"{scheme}-cases.tsv"
+        ROOT / "docs/reports/round-18/input-round18-evidence/performance" / f"{scheme}-cases.tsv"
         for scheme in DEVELOPMENT_SCHEMES
     ] + [
-        ROOT / "docs/reports/input-round20-evidence/search/fixed-cases" / f"{scheme}.tsv"
+        ROOT / "docs/reports/round-20/input-round20-evidence/search/fixed-cases" / f"{scheme}.tsv"
         for scheme in DEVELOPMENT_SCHEMES
     ] + [ROOT / "tests/fixtures/input-round14-events.tsv"]
     for path in paths:

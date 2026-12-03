@@ -45,6 +45,8 @@ jobs:
         run: python scripts/check_offline_vendor.py .
       - name: Translation dependency license originals and RustSec audit
         run: python scripts/audit_translation_dependencies.py --output .local/translation-dependency-audit.json
+      - name: Historical report archive integrity
+        run: python scripts/check_report_archive.py
       - name: Evaluation and artifact provenance tests
         run: python -m unittest discover -s tests -p "test_*.py"
       - name: Benchmark smoke
@@ -57,7 +59,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round38-windows
+          name: integration-round39-windows
           path: |
             target/release/cloudleaf-cli.exe
             target/release/cloudleaf-ime.exe
@@ -93,51 +95,52 @@ jobs:
             data/sources/locks/
             data/licenses/
             config/language-resources.json
-            docs/input-round14-design.md
-            docs/input-round15-design.md
-            docs/input-round16-design.md
-            docs/input-round17-design.md
-            docs/input-round18-design.md
-            docs/input-round19-design.md
-            docs/input-round20-design.md
-            docs/testing/round20-windows-manual-acceptance.md
-            docs/integration-round21-design.md
-            docs/integration-round22-design.md
-            docs/integration-round23-design.md
-            docs/integration-round24-design.md
-            docs/integration-round25-design.md
-            docs/integration-round25-worker-design.md
-            docs/integration-round26-design.md
-            docs/integration-round26-worker-measurement-design.md
-            docs/integration-round26-provider-design.md
-            docs/integration-round26-panel-design.md
-            docs/integration-round27-design.md
-            docs/integration-round27-search-design.md
-            docs/integration-round27-mixed-design.md
-            docs/integration-round27-settings-design.md
-            docs/integration-round28-design.md
-            docs/integration-round28-search-design.md
-            docs/integration-round28-mixed-design.md
-            docs/integration-round28-settings-design.md
-            docs/integration-round29-design.md
-            docs/integration-round29-search-design.md
-            docs/integration-round29-dictionary-design.md
-            docs/integration-round30-design.md
-            docs/integration-round31-design.md
-            docs/integration-round32-design.md
-            docs/integration-round33-design.md
-            docs/integration-round34-design.md
-            docs/integration-round35-design.md
-            docs/integration-round36-design.md
-            docs/integration-round37-design.md
-            docs/integration-round38-design.md
-            docs/testing/round22-native-translation-manual.md
+            docs/reports/round-14/input-round14-design.md
+            docs/reports/round-15/input-round15-design.md
+            docs/reports/round-16/input-round16-design.md
+            docs/reports/round-17/input-round17-design.md
+            docs/reports/round-18/input-round18-design.md
+            docs/reports/round-19/input-round19-design.md
+            docs/reports/round-20/input-round20-design.md
+            docs/reports/round-20/testing/round20-windows-manual-acceptance.md
+            docs/reports/round-21/integration-round21-design.md
+            docs/reports/round-22/integration-round22-design.md
+            docs/reports/round-23/integration-round23-design.md
+            docs/reports/round-24/integration/integration-round24-design.md
+            docs/reports/round-25/integration-round25-design.md
+            docs/reports/round-25/integration-round25-worker-design.md
+            docs/reports/round-26/integration-round26-design.md
+            docs/reports/round-26/integration-round26-worker-measurement-design.md
+            docs/reports/round-26/integration-round26-provider-design.md
+            docs/reports/round-26/integration-round26-panel-design.md
+            docs/reports/round-27/integration-round27-design.md
+            docs/reports/round-27/integration-round27-search-design.md
+            docs/reports/round-27/integration-round27-mixed-design.md
+            docs/reports/round-27/integration-round27-settings-design.md
+            docs/reports/round-28/integration-round28-design.md
+            docs/reports/round-28/integration-round28-search-design.md
+            docs/reports/round-28/integration-round28-mixed-design.md
+            docs/reports/round-28/integration-round28-settings-design.md
+            docs/reports/round-29/integration-round29-design.md
+            docs/reports/round-29/integration-round29-search-design.md
+            docs/reports/round-29/integration-round29-dictionary-design.md
+            docs/reports/round-30/integration-round30-design.md
+            docs/reports/round-31/integration-round31-design.md
+            docs/reports/round-32/integration-round32-design.md
+            docs/reports/round-33/integration-round33-design.md
+            docs/reports/round-34/integration-round34-design.md
+            docs/reports/round-35/integration-round35-design.md
+            docs/reports/round-36/integration-round36-design.md
+            docs/reports/round-37/integration-round37-design.md
+            docs/reports/round-38/integration-round38-design.md
+            docs/reports/round-39/design.md
+            docs/reports/round-22/testing/round22-native-translation-manual.md
           if-no-files-found: error
       - name: Upload Linux headless integration tools
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round38-linux
+          name: integration-round39-linux
           path: |
             target/release/cloudleaf-cli
             target/release/cloudleaf-bridge-headless
@@ -166,36 +169,37 @@ jobs:
             data/sources/locks/
             data/licenses/
             config/language-resources.json
-            docs/integration-round21-design.md
-            docs/integration-round22-design.md
-            docs/integration-round23-design.md
-            docs/integration-round24-design.md
-            docs/integration-round25-design.md
-            docs/integration-round25-worker-design.md
-            docs/integration-round26-design.md
-            docs/integration-round26-worker-measurement-design.md
-            docs/integration-round26-provider-design.md
-            docs/integration-round26-panel-design.md
-            docs/integration-round27-design.md
-            docs/integration-round27-search-design.md
-            docs/integration-round27-mixed-design.md
-            docs/integration-round27-settings-design.md
-            docs/integration-round28-design.md
-            docs/integration-round28-search-design.md
-            docs/integration-round28-mixed-design.md
-            docs/integration-round28-settings-design.md
-            docs/integration-round29-design.md
-            docs/integration-round29-search-design.md
-            docs/integration-round29-dictionary-design.md
-            docs/integration-round30-design.md
-            docs/integration-round31-design.md
-            docs/integration-round32-design.md
-            docs/integration-round33-design.md
-            docs/integration-round34-design.md
-            docs/integration-round35-design.md
-            docs/integration-round36-design.md
-            docs/integration-round37-design.md
-            docs/integration-round38-design.md
+            docs/reports/round-21/integration-round21-design.md
+            docs/reports/round-22/integration-round22-design.md
+            docs/reports/round-23/integration-round23-design.md
+            docs/reports/round-24/integration/integration-round24-design.md
+            docs/reports/round-25/integration-round25-design.md
+            docs/reports/round-25/integration-round25-worker-design.md
+            docs/reports/round-26/integration-round26-design.md
+            docs/reports/round-26/integration-round26-worker-measurement-design.md
+            docs/reports/round-26/integration-round26-provider-design.md
+            docs/reports/round-26/integration-round26-panel-design.md
+            docs/reports/round-27/integration-round27-design.md
+            docs/reports/round-27/integration-round27-search-design.md
+            docs/reports/round-27/integration-round27-mixed-design.md
+            docs/reports/round-27/integration-round27-settings-design.md
+            docs/reports/round-28/integration-round28-design.md
+            docs/reports/round-28/integration-round28-search-design.md
+            docs/reports/round-28/integration-round28-mixed-design.md
+            docs/reports/round-28/integration-round28-settings-design.md
+            docs/reports/round-29/integration-round29-design.md
+            docs/reports/round-29/integration-round29-search-design.md
+            docs/reports/round-29/integration-round29-dictionary-design.md
+            docs/reports/round-30/integration-round30-design.md
+            docs/reports/round-31/integration-round31-design.md
+            docs/reports/round-32/integration-round32-design.md
+            docs/reports/round-33/integration-round33-design.md
+            docs/reports/round-34/integration-round34-design.md
+            docs/reports/round-35/integration-round35-design.md
+            docs/reports/round-36/integration-round36-design.md
+            docs/reports/round-37/integration-round37-design.md
+            docs/reports/round-38/integration-round38-design.md
+            docs/reports/round-39/design.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

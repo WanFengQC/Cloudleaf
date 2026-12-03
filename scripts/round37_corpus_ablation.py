@@ -8,7 +8,7 @@ from pathlib import Path
 
 from build_word_context import (BOS, EOS, MAX_BYTES, MAX_EDGES, MAX_RECORDS, POLICY, ROOT, SPLIT_SALT,
                                UNKNOWN, corpus_receipt, encode, is_han, load_train, overlap_index,
-                               protected_development, read_lexicon, read_locked, segment, sha)
+                               protected_development, read_frozen_development, read_lexicon, read_locked, segment, sha)
 
 
 def encode_research_model(lexicon_sha, corpus_sha, policy_sha, unigram, pairs):
@@ -45,7 +45,7 @@ def measure(lexicon, corpus_dir, source_dir, output, *, word_model=False, previo
         raise ValueError('固定开发诊断分区或正文身份不符')
     wiki = policy['sources']['wikinews-zh-r17']['development_tasks']
     external = protected_development([json.loads(line) for line in gzip.decompress(
-        read_locked(ROOT / wiki['path'], wiki)).splitlines()])
+        read_frozen_development(wiki)).splitlines()])
     # 冻结分区已有精确排除；附加规范文本散列和片段近重复隔离只影响本次研究。
     diagnostic = overlap_index((index, row['text']) for index, row in enumerate(dev))
     quick, features, postings = external

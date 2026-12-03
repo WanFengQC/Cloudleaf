@@ -253,4 +253,4 @@ Windows 首发阶段：
 
 ## 11. M1/M2 已落地检查
 
-完整命令见 [README](../README.md)；固定语料为 tests/fixtures/input-v1.tsv，数据清单与 SHA-256 位于 data/manifests/。Windows/Linux CI 执行固定工具链的格式、静态、测试、依赖/资源审计及 release 基准。当前本地结果与边界见 [验收报告](reports/m1-m2-validation.md)，M1/M2远程基线已实际通过，见[CI记录](reports/cl001-cl002-baseline.md)；真实Windows应用验收仍不能由核心测试替代。
+完整命令见 [README](../README.md)；固定语料为 tests/fixtures/input-v1.tsv，数据清单与 SHA-256 位于 data/manifests/。Windows/Linux CI 执行固定工具链的格式、静态、测试、依赖/资源审计及 release 基准。当前本地结果与边界见 [验收报告](reports/round-01/foundation/m1-m2-validation.md)，M1/M2远程基线已实际通过，见[CI记录](reports/round-01/foundation/cl001-cl002-baseline.md)；真实Windows应用验收仍不能由核心测试替代。

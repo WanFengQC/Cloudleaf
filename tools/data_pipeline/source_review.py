@@ -63,8 +63,8 @@ def build_matrix(root):
             'statistics_ready': False, 'token_frequency': None, 'document_frequency': None, 'zipf': None,
             'existing_review_record': record,
         })
-    gate_name = 'docs/reports/cl009/round6/wikipedia-gate.json'
-    acquisition_name = 'docs/reports/cl009/round6/wikipedia-acquisition.json'
+    gate_name = 'docs/reports/round-06/cl009/wikipedia-gate.json'
+    acquisition_name = 'docs/reports/round-06/cl009/wikipedia-acquisition.json'
     gate = json.loads(read(gate_name))
     acquisition = json.loads(read(acquisition_name))
     revision = next(row for row in acquisition if row['id'] == 'revision')

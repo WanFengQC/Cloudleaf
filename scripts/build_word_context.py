@@ -42,6 +42,15 @@ def read_locked(path, expected):
     return raw
 
 
+
+def read_frozen_development(entry):
+    # 历史来源锁保留原路径身份，实际读取归档后的同一字节。
+    path = Path(entry["path"])
+    prefix = Path("docs/reports/input-round17-evidence")
+    if path.is_relative_to(prefix):
+        path = Path("docs/reports/round-17/input-round17-evidence") / path.relative_to(prefix)
+    return read_locked(ROOT / path, entry)
+
 def read_lexicon(raw):
     lines = raw.decode("utf-8").split("\n")
     if lines[:2] != ["# cloudleaf-lexicon-v2", LEXICON_HEADER] or lines[-1] != "":
@@ -367,7 +376,7 @@ def build(lexicon, corpus_dir, source_dir, output, excluded_file=None, segmentat
         training_entries, _ = read_lexicon(basis)
     train_raw, excludes, extra = corpus_receipt(source, corpus_dir, source_dir, excluded_file)
     development = locks["wikinews-zh-r17"]["development_tasks"]
-    raw = read_locked(ROOT / development["path"], development)
+    raw = read_frozen_development(development)
     development_rows = [json.loads(line) for line in gzip.decompress(raw).decode("utf-8").splitlines()]
     if len(development_rows) != development["frozen_slots"]:
         raise ValueError("外部开发总分母变更")
