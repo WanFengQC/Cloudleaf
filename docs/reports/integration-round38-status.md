@@ -86,3 +86,27 @@ Python 实际执行 232 项，整体退出码 0。
 - 正式语义和词频资源需要来源、许可证、署名、分发链以及实际审核。无观测量保持 unknown。
 - 翻译需要独立的双向语义质量及断网产品验收。替代权重的固定下载许可与商业发行许可分别登记。
 - 真实 Windows 应用、TSF 与长测继续待对应授权和证据。主分支和五个开放 Draft PR 由最终远程回执验明。CL-010 关闭。
+
+## 依赖撤回复核
+
+首次交付 `52a3c8b6b169b17b31d521e5d007d999158abf0d` 的 Windows 和 Linux push CI 均在精确依赖审计阶段失败。用最新 RustSec 数据库本机复现时，无已知漏洞项，命中 `pin-project-lite 0.2.17` 的撤回警告。两个原始作业日志和本机再现报告均已保留。 [首次 CI](https://github.com/WanFengQC/Cloudleaf/actions/runs/47022082002)
+
+Crates.io 登记显示 0.2.17 与 0.2.18 均已撤回，0.2.19 可用。修订只更新 Cargo.lock、翻译依赖清单和对应许可文件路径。新版 Apache-2.0 与 MIT 原件的 SHA-256 和字节长度与旧版相同。没有改动 Rust 源码。新锁 SHA-256 为 `60f75362090a25ed5a13a832b2599887ea5e0a40c9b5cc9df0ac5605f3006d3d`。 [上游发布](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19) · [固定版本登记](https://crates.io/api/v1/crates/pin-project-lite/0.2.19)
+
+依赖修复提交 `1c3d3b3107311ea57a88fad4f068e2315a4813be` 的 16 项标准检查全部退出 0。原始输出、退出码和标准检查汇总分别在 `.local/round21-runs/round38-dependency-checked-*` 和 `.local/round38-dependency-checked-results.json`。
+
+验证了 16 个独立 Release 产物。与原 Round 38 实现相比，11 个 SHA-256 相同，5 个不同。新产物及二进制差分见 `.local/round38-dependency-binaries/identity.json` 和 `.local/round38-dependency-binaries/comparison.json`。
+
+相同产物 `cloudleaf-ime.exe`、`cloudleaf_windows_ime.dll`、`examples/context_pool.exe`、`examples/input_trace.exe`、`examples/language_audit.exe`、`examples/mixed_input_trace.exe`、`examples/recall_diagnose.exe`、`examples/recent_context.exe`、`examples/rescue_probe.exe`、`examples/research_rank.exe`、`examples/round34_candidate_replay.exe`。
+
+不同产物 `cloudleaf-bridge-headless.exe`、`cloudleaf-cli.exe`、`cloudleaf-translation-panel.exe`、`cloudleaf-translation-worker.exe`、`examples/offline_translate.exe`。
+
+实际双向 Greedy 复跑 63 个固定样本，文本、解码统计和停止状态全部相同。原始输出及命令见 `.local/round38-dependency-smoke/greedy`。
+
+真实模型 Bridge 与 Worker 的 13 个命名场景行为相同，涵盖双向结果、取消、恢复、退出和失败。原始证据见 `.local/round38-dependency-bridge`。
+
+六组无窗口 Windows 隔离宿主和实际 Worker 专项通过。核心提交、双向推理、取消和无注册 DLL 装载的命令、输出及状态见 `.local/round38-dependency-native-phases.json` 和对应单项回执。
+
+历史紧凑搜索、Beam 多臂质量和 46 组 Worker 时延证据仍严格绑定原 Round 38 实现。此处仅记录受依赖更改影响的正式构建与复核，实际桌面、TSF 注册及长测没有启动。
+
+最终修订的双平台 CI、四份工件和版本校验见交付回执。 [证据索引](integration-round38-evidence/index.json)
