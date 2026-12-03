@@ -471,8 +471,11 @@ struct Composition {
 }
 #[implement(ITfReadOnlyProperty, Agile = false)]
 struct Property;
+const ROUND39_HIDDEN_LAYOUT: u8 = 39;
 #[implement(ITfContextView, Agile = false)]
-struct Layout;
+struct Layout {
+    data: Rc<Data>,
+}
 fn fixture() -> (Shared, Rc<Data>, ITfContext) {
     let host = Host::new().unwrap();
     let data = Rc::new(Data::default());
@@ -1738,7 +1741,10 @@ impl ITfContext_Impl for Context_Impl {
         Err(Error::from_hresult(E_NOTIMPL))
     }
     fn GetActiveView(&self) -> windows_core::Result<ITfContextView> {
-        Ok(Layout.into())
+        Ok(Layout {
+            data: self.data.clone(),
+        }
+        .into())
     }
     fn EnumViews(&self) -> windows_core::Result<IEnumTfContextViews> {
         Err(Error::from_hresult(E_NOTIMPL))
@@ -1911,6 +1917,14 @@ impl ITfContextView_Impl for Layout_Impl {
         prc: *mut windows::Win32::Foundation::RECT,
         pfclipped: *mut windows_core::BOOL,
     ) -> windows_core::Result<()> {
+        if self.data.mode.get() == ROUND39_HIDDEN_LAYOUT {
+            // 安全：测试调用者使用两个有效的局部输出，模拟不可见文本的成功结果。
+            unsafe {
+                *prc = RECT::default();
+                *pfclipped = true.into();
+            }
+            return Ok(());
+        }
         Err(Error::from_hresult(TS_E_NOLAYOUT))
     }
     fn GetScreenExt(&self) -> windows_core::Result<windows::Win32::Foundation::RECT> {
@@ -2120,6 +2134,120 @@ fn round33_literal_tsf_stale_revision_and_focus_loss_refuse_old_document_target(
     *host.context.borrow_mut() = None;
     assert!(host.select_literal(&context, old).is_err());
     assert_eq!(data.writes.get(), 0);
+}
+
+#[test]
+fn round39_hidden_text_layout_waits_for_a_real_anchor() {
+    let (host, data, context) = fixture();
+    seed_composition(&host, &data);
+    data.mode.set(ROUND39_HIDDEN_LAYOUT);
+    let frame = host.engine.borrow().frame();
+    // 没有应用自绘或有效布局时，候选无需创建本地窗口。
+    host.update_ui(&context, 7, frame.clone()).unwrap();
+    assert!(host.retry_layout.get());
+    assert!(host.ui.borrow().is_none());
+    assert_eq!(host.engine.borrow().frame(), frame);
+    assert_eq!(data.writes.get(), 0);
+}
+
+#[test]
+fn round39_app_drawn_original_uses_the_real_tsf_commit_contract() {
+    for (mode, expected_writes) in [(0, 1), (8, 0), (ROUND33_FAIL_BEFORE_TEXT, 0), (2, 1)] {
+        let (host, data, context) = fixture();
+        seed_composition(&host, &data);
+        let app = super::super::candidate::install_application_host_for_test(&host);
+        let frame = host.engine.borrow().frame();
+        // 测试 View 的 GetTextExt 始终为 TS_E_NOLAYOUT，应用绘制仍能读取当前候选。
+        host.update_ui(&context, 7, frame.clone()).unwrap();
+        assert!(!host.retry_layout.get());
+        let element = app();
+        let index = frame.candidates.len() as u32;
+        data.mode.set(mode);
+        // 安全：只驱动生产 COM 方法与当前测试文档，不使用系统文本控件。
+        unsafe {
+            assert_eq!(
+                element.GetString(index).unwrap().to_string(),
+                "提交原文：ni"
+            );
+            element.SetSelection(index).unwrap();
+            assert_eq!(element.Finalize().is_ok(), mode == 0);
+        }
+        assert_eq!(data.writes.get(), expected_writes);
+        assert_eq!(text(&data), "ni");
+        assert!(host.engine.borrow().pending_selection().is_none());
+        assert!(host.projection.borrow().pending_selection().is_none());
+        if mode == 8 {
+            assert_eq!(data.pending.borrow().len(), 1);
+            data.mode.set(0);
+            drain(&data);
+            assert_eq!(host.engine.borrow().frame(), frame);
+            assert_eq!(data.writes.get(), 0);
+        } else {
+            // 已提交、确定失败或 Unknown 均禁止旧动作再次写入。
+            assert!(unsafe { element.Finalize() }.is_err());
+            assert_eq!(data.writes.get(), expected_writes);
+        }
+    }
+}
+
+#[test]
+fn round39_app_drawn_refresh_preserves_explicit_selection_for_the_same_frame() {
+    let (host, data, context) = fixture();
+    seed_composition(&host, &data);
+    let app = super::super::candidate::install_application_host_for_test(&host);
+    let frame = host.engine.borrow().frame();
+    let selected = frame.highlighted.unwrap() + 1;
+    let expected = frame.candidates[selected].text.clone();
+    assert_ne!(expected, frame.candidates[frame.highlighted.unwrap()].text);
+    host.update_ui(&context, 7, frame.clone()).unwrap();
+    let element = app();
+    unsafe { element.SetSelection(selected as u32).unwrap() };
+
+    host.update_ui(&context, 7, frame).unwrap();
+    // 同一帧可因布局或重绘再次发布；应用已经选择的词仍由原事务提交。
+    unsafe {
+        assert_eq!(element.GetSelection().unwrap(), selected as u32);
+        element.Finalize().unwrap();
+    }
+    assert_eq!(data.writes.get(), 1);
+    assert_eq!(text(&data), expected);
+}
+
+#[test]
+fn round39_app_drawn_action_is_explicit_and_stale_selection_stays_stale() {
+    let (host, data, context) = fixture();
+    seed_composition(&host, &data);
+    let app = super::super::candidate::install_application_host_for_test(&host);
+    let frame = host.engine.borrow().frame();
+    host.update_ui(&context, 7, frame.clone()).unwrap();
+    let element = app();
+    unsafe { element.SetSelection(frame.candidates.len() as u32).unwrap() };
+
+    for key in [
+        Key::Backspace,
+        Key::Char('q'),
+        Key::Char('q'),
+        Key::Char('q'),
+        Key::Char('q'),
+    ] {
+        assert!(host.key(key).unwrap());
+    }
+    let next = host.engine.borrow().frame();
+    assert_eq!(next.preedit, "nqqqq");
+    assert!(next.candidates.is_empty());
+    assert_eq!(text(&data), next.preedit);
+    let writes = data.writes.get();
+    // 无词时列表只有原文操作；旧帧显式选择不得提交新原文。
+    unsafe {
+        assert_eq!(element.GetCount().unwrap(), 1);
+        assert_eq!(element.GetString(0).unwrap().to_string(), "提交原文：nqqqq");
+        assert!(element.Finalize().is_err());
+        assert_eq!(data.writes.get(), writes);
+        element.SetSelection(0).unwrap();
+        element.Finalize().unwrap();
+    }
+    assert_eq!(data.writes.get(), writes + 1);
+    assert_eq!(text(&data), "nqqqq");
 }
 
 #[test]

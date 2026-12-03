@@ -18,6 +18,77 @@ use windows_core::{BSTR, Error, GUID, Interface, PCWSTR, Result, implement};
 
 type IsolatedSelection = Rc<dyn Fn(u64, String) -> Result<()>>;
 
+#[derive(Clone, Copy)]
+struct Geometry {
+    width: i32,
+    row: i32,
+    top: i32,
+    margin: i32,
+}
+
+impl Geometry {
+    const DEFAULT_DPI: u32 = 96;
+
+    fn new(dpi: u32) -> Self {
+        let scale = |pixels| ((i64::from(pixels) * i64::from(dpi) + 48) / 96) as i32;
+        Self {
+            width: scale(360),
+            row: scale(30),
+            top: scale(4),
+            margin: scale(8),
+        }
+    }
+
+    fn row_bounds(self, row: usize, client_width: i32) -> RECT {
+        let top = self.top + row as i32 * self.row;
+        RECT {
+            left: self.margin,
+            right: (client_width - self.margin).min(self.width - self.margin),
+            top,
+            bottom: top + self.row,
+        }
+    }
+
+    fn place(self, anchor: RECT, rows: usize, work: Option<RECT>) -> RECT {
+        let wanted_height = 2 * self.top + self.row * rows as i32;
+        let (left, top, width, height) = match work {
+            Some(area) if area.left < area.right && area.top < area.bottom => {
+                let width = self.width.min(area.right - area.left);
+                let height = wanted_height.min(area.bottom - area.top);
+                let below = i64::from(anchor.bottom) + i64::from(height);
+                let top = if below <= i64::from(area.bottom) {
+                    anchor.bottom
+                } else if anchor.top.saturating_sub(height) >= area.top {
+                    anchor.top - height
+                } else {
+                    anchor.bottom.clamp(area.top, area.bottom - height)
+                };
+                (
+                    anchor.left.clamp(area.left, area.right - width),
+                    top.clamp(area.top, area.bottom - height),
+                    width,
+                    height,
+                )
+            }
+            _ => (anchor.left, anchor.bottom, self.width, wanted_height),
+        };
+        RECT {
+            left,
+            top,
+            right: left.saturating_add(width),
+            bottom: top.saturating_add(height),
+        }
+    }
+}
+
+fn footer_row(frame: &InputFrame) -> usize {
+    if frame.candidates.is_empty() {
+        0
+    } else {
+        frame.page_size
+    }
+}
+
 struct View {
     _lease: super::service::Lease,
     host: Weak<Host>,
@@ -27,11 +98,18 @@ struct View {
     frame: RefCell<InputFrame>,
     literal: RefCell<Option<LiteralAction>>,
     selected: Cell<usize>,
+    explicit_selection: Cell<Option<(u64, usize)>>,
+    application_drawn: Cell<bool>,
+    closed: Cell<bool>,
     shown: Cell<bool>,
     window: Cell<HWND>,
+    geometry: Cell<Geometry>,
 }
 impl View {
     fn valid(&self) -> Result<Shared> {
+        if self.closed.get() {
+            return Err(Error::from_hresult(E_FAIL));
+        }
         let h = self
             .host
             .upgrade()
@@ -44,9 +122,6 @@ impl View {
     }
     fn finalize_literal(&self) -> Result<()> {
         let host = self.valid()?;
-        if !self.shown.get() {
-            return Err(Error::from_hresult(E_FAIL));
-        }
         let action = self
             .literal
             .borrow()
@@ -59,12 +134,34 @@ impl View {
         host.select_literal(context, action)
     }
 
-    fn finalize(&self) -> Result<()> {
+    fn com_count(&self, frame: &InputFrame) -> usize {
+        frame.candidates.len()
+            + usize::from(self.application_drawn.get() && self.literal.borrow().is_some())
+    }
+
+    fn finalize_com(&self) -> Result<()> {
+        let selected = if let Some((revision, index)) = self.explicit_selection.get() {
+            let frame = self.frame.borrow();
+            if revision != frame.revision {
+                return Err(Error::from_hresult(E_INVALIDARG));
+            }
+            if index == frame.candidates.len() && index < self.com_count(&frame) {
+                drop(frame);
+                return self.finalize_literal();
+            }
+            index
+        } else {
+            self.selected.get()
+        };
+        self.finalize(selected)
+    }
+
+    fn finalize(&self, selected: usize) -> Result<()> {
         let h = self.valid()?;
         let frame = self.frame.borrow();
         let id = frame
             .candidates
-            .get(self.selected.get())
+            .get(selected)
             .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?
             .id
             .clone();
@@ -85,16 +182,17 @@ pub(crate) struct CandidateUi {
     id: u32,
     class: Vec<u16>,
     instance: HINSTANCE,
-    closed: bool,
 }
-struct BegunElement {
+struct BegunElement<'a> {
     manager: ITfUIElementMgr,
     id: u32,
     active: bool,
+    view: &'a View,
 }
-impl Drop for BegunElement {
+impl Drop for BegunElement<'_> {
     fn drop(&mut self) {
         if self.active {
+            self.view.closed.set(true);
             // 安全：成功 Begin 后的每个提前返回都唯一地结束 element。
             unsafe {
                 let _ = self.manager.EndUIElement(self.id);
@@ -113,8 +211,12 @@ impl CandidateUi {
             selected: Cell::new(frame.highlighted.unwrap_or(0)),
             frame: RefCell::new(frame),
             literal: RefCell::new(None),
+            explicit_selection: Cell::new(None),
+            application_drawn: Cell::new(false),
+            closed: Cell::new(false),
             shown: Cell::new(true),
             window: Cell::new(HWND::default()),
+            geometry: Cell::new(Geometry::new(Geometry::DEFAULT_DPI)),
         });
         let behavior: ITfCandidateListUIElementBehavior = Element { view: view.clone() }.into();
         let element: ITfUIElement = behavior.into();
@@ -128,17 +230,23 @@ impl CandidateUi {
         let mut id = 0;
         // 安全：本线程 COM 对象和有效输出变量，BeginUIElement 可以同步调用 element。
         unsafe {
-            manager.BeginUIElement(&element, &mut show, &mut id)?;
+            if let Err(error) = manager.BeginUIElement(&element, &mut show, &mut id) {
+                view.closed.set(true);
+                return Err(error);
+            }
         }
         let mut begun = BegunElement {
             manager: manager.clone(),
             id,
             active: true,
+            view: &view,
         };
         view.valid()?;
+        view.application_drawn.set(!show.as_bool());
         view.shown.set(show.as_bool());
         let (class, instance) = create_window(&view, host.owner, id)?;
         begun.active = false;
+        drop(begun);
         Ok(Self {
             view,
             _element: Some(element),
@@ -146,7 +254,6 @@ impl CandidateUi {
             id,
             class,
             instance,
-            closed: false,
         })
     }
     pub(crate) fn isolated(
@@ -163,8 +270,12 @@ impl CandidateUi {
             selected: Cell::new(frame.highlighted.unwrap_or(0)),
             frame: RefCell::new(frame),
             literal: RefCell::new(None),
+            explicit_selection: Cell::new(None),
+            application_drawn: Cell::new(false),
+            closed: Cell::new(false),
             shown: Cell::new(true),
             window: Cell::new(HWND::default()),
+            geometry: Cell::new(Geometry::new(Geometry::DEFAULT_DPI)),
         });
         let (class, instance) = create_window(&view, host.owner, 0)?;
         Ok(Self {
@@ -174,26 +285,37 @@ impl CandidateUi {
             id: 0,
             class,
             instance,
-            closed: false,
         })
     }
+    pub fn application_drawn(&self) -> bool {
+        self.view.application_drawn.get()
+    }
+
     pub fn update(&mut self, frame: InputFrame, rect: RECT) -> Result<()> {
+        self.update_for_document(frame, rect, 0)
+    }
+
+    pub fn update_for_document(&mut self, frame: InputFrame, rect: RECT, dpi: u32) -> Result<()> {
         let host = self.view.valid()?;
-        if self.closed || self.view.window.get().is_invalid() {
+        if self.view.window.get().is_invalid() {
             return Err(Error::from_hresult(E_FAIL));
         }
-        self.view.selected.set(frame.highlighted.unwrap_or(0));
         let literal = if self.manager.is_some() {
             host.capture_literal(&frame)
         } else {
             None
         };
-        let height = if literal.is_some() {
-            literal_footer(&frame).bottom + 4
-        } else {
-            frame.page_size as i32 * 30 + 8
-        };
+        let rows = footer_row(&frame) + usize::from(literal.is_some());
         *self.view.literal.borrow_mut() = literal;
+        self.view.selected.set(
+            self.view
+                .explicit_selection
+                .get()
+                .filter(|&(revision, index)| {
+                    revision == frame.revision && index < self.view.com_count(&frame)
+                })
+                .map_or_else(|| frame.highlighted.unwrap_or(0), |(_, index)| index),
+        );
         *self.view.frame.borrow_mut() = frame;
         // 安全：window 在本对象拥有的生命周期内有效；不激活、不改变宿主焦点。
         unsafe {
@@ -201,18 +323,37 @@ impl CandidateUi {
                 manager.UpdateUIElement(self.id)?;
             }
             self.view.valid()?;
+            if self.application_drawn() {
+                return Ok(());
+            }
+            let window = self.view.window.get();
+            if window.is_invalid() {
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            let geometry = Geometry::new(if dpi == 0 { Geometry::DEFAULT_DPI } else { dpi });
+            self.view.geometry.set(geometry);
+            // 工作区来自输入锚点所在显示器，负坐标属于左侧或上侧屏幕。
+            let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let work = GetMonitorInfoW(monitor, &mut info)
+                .as_bool()
+                .then_some(info.rcWork);
+            let placement = geometry.place(rect, rows, work);
             let _ = SetWindowPos(
-                self.view.window.get(),
+                window,
                 Some(HWND_TOPMOST),
-                rect.left,
-                rect.bottom,
-                360,
-                height,
+                placement.left,
+                placement.top,
+                placement.right - placement.left,
+                placement.bottom - placement.top,
                 SWP_NOACTIVATE,
             );
-            let _ = InvalidateRect(Some(self.view.window.get()), None, true);
+            let _ = InvalidateRect(Some(window), None, true);
             let _ = ShowWindow(
-                self.view.window.get(),
+                window,
                 if self.view.shown.get() {
                     SW_SHOWNOACTIVATE
                 } else {
@@ -223,10 +364,9 @@ impl CandidateUi {
         Ok(())
     }
     pub fn close(&mut self) {
-        if self.closed {
+        if self.view.closed.replace(true) {
             return;
         }
-        self.closed = true;
         // 安全：先销毁窗口释放 userdata，再注销独占 class，最后结束 UI element。
         unsafe {
             if !self.view.window.get().is_invalid() {
@@ -310,16 +450,13 @@ impl ITfUIElement_Impl for Element_Impl {
     fn Show(&self, show: windows_core::BOOL) -> Result<()> {
         boundary(|| {
             self.view.valid()?;
-            self.view.shown.set(show.as_bool());
+            let show = show.as_bool() && !self.view.application_drawn.get();
+            self.view.shown.set(show);
             // 安全：窗口由本线程创建，ShowWindow 不获取焦点。
             unsafe {
                 let _ = ShowWindow(
                     self.view.window.get(),
-                    if show.as_bool() {
-                        SW_SHOWNOACTIVATE
-                    } else {
-                        SW_HIDE
-                    },
+                    if show { SW_SHOWNOACTIVATE } else { SW_HIDE },
                 );
             }
             Ok(())
@@ -360,7 +497,7 @@ impl ITfCandidateListUIElement_Impl for Element_Impl {
     fn GetCount(&self) -> Result<u32> {
         boundary(|| {
             self.view.valid()?;
-            Ok(self.view.frame.borrow().candidates.len() as u32)
+            Ok(self.view.com_count(&self.view.frame.borrow()) as u32)
         })
     }
     fn GetSelection(&self) -> Result<u32> {
@@ -372,11 +509,14 @@ impl ITfCandidateListUIElement_Impl for Element_Impl {
     fn GetString(&self, index: u32) -> Result<BSTR> {
         boundary(|| {
             self.view.valid()?;
-            self.view
-                .frame
-                .borrow()
+            let frame = self.view.frame.borrow();
+            let index = index as usize;
+            if index == frame.candidates.len() && index < self.view.com_count(&frame) {
+                return Ok(BSTR::from(format!("提交原文：{}", frame.preedit).as_str()));
+            }
+            frame
                 .candidates
-                .get(index as usize)
+                .get(index)
                 .map(|c| BSTR::from(c.text.as_str()))
                 .ok_or_else(|| Error::from_hresult(E_INVALIDARG))
         })
@@ -388,7 +528,7 @@ impl ITfCandidateListUIElement_Impl for Element_Impl {
                 return Err(Error::from_hresult(E_POINTER));
             }
             let f = self.view.frame.borrow();
-            let pages = f.candidates.len().div_ceil(f.page_size) as u32;
+            let pages = self.view.com_count(&f).div_ceil(f.page_size) as u32;
             // 安全：COM 调用约定指定输出缓冲区至少 size 个元素；先校验可空规则。
             unsafe {
                 *count = pages;
@@ -409,7 +549,7 @@ impl ITfCandidateListUIElement_Impl for Element_Impl {
         boundary(|| {
             self.view.valid()?;
             let f = self.view.frame.borrow();
-            let pages = f.candidates.len().div_ceil(f.page_size) as u32;
+            let pages = self.view.com_count(&f).div_ceil(f.page_size) as u32;
             if count != pages || (count != 0 && index.is_null()) {
                 return Err(Error::from_hresult(E_INVALIDARG));
             }
@@ -437,28 +577,23 @@ impl ITfCandidateListUIElementBehavior_Impl for Element_Impl {
     fn SetSelection(&self, index: u32) -> Result<()> {
         boundary(|| {
             self.view.valid()?;
-            if index as usize >= self.view.frame.borrow().candidates.len() {
+            let frame = self.view.frame.borrow();
+            let index = index as usize;
+            if index >= self.view.com_count(&frame) {
                 return Err(Error::from_hresult(E_INVALIDARG));
             }
-            self.view.selected.set(index as usize);
+            self.view.selected.set(index);
+            self.view
+                .explicit_selection
+                .set(Some((frame.revision, index)));
             Ok(())
         })
     }
     fn Finalize(&self) -> Result<()> {
-        boundary(|| self.view.finalize())
+        boundary(|| self.view.finalize_com())
     }
     fn Abort(&self) -> Result<()> {
         boundary(|| self.view.valid()?.cancel())
-    }
-}
-
-fn literal_footer(frame: &InputFrame) -> RECT {
-    let top = 4 + frame.page_size as i32 * 30;
-    RECT {
-        left: 8,
-        top,
-        right: 352,
-        bottom: top + 30,
     }
 }
 
@@ -490,28 +625,38 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                     let y = ((l.0 >> 16) & 0xffff) as i16 as i32;
                     let mut client = RECT::default();
                     GetClientRect(window, &mut client)?;
+                    let geometry = view.geometry.get();
+                    let first = geometry.row_bounds(0, client.right);
                     // 仅实际绘制的当前页行可选，边距不能映射到下一页。
-                    if x < 8 || x >= client.right.min(352) || y < 4 || y >= client.bottom {
+                    if !(first.left..first.right).contains(&x)
+                        || y < first.top
+                        || y >= client.bottom
+                    {
                         return Ok(LRESULT(0));
                     }
                     let f = view.frame.borrow();
-                    let footer = literal_footer(&f);
+                    let footer = geometry.row_bounds(footer_row(&f), client.right);
                     if view.literal.borrow().is_some() && (footer.top..footer.bottom).contains(&y) {
                         drop(f);
-                        view.finalize_literal()?;
+                        if view.shown.get() {
+                            view.finalize_literal()?;
+                        }
                         return Ok(LRESULT(0));
                     }
-                    let row = ((y - 4) / 30) as usize;
+                    let row = ((y - geometry.top) / geometry.row) as usize;
                     let n = f.page_start + row;
                     let valid = row < f.page_size && n < f.candidates.len();
                     drop(f);
                     if valid {
                         view.selected.set(n);
-                        view.finalize()?;
+                        view.finalize(n)?;
                     }
                     return Ok(LRESULT(0));
                 }
                 if message == WM_PAINT {
+                    let mut client = RECT::default();
+                    GetClientRect(window, &mut client)?;
+                    let geometry = view.geometry.get();
                     let mut paint = PAINTSTRUCT::default();
                     let dc = BeginPaint(window, &mut paint);
                     let frame = view.frame.borrow();
@@ -534,12 +679,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                                 .unwrap_or_default()
                         );
                         let mut text: Vec<u16> = text.encode_utf16().collect();
-                        let mut rect = RECT {
-                            left: 8,
-                            top: 4 + n as i32 * 30,
-                            right: 352,
-                            bottom: 34 + n as i32 * 30,
-                        };
+                        let mut rect = geometry.row_bounds(n, client.right);
                         if index == view.selected.get() {
                             FillRect(dc, &rect, GetSysColorBrush(COLOR_HIGHLIGHT));
                             SetTextColor(dc, COLORREF(GetSysColor(COLOR_HIGHLIGHTTEXT)));
@@ -554,7 +694,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                         );
                     }
                     if view.literal.borrow().is_some() {
-                        let mut rect = literal_footer(&frame);
+                        let mut rect = geometry.row_bounds(footer_row(&frame), client.right);
                         let mut label: Vec<u16> = "提交原文".encode_utf16().collect();
                         FillRect(dc, &rect, GetSysColorBrush(COLOR_BTNFACE));
                         SetTextColor(dc, COLORREF(GetSysColor(COLOR_BTNTEXT)));
@@ -574,6 +714,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
     })
     .unwrap_or(LRESULT(0))
 }
+
+#[cfg(test)]
+pub(crate) use tests::install_application_host_for_test;
 
 #[cfg(test)]
 mod tests {
@@ -730,6 +873,18 @@ mod tests {
         (host, context, frame)
     }
 
+    pub(crate) fn install_application_host_for_test(
+        host: &Shared,
+    ) -> impl Fn() -> ITfCandidateListUIElementBehavior {
+        let state = Rc::new(UiState::default());
+        let manager: ITfThreadMgr = UiManager {
+            state: state.clone(),
+        }
+        .into();
+        *host.manager.borrow_mut() = Some(manager);
+        move || state.element.borrow().as_ref().unwrap().cast().unwrap()
+    }
+
     #[test]
     fn externally_destroyed_candidate_releases_class_and_ends_element_once() {
         for _ in 0..20 {
@@ -859,8 +1014,12 @@ mod tests {
             frame: RefCell::new(frame),
             literal: RefCell::new(None),
             selected: Cell::new(0),
+            explicit_selection: Cell::new(None),
+            application_drawn: Cell::new(true),
+            closed: Cell::new(false),
             shown: Cell::new(false),
             window: Cell::new(HWND::default()),
+            geometry: Cell::new(Geometry::new(Geometry::DEFAULT_DPI)),
         });
         let element: ITfCandidateListUIElementBehavior = Element { view }.into();
         let mut count = 0;
@@ -876,6 +1035,133 @@ mod tests {
             assert_eq!(indices, (0..pages).map(|n| n * 5).collect::<Vec<_>>());
             assert!(element.GetPageIndex(&mut [], &mut count).is_err());
         }
+    }
+
+    #[test]
+    fn round39_application_list_displays_original_action_and_keeps_own_window_hidden() {
+        let state = Rc::new(UiState::default());
+        let (host, context, frame) = candidate_fixture(&state);
+        let mut ui = CandidateUi::new(host.clone(), context, frame.clone()).unwrap();
+        let element = state.element.borrow().as_ref().unwrap().clone();
+        let list: ITfCandidateListUIElementBehavior = element.cast().unwrap();
+        ui.update(frame.clone(), RECT::default()).unwrap();
+        let literal_index = frame.candidates.len() as u32;
+        // 安全：测试宿主接管候选绘制，只对本模块创建的隐藏窗口检查消息效果。
+        unsafe {
+            assert_eq!(list.GetCount().unwrap(), literal_index + 1);
+            for (index, row) in frame.candidates.iter().enumerate() {
+                assert_eq!(list.GetString(index as u32).unwrap().to_string(), row.text);
+            }
+            assert_eq!(
+                list.GetString(literal_index).unwrap().to_string(),
+                "提交原文：n"
+            );
+            let mut page_indices = vec![0; (literal_index as usize + 1).div_ceil(frame.page_size)];
+            let mut pages = 0;
+            list.GetPageIndex(&mut page_indices, &mut pages).unwrap();
+            assert_eq!(pages as usize, page_indices.len());
+            list.SetPageIndex(&page_indices).unwrap();
+            list.SetSelection(literal_index).unwrap();
+            assert_eq!(list.GetSelection().unwrap(), literal_index);
+            assert_eq!(
+                list.GetCurrentPage().unwrap(),
+                literal_index / frame.page_size as u32
+            );
+            element.Show(true).unwrap();
+            assert!(!element.IsShown().unwrap().as_bool());
+            let window = ui.view.window.get();
+            assert!(!IsWindowVisible(window).as_bool());
+            assert_ne!(
+                GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize,
+                0
+            );
+            assert_eq!(
+                SendMessageW(window, WM_MOUSEACTIVATE, None, None).0,
+                MA_NOACTIVATE as isize
+            );
+        }
+    }
+
+    #[test]
+    fn round39_closed_application_element_rejects_callbacks_in_the_same_epoch() {
+        let state = Rc::new(UiState::default());
+        let (host, context, frame) = candidate_fixture(&state);
+        let epoch = host.epoch.get();
+        let mut ui = CandidateUi::new(host.clone(), context, frame).unwrap();
+        let element: ITfCandidateListUIElementBehavior =
+            state.element.borrow().as_ref().unwrap().cast().unwrap();
+        ui.close();
+        assert_eq!(host.epoch.get(), epoch);
+        // 安全：持有 COM 强引用，模拟应用在 EndUIElement 后继续调用该对象。
+        unsafe {
+            assert!(element.GetCount().is_err());
+            assert!(element.SetSelection(0).is_err());
+            assert!(element.Finalize().is_err());
+            assert!(element.Abort().is_err());
+        }
+    }
+
+    #[test]
+    fn round39_dpi_and_secondary_monitor_share_the_paint_and_hit_geometry() {
+        let geometry = Geometry::new(144);
+        let work = RECT {
+            left: -1920,
+            top: -1100,
+            right: 0,
+            bottom: -24,
+        };
+        let anchor = RECT {
+            left: -100,
+            top: -83,
+            right: -90,
+            bottom: -57,
+        };
+        let placement = geometry.place(anchor, 6, Some(work));
+        assert_eq!(
+            placement,
+            RECT {
+                left: -540,
+                top: -365,
+                right: 0,
+                bottom: -83
+            }
+        );
+        assert_eq!(
+            geometry.row_bounds(0, 540),
+            RECT {
+                left: 12,
+                top: 6,
+                right: 528,
+                bottom: 51
+            }
+        );
+        assert_eq!(
+            geometry.row_bounds(5, 540),
+            RECT {
+                left: 12,
+                top: 231,
+                right: 528,
+                bottom: 276
+            }
+        );
+        let below = geometry.place(
+            RECT {
+                top: -900,
+                bottom: -880,
+                ..anchor
+            },
+            2,
+            Some(work),
+        );
+        assert_eq!(below.top, -880);
+        assert_eq!(below.bottom, -778);
+        let tiny_work = RECT {
+            left: -90,
+            top: -70,
+            right: -8,
+            bottom: -40,
+        };
+        assert_eq!(geometry.place(anchor, 6, Some(tiny_work)), tiny_work);
     }
 
     #[test]
@@ -967,7 +1253,10 @@ mod tests {
         // 原生COM列表消费生产搜索frame，pbShow=false，不显示或激活窗口。
         unsafe {
             assert!(!IsWindowVisible(ui.view.window.get()).as_bool());
-            assert_eq!(element.GetCount().unwrap(), first.candidates.len() as u32);
+            assert_eq!(
+                element.GetCount().unwrap(),
+                first.candidates.len() as u32 + 1
+            );
             assert_eq!(
                 element.GetSelection().unwrap(),
                 first.highlighted.unwrap() as u32

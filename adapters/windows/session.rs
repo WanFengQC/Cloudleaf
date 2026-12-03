@@ -1773,16 +1773,39 @@ impl Host {
             Ok(())
         };
         current()?;
-        if frame.candidates.is_empty() || frame.preedit.is_empty() {
+        if frame.preedit.is_empty()
+            || (frame.candidates.is_empty() && self.capture_literal(&frame).is_none())
+        {
             let old = self.ui.borrow_mut().take();
             if let Some(mut ui) = old {
                 ui.close();
             }
             return Ok(());
         }
+        let mut ui = self.ui.borrow_mut().take();
+        let has_manager = self.manager.borrow().is_some();
+        if ui.is_none() && has_manager {
+            ui = Some(CandidateUi::new(
+                self.clone(),
+                context.clone(),
+                frame.clone(),
+            )?);
+            current()?;
+        }
+        if let Some(present) = ui.as_mut()
+            && present.application_drawn()
+        {
+            // 应用自绘没有屏幕定位依赖；宿主尚无原生文字布局时仍更新 COM 列表。
+            present.update(frame, RECT::default())?;
+            current()?;
+            self.retry_layout.set(false);
+            *self.ui.borrow_mut() = ui;
+            return Ok(());
+        }
         let composition = self.composition.borrow().clone();
         let mut rect = RECT::default();
         let mut clipped = false.into();
+        let mut dpi = 0;
         // 安全：布局输出引用为有效局部值，读取当前锁内自己的组合范围。
         if let Some(c) = composition {
             let layout = (|| -> Result<()> {
@@ -1791,7 +1814,18 @@ impl Host {
                     current()?;
                     let range = c.GetRange()?;
                     current()?;
-                    view.GetTextExt(ec, &range, &mut rect, &mut clipped)
+                    view.GetTextExt(ec, &range, &mut rect, &mut clipped)?;
+                    current()?;
+                    // 不可见的组合也可能成功返回零矩形，不能把候选定位到屏幕原点。
+                    if rect == RECT::default() {
+                        return Err(Error::from_hresult(TS_E_NOLAYOUT));
+                    }
+                    // 使用文档 HWND 对应的 DPI 意识和数值，避免改变宿主线程的 DPI 上下文。
+                    if let Ok(window) = view.GetWnd() {
+                        current()?;
+                        dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(window);
+                    }
+                    Ok(())
                 }
             })();
             current()?;
@@ -1800,21 +1834,19 @@ impl Host {
                     return Err(error);
                 }
                 self.retry_layout.set(true);
-                let old = self.ui.borrow_mut().take();
-                if let Some(mut ui) = old {
-                    ui.close();
+                if let Some(mut present) = ui {
+                    present.close();
                 }
                 return Ok(());
             }
         }
         self.retry_layout.set(false);
-        let old = self.ui.borrow_mut().take();
-        let mut ui = match old {
+        let mut ui = match ui {
             Some(ui) => ui,
             None => CandidateUi::new(self.clone(), context.clone(), frame.clone())?,
         };
         current()?;
-        ui.update(frame, rect)?;
+        ui.update_for_document(frame, rect, dpi)?;
         current()?;
         *self.ui.borrow_mut() = Some(ui);
         Ok(())
