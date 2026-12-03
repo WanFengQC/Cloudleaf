@@ -1,4 +1,4 @@
-use crate::{Error, ErrorKind, MAX_BYTES, Result, UserDictionary};
+use crate::{Error, ErrorKind, ImportIssue, MAX_BYTES, Result, UserDictionary};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -183,9 +183,18 @@ impl Store {
     }
 
     pub fn import(&self, path: &Path, dictionary: &UserDictionary) -> Result<UserDictionary> {
+        self.import_checked(path, dictionary)
+            .map_err(|issue| issue.error)
+    }
+
+    pub fn import_checked(
+        &self,
+        path: &Path,
+        dictionary: &UserDictionary,
+    ) -> std::result::Result<UserDictionary, ImportIssue> {
         let bytes = read_bounded(path)?;
         let mut result = dictionary.clone();
-        result.import_entries(&bytes)?;
+        result.import_entries_checked(&bytes)?;
         Ok(result)
     }
 

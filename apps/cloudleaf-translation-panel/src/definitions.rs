@@ -18,6 +18,7 @@ pub struct DefinitionTask {
 pub struct DefinitionView {
     pub task: Option<DefinitionTask>,
     pub pending: bool,
+    pub matches: usize,
     pub notice: String,
     pub contents: String,
 }

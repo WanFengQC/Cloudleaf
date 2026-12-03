@@ -1,7 +1,8 @@
 use cloudleaf_settings::{
     InputPreferences, InputSettingsError, InputSettingsStatus, LoadedInputPreferences,
 };
-use cloudleaf_user::{ErrorKind, Store, UserEntry};
+use cloudleaf_user::{Error, ErrorKind, ImportIssue, Store, UserEntry};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default)]
@@ -49,6 +50,10 @@ pub enum UserAction {
         pinyin: String,
     },
     Remove(String),
+    SetEnabled {
+        id: String,
+        enabled: bool,
+    },
     Import(PathBuf),
     Export(PathBuf),
     Recover(u64),
@@ -65,6 +70,78 @@ pub struct UserDictionaryView {
     pub recovery_required: bool,
 }
 
+const USER_PAGE_SIZE: usize = 48;
+
+pub struct UserDictionaryPage<'a> {
+    pub index: usize,
+    pub pages: usize,
+    pub matches: usize,
+    pub entries: Vec<&'a UserEntry>,
+}
+
+impl UserDictionaryView {
+    pub fn page(&self, query: &str, requested: usize) -> UserDictionaryPage<'_> {
+        let query = query.trim();
+        let pinyin_query = query
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace() && *b != b'\'')
+            .map(|b| b.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let is_pinyin = !pinyin_query.is_empty() && pinyin_query.iter().all(u8::is_ascii_lowercase);
+        let mut matched = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.text.contains(query)
+                    || (is_pinyin
+                        && entry
+                            .pinyin
+                            .replace(' ', "")
+                            .as_bytes()
+                            .windows(pinyin_query.len())
+                            .any(|letters| letters == pinyin_query))
+            })
+            .collect::<Vec<_>>();
+        let matches = matched.len();
+        let pages = matches.div_ceil(USER_PAGE_SIZE).max(1);
+        let index = requested.min(pages - 1);
+        matched.drain(..index * USER_PAGE_SIZE);
+        matched.truncate(USER_PAGE_SIZE);
+        UserDictionaryPage {
+            index,
+            pages,
+            matches,
+            entries: matched,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum UserActionFailure {
+    Store(Error),
+    Import(ImportIssue),
+    StaleGeneration,
+}
+
+impl From<Error> for UserActionFailure {
+    fn from(error: Error) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl fmt::Display for UserActionFailure {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(error) if error.kind == ErrorKind::Conflict => {
+                output.write_str("已有相同词语和读音，或所选词条／恢复版本不存在")
+            }
+            Self::Store(error) => error.fmt(output),
+            Self::Import(issue) => issue.fmt(output),
+            Self::StaleGeneration => output.write_str("磁盘词库已更新，请重新读取后再编辑"),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct UserSettingsView {
     pub dictionary: UserDictionaryView,
@@ -77,7 +154,7 @@ pub struct UserSettingsView {
 }
 
 impl UserSettingsView {
-    pub(crate) fn complete(&mut self, result: Result<UserDictionaryView, cloudleaf_user::Error>) {
+    pub(crate) fn complete(&mut self, result: Result<UserDictionaryView, UserActionFailure>) {
         match result {
             Ok(view) => {
                 self.notice = if view.recovery_required {
@@ -92,8 +169,14 @@ impl UserSettingsView {
                 self.serial += 1;
             }
             Err(error) => {
-                self.needs_refresh |=
-                    matches!(error.kind, ErrorKind::Unknown | ErrorKind::Conflict);
+                self.needs_refresh |= matches!(
+                    error,
+                    UserActionFailure::StaleGeneration
+                        | UserActionFailure::Store(Error {
+                            kind: ErrorKind::Unknown,
+                            ..
+                        })
+                );
                 self.pending_directory = None;
                 self.notice = error.to_string();
             }
@@ -106,11 +189,11 @@ pub(crate) fn user_action(
     directory: &Path,
     expected_generation: Option<u64>,
     action: UserAction,
-) -> cloudleaf_user::Result<UserDictionaryView> {
+) -> Result<UserDictionaryView, UserActionFailure> {
     let mut store = Store::open(directory.to_owned())?;
     if let UserAction::Recover(generation) = action {
         let dictionary = store.recover(generation)?;
-        return user_view(&store, &dictionary);
+        return Ok(user_view(&store, &dictionary)?);
     }
     let mut dictionary = match store.load() {
         Ok(dictionary) => dictionary,
@@ -124,33 +207,43 @@ pub(crate) fn user_action(
                 ..UserDictionaryView::default()
             });
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     let generation = dictionary.generation();
     if !matches!(action, UserAction::Inspect) && expected_generation != Some(generation) {
-        return Err(cloudleaf_user::Error {
-            kind: ErrorKind::Conflict,
-            os_code: None,
-        });
+        return Err(UserActionFailure::StaleGeneration);
     }
     match action {
-        UserAction::Inspect => return user_view(&store, &dictionary),
+        UserAction::Inspect => return Ok(user_view(&store, &dictionary)?),
         UserAction::Add { text, pinyin } => {
             dictionary.add(&text, &pinyin)?;
         }
         UserAction::Update { id, text, pinyin } => dictionary.update(&id, &text, &pinyin)?,
         UserAction::Remove(id) => dictionary.remove(&id)?,
-        UserAction::Import(path) => dictionary = store.import(&path, &dictionary)?,
+        UserAction::SetEnabled { id, enabled } => {
+            if dictionary
+                .get(&id)
+                .is_some_and(|entry| entry.enabled == enabled)
+            {
+                return Ok(user_view(&store, &dictionary)?);
+            }
+            dictionary.set_enabled(&id, enabled)?;
+        }
+        UserAction::Import(path) => {
+            dictionary = store
+                .import_checked(&path, &dictionary)
+                .map_err(UserActionFailure::Import)?;
+        }
         UserAction::Export(path) => {
             store.export(&dictionary, &path)?;
-            return user_view(&store, &dictionary);
+            return Ok(user_view(&store, &dictionary)?);
         }
         UserAction::ChangeLearning(enabled) => dictionary.set_learning_enabled(enabled)?,
         UserAction::ClearLearning => dictionary.clear_learning()?,
         UserAction::Recover(_) => unreachable!("上方已处理恢复流程"),
     }
     let saved = store.save(&dictionary, generation)?;
-    user_view(&store, &saved)
+    Ok(user_view(&store, &saved)?)
 }
 
 fn user_view(

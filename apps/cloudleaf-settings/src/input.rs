@@ -279,18 +279,21 @@ fn parse(bytes: &[u8]) -> Result<InputPreferences, InputSettingsError> {
     if bytes.len() > MAX_BYTES {
         return Err(InputSettingsError::InvalidConfig);
     }
-    let json: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| InputSettingsError::InvalidConfig)?;
-    match json
-        .get("schema_version")
-        .and_then(serde_json::Value::as_u64)
-    {
-        Some(1) => (),
-        Some(_) => return Err(InputSettingsError::UnsupportedVersion),
-        None => return Err(InputSettingsError::InvalidConfig),
+    #[derive(Deserialize)]
+    struct Schema {
+        schema_version: u64,
     }
-    let settings: InputPreferences =
-        serde_json::from_value(json).map_err(|_| InputSettingsError::InvalidConfig)?;
+
+    // 按原始字节解析字段，避免 JSON 值表消除重复键。
+    let settings: InputPreferences = match serde_json::from_slice(bytes) {
+        Ok(settings) => settings,
+        Err(_) => match serde_json::from_slice::<Schema>(bytes) {
+            Ok(schema) if schema.schema_version != 1 => {
+                return Err(InputSettingsError::UnsupportedVersion);
+            }
+            _ => return Err(InputSettingsError::InvalidConfig),
+        },
+    };
     settings.validate()?;
     Ok(settings)
 }

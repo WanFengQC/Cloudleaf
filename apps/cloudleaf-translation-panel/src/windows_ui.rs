@@ -70,7 +70,7 @@ const INPUT_LOAD: usize = 307;
 const INPUT_NOTE: usize = 308;
 const INPUT_FUZZY: usize = 310;
 const USER_DIRECTORY: usize = 401;
-const USER_ID: usize = 402;
+const USER_QUERY: usize = 402;
 const USER_WORD: usize = 403;
 const USER_PINYIN: usize = 404;
 const USER_TRANSFER: usize = 405;
@@ -86,6 +86,10 @@ const USER_LEARNING: usize = 414;
 const USER_CLEAR_LEARNING: usize = 415;
 const USER_CONTENT: usize = 416;
 const USER_NOTE: usize = 417;
+const USER_PREVIOUS: usize = 418;
+const USER_NEXT: usize = 419;
+const USER_TOGGLE: usize = 420;
+const USER_SUMMARY: usize = 421;
 const RESOURCES: usize = 501;
 const RESOURCE_PATH: usize = 502;
 const RESOURCE_HASH: usize = 503;
@@ -102,6 +106,7 @@ const DEFINITION_MODE: usize = 603;
 const DEFINITION_QUERY: usize = 604;
 const DEFINITION_STATUS: usize = 605;
 const DEFINITION_CONTENT: usize = 606;
+const DEFINITION_COPY: usize = 607;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsPage {
@@ -131,6 +136,11 @@ struct WindowState {
     serial: u64,
     input_serial: u64,
     user_serial: u64,
+    user_query: String,
+    user_page: usize,
+    user_row_ids: Vec<String>,
+    user_selected: Option<String>,
+    user_directory: Option<PathBuf>,
     page: SettingsPage,
     control_page: Option<SettingsPage>,
     last_result: String,
@@ -341,6 +351,11 @@ impl WindowState {
             serial: u64::MAX,
             input_serial: u64::MAX,
             user_serial: u64::MAX,
+            user_query: String::new(),
+            user_page: 0,
+            user_row_ids: Vec::new(),
+            user_selected: None,
+            user_directory: None,
             page: SettingsPage::Translation,
             control_page: None,
             last_result: String::new(),
@@ -480,6 +495,7 @@ impl WindowState {
                 "本地研究词典",
                 "用户自定义在线 API",
                 "离线模型（本地 OPUS-MT）",
+                "本机兼容服务（回环，无密钥）",
             ] {
                 self.item(PROVIDER, text);
             }
@@ -518,7 +534,7 @@ impl WindowState {
             self.add(
                 0,
                 "STATIC",
-                "API 完整端点（HTTPS；不提供默认服务）",
+                "API 完整端点（网络 HTTPS，或本机数字回环）",
                 0,
                 [0, 226, 400, 22],
                 true,
@@ -724,7 +740,7 @@ impl WindowState {
                 "COMBOBOX",
                 "",
                 CBS_DROPDOWNLIST as u32,
-                [0, 148, 205, 120],
+                [0, 148, 170, 120],
                 true,
             );
             self.item(DEFINITION_MODE, "中文词语或短语");
@@ -735,7 +751,15 @@ impl WindowState {
                 "BUTTON",
                 "查询左侧原文",
                 BS_PUSHBUTTON as u32,
-                [219, 148, 128, 30],
+                [180, 148, 116, 30],
+                true,
+            );
+            self.add(
+                DEFINITION_COPY,
+                "BUTTON",
+                "复制释义",
+                BS_PUSHBUTTON as u32,
+                [306, 148, 94, 30],
                 true,
             );
             self.add(DEFINITION_STATUS, "STATIC", "", 0, [0, 193, 400, 35], true);
@@ -852,81 +876,51 @@ impl WindowState {
             .unwrap_or_default();
         unsafe {
             self.settings_field(USER_DIRECTORY, "用户词库绝对目录", &directory, 0, 16);
-            self.settings_field(USER_ID, "词条 ID（修改或删除时填写）", "", 0, 83);
-            self.settings_field(USER_WORD, "词语", "", 0, 148);
-            self.settings_field(USER_PINYIN, "拼音", "", 0, 213);
-            for (id, label, x) in [
-                (USER_OPEN, "读取", 0),
-                (USER_ADD, "添加", 88),
-                (USER_EDIT, "修改", 176),
-                (USER_REMOVE, "删除", 264),
+            self.settings_field(USER_QUERY, "按词语或拼音查找", "", 0, 83);
+            self.add(
+                USER_CONTENT,
+                "LISTBOX",
+                "",
+                LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32 | WS_VSCROLL | WS_BORDER,
+                [0, 146, 400, 132],
+                true,
+            );
+            for (id, label, x, y, width) in [
+                (USER_PREVIOUS, "上页", 0, 310, 78),
+                (USER_NEXT, "下页", 88, 310, 78),
+                (USER_OPEN, "读取词库", 176, 310, 96),
+                (USER_ADD, "添加", 0, 518, 76),
+                (USER_EDIT, "修改", 82, 518, 76),
+                (USER_REMOVE, "删除", 164, 518, 76),
+                (USER_TOGGLE, "启用／停用", 246, 518, 112),
+                (USER_IMPORT, "导入并合并", 0, 629, 128),
+                (USER_EXPORT, "导出备份", 139, 629, 128),
+                (USER_RECOVER, "恢复版本", 0, 749, 102),
+                (USER_CLEAR_LEARNING, "清理学习", 222, 749, 105),
             ] {
                 self.add(
                     id,
                     "BUTTON",
                     label,
                     BS_PUSHBUTTON as u32,
-                    [x, 282, 80, 34],
+                    [x, y, width, 31],
                     true,
                 );
             }
-            self.settings_field(USER_TRANSFER, "导入文件或导出新文件的绝对路径", "", 0, 332);
-            self.add(
-                USER_IMPORT,
-                "BUTTON",
-                "导入并合并",
-                BS_PUSHBUTTON as u32,
-                [0, 390, 128, 34],
-                true,
-            );
-            self.add(
-                USER_EXPORT,
-                "BUTTON",
-                "导出备份",
-                BS_PUSHBUTTON as u32,
-                [142, 390, 128, 34],
-                true,
-            );
-            self.settings_field(
-                USER_BACKUP,
-                "恢复版本号（见下方当前状态）",
-                "",
-                ES_NUMBER as u32,
-                438,
-            );
-            self.add(
-                USER_RECOVER,
-                "BUTTON",
-                "恢复指定版本",
-                BS_PUSHBUTTON as u32,
-                [0, 497, 128, 34],
-                true,
-            );
+            self.add(USER_SUMMARY, "STATIC", "", 0, [0, 353, 400, 31], true);
+            self.settings_field(USER_WORD, "词语", "", 0, 386);
+            self.settings_field(USER_PINYIN, "拼音", "", 0, 452);
+            self.settings_field(USER_TRANSFER, "导入文件或备份目标的绝对路径", "", 0, 565);
+            self.settings_field(USER_BACKUP, "恢复版本号", "", ES_NUMBER as u32, 681);
             self.add(
                 USER_LEARNING,
                 "BUTTON",
                 "启用学习",
                 BS_AUTOCHECKBOX as u32,
-                [142, 497, 112, 34],
+                [112, 749, 103, 31],
                 true,
             );
-            self.add(
-                USER_CLEAR_LEARNING,
-                "BUTTON",
-                "清理学习",
-                BS_PUSHBUTTON as u32,
-                [264, 497, 105, 34],
-                true,
-            );
-            self.add(USER_NOTE, "STATIC", "", 0, [0, 543, 400, 56], true);
-            self.add(
-                USER_CONTENT,
-                "EDIT",
-                "",
-                ES_MULTILINE as u32 | ES_READONLY as u32 | WS_VSCROLL | WS_BORDER,
-                [0, 604, 400, 218],
-                true,
-            );
+            self.add(USER_NOTE, "STATIC", "", 0, [0, 793, 400, 62], true);
         }
     }
 
@@ -1075,6 +1069,7 @@ impl WindowState {
             settings.provider = match SendMessageW(self.control(PROVIDER), CB_GETCURSEL, 0, 0) {
                 1 => ProviderChoice::Online,
                 2 => ProviderChoice::OfflineModel,
+                3 => ProviderChoice::LocalService,
                 _ => ProviderChoice::Dictionary,
             };
             let path = read_text(self.control(DICTIONARY), 4096)?;
@@ -1155,7 +1150,7 @@ impl WindowState {
                 && MessageBoxW(
                     hwnd,
                     wide(match id {
-                        USER_REMOVE => "删除填写 ID 所指的词条？",
+                        USER_REMOVE => "删除所选词条？",
                         USER_RECOVER => "使用指定的历史版本恢复损坏的当前词库？",
                         _ => "清除学习统计并保留用户词条？",
                     })
@@ -1168,7 +1163,11 @@ impl WindowState {
             }
             let word = || read_text(self.control(USER_WORD), 4096);
             let pinyin = || read_text(self.control(USER_PINYIN), 512);
-            let entry = || read_text(self.control(USER_ID), 128);
+            let entry = || {
+                self.user_selected
+                    .clone()
+                    .ok_or(TranslationError::StaleResult)
+            };
             let transfer = || read_text(self.control(USER_TRANSFER), 4096).map(PathBuf::from);
             let action = match id {
                 USER_OPEN => UserAction::Inspect,
@@ -1182,6 +1181,21 @@ impl WindowState {
                     pinyin: pinyin()?,
                 },
                 USER_REMOVE => UserAction::Remove(entry()?),
+                USER_TOGGLE => {
+                    let id = entry()?;
+                    let entry = self
+                        .controller
+                        .user_settings
+                        .dictionary
+                        .entries
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .ok_or(TranslationError::StaleResult)?;
+                    UserAction::SetEnabled {
+                        id,
+                        enabled: !entry.enabled,
+                    }
+                }
                 USER_IMPORT => UserAction::Import(transfer()?),
                 USER_EXPORT => UserAction::Export(transfer()?),
                 USER_RECOVER => UserAction::Recover(
@@ -1197,6 +1211,24 @@ impl WindowState {
         }
     }
 
+    unsafe fn select_user_row(&mut self) {
+        unsafe {
+            let row = SendMessageW(self.control(USER_CONTENT), LB_GETCURSEL, 0, 0) as usize;
+            self.user_selected = self.user_row_ids.get(row).cloned();
+            if let Some(entry) = self
+                .controller
+                .user_settings
+                .dictionary
+                .entries
+                .iter()
+                .find(|entry| Some(&entry.id) == self.user_selected.as_ref())
+            {
+                SetWindowTextW(self.control(USER_WORD), wide(&entry.text).as_ptr());
+                SetWindowTextW(self.control(USER_PINYIN), wide(&entry.pinyin).as_ptr());
+            }
+        }
+    }
+
     unsafe fn checked(&self, id: usize) -> bool {
         unsafe { SendMessageW(self.control(id), BM_GETCHECK, 0, 0) == BST_CHECKED as isize }
     }
@@ -1208,6 +1240,21 @@ impl WindowState {
             }
             let id = wparam & 0xffff;
             let notification = (wparam >> 16) as u32;
+            if id == USER_QUERY && notification == EN_CHANGE {
+                match read_text(self.control(USER_QUERY), 512) {
+                    Ok(query) => {
+                        self.user_query = query;
+                        self.user_page = 0;
+                        self.user_serial = u64::MAX;
+                    }
+                    Err(error) => self.controller.record_error(error),
+                }
+                return;
+            }
+            if id == USER_CONTENT && notification == LBN_SELCHANGE {
+                self.select_user_row();
+                return;
+            }
             if id == INPUT && notification == EN_CHANGE {
                 match read_text(self.control(INPUT), 16384) {
                     Ok(text) => self.controller.set_text(text),
@@ -1271,7 +1318,10 @@ impl WindowState {
                         PAGE_DEFINITIONS => SettingsPage::Definitions,
                         _ => SettingsPage::Translation,
                     };
-                    if matches!(self.page, SettingsPage::Resources | SettingsPage::Input) {
+                    if matches!(
+                        self.page,
+                        SettingsPage::Resources | SettingsPage::Input | SettingsPage::User
+                    ) {
                         self.controller.refresh_runtime_settings();
                         self.runtime_refresh = Instant::now();
                     }
@@ -1304,6 +1354,20 @@ impl WindowState {
                         self.controller.definitions.notice =
                             "无法开始查询，请核对原文、绝对路径和 SHA-256".into();
                     }
+                    Ok(())
+                }
+                DEFINITION_COPY => {
+                    self.controller.definitions.notice = self
+                        .controller
+                        .definition_text_to_copy()
+                        .map_or("当前释义不可复制", |text| {
+                            if copy_unicode(hwnd as isize, text).is_ok() {
+                                "已复制释义与来源"
+                            } else {
+                                "剪贴板暂不可用，请重试"
+                            }
+                        })
+                        .into();
                     Ok(())
                 }
                 RESOURCE_BASE
@@ -1343,7 +1407,16 @@ impl WindowState {
                         .manage_dictionary(ResourceAction::SetSupplementEnabled(enable));
                     Ok(())
                 }
-                USER_OPEN..=USER_CLEAR_LEARNING => self.user_command(hwnd, id),
+                USER_PREVIOUS | USER_NEXT => {
+                    self.user_page = if id == USER_PREVIOUS {
+                        self.user_page.saturating_sub(1)
+                    } else {
+                        self.user_page.saturating_add(1)
+                    };
+                    self.user_serial = u64::MAX;
+                    Ok(())
+                }
+                USER_OPEN..=USER_CLEAR_LEARNING | USER_TOGGLE => self.user_command(hwnd, id),
                 TEST_CONNECTION => self.controller.test_connection(),
                 START => self.controller.start(),
                 CANCEL => {
@@ -1442,6 +1515,7 @@ impl WindowState {
                         ProviderChoice::Dictionary => 0,
                         ProviderChoice::Online => 1,
                         ProviderChoice::OfflineModel => 2,
+                        ProviderChoice::LocalService => 3,
                     },
                     0,
                 );
@@ -1588,7 +1662,7 @@ impl WindowState {
                     editable
                         && self.controller.available()
                         && !self.controller.dirty
-                        && self.controller.settings.provider == ProviderChoice::Online
+                        && self.controller.settings.provider.uses_network()
                         && self.controller.authorized,
                 ),
             );
@@ -1657,6 +1731,10 @@ impl WindowState {
                 self.control(DEFINITION_QUERY),
                 i32::from(!definitions.pending && !self.closing),
             );
+            EnableWindow(
+                self.control(DEFINITION_COPY),
+                i32::from(self.controller.definition_text_to_copy().is_some()),
+            );
             SetWindowTextW(
                 self.control(DEFINITION_STATUS),
                 wide(&definitions.notice).as_ptr(),
@@ -1719,53 +1797,8 @@ impl WindowState {
                 }
             }
 
-            let user = &self.controller.user_settings;
-            for id in USER_OPEN..=USER_CLEAR_LEARNING {
-                let enabled =
-                    !user.working && !self.closing && (!user.needs_refresh || id == USER_OPEN);
-                EnableWindow(self.control(id), i32::from(enabled));
-            }
-            let note = if user.working {
-                "正在后台处理用户词库…"
-            } else {
-                &user.notice
-            };
-            SetWindowTextW(self.control(USER_NOTE), wide(note).as_ptr());
-            if self.user_serial != user.serial {
-                self.user_serial = user.serial;
-                let dictionary = &user.dictionary;
-                SendMessageW(
-                    self.control(USER_LEARNING),
-                    BM_SETCHECK,
-                    if dictionary.learning {
-                        BST_CHECKED
-                    } else {
-                        BST_UNCHECKED
-                    } as usize,
-                    0,
-                );
-                let generation = dictionary
-                    .generation
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "—".into());
-                let mut listing = format!(
-                    "当前版本 {generation} · 共 {} 条\r\n可用版本 {:?}\r\n\r\n",
-                    dictionary.entries.len(),
-                    dictionary.backups
-                );
-                for entry in dictionary.entries.iter().take(128) {
-                    use std::fmt::Write as _;
-                    let state = if entry.enabled { "启用" } else { "停用" };
-                    let _ = write!(
-                        listing,
-                        "{} · {} · {} · {state}\r\n",
-                        entry.id, entry.text, entry.pinyin
-                    );
-                }
-                if dictionary.entries.len() > 128 {
-                    listing.push_str("\r\n列表显示前 128 条。导出可查看完整词库。");
-                }
-                SetWindowTextW(self.control(USER_CONTENT), wide(&listing).as_ptr());
+            if self.page == SettingsPage::User {
+                self.render_user_settings();
             }
 
             if self.page == SettingsPage::Resources {
@@ -1797,6 +1830,100 @@ impl WindowState {
                     self.last_resources = summary;
                 }
             }
+        }
+    }
+
+    unsafe fn render_user_settings(&mut self) {
+        unsafe {
+            let user = &self.controller.user_settings;
+            let dictionary = &user.dictionary;
+            if self.user_directory != user.directory {
+                self.user_directory.clone_from(&user.directory);
+                self.user_selected = None;
+                self.user_page = 0;
+            }
+            if !user.working {
+                SendMessageW(
+                    self.control(USER_LEARNING),
+                    BM_SETCHECK,
+                    if dictionary.learning {
+                        BST_CHECKED
+                    } else {
+                        BST_UNCHECKED
+                    } as usize,
+                    0,
+                );
+            }
+            if self.user_serial != user.serial {
+                self.user_serial = user.serial;
+                let page = dictionary.page(&self.user_query, self.user_page);
+                self.user_page = page.index;
+                self.user_row_ids.clear();
+                let list = self.control(USER_CONTENT);
+                SendMessageW(list, LB_RESETCONTENT, 0, 0);
+                for entry in page.entries {
+                    let state = if entry.enabled { "启用" } else { "停用" };
+                    let row = format!("{} · {} · {state}", entry.text, entry.pinyin);
+                    let position =
+                        SendMessageW(list, LB_ADDSTRING, 0, wide(&row).as_ptr() as isize);
+                    if position >= 0 {
+                        self.user_row_ids.push(entry.id.clone());
+                        if self.user_selected.as_ref() == Some(&entry.id) {
+                            SendMessageW(list, LB_SETCURSEL, position as usize, 0);
+                        }
+                    }
+                }
+                if self
+                    .user_selected
+                    .as_ref()
+                    .is_some_and(|id| !self.user_row_ids.contains(id))
+                {
+                    self.user_selected = None;
+                }
+                let generation = dictionary
+                    .generation
+                    .map_or_else(|| "—".into(), |n| n.to_string());
+                let summary = format!(
+                    "匹配 {} 条 · {}/{} 页 · 磁盘代次 {generation}",
+                    page.matches,
+                    page.index + 1,
+                    page.pages
+                );
+                SetWindowTextW(self.control(USER_SUMMARY), wide(&summary).as_ptr());
+                EnableWindow(self.control(USER_PREVIOUS), i32::from(page.index > 0));
+                EnableWindow(
+                    self.control(USER_NEXT),
+                    i32::from(page.index + 1 < page.pages),
+                );
+            }
+            let available = !user.working && !self.closing && !user.needs_refresh;
+            let editable =
+                available && dictionary.generation.is_some() && !dictionary.recovery_required;
+            for id in USER_OPEN..=USER_CLEAR_LEARNING {
+                let enabled = match id {
+                    USER_OPEN => !user.working && !self.closing,
+                    USER_EDIT | USER_REMOVE => editable && self.user_selected.is_some(),
+                    USER_RECOVER => {
+                        available && dictionary.recovery_required && !dictionary.backups.is_empty()
+                    }
+                    _ => editable,
+                };
+                EnableWindow(self.control(id), i32::from(enabled));
+            }
+            EnableWindow(
+                self.control(USER_TOGGLE),
+                i32::from(editable && self.user_selected.is_some()),
+            );
+            let notice = if user.working {
+                "正在后台处理用户词库…".to_owned()
+            } else {
+                let mut notice = user.notice.clone();
+                if dictionary.recovery_required {
+                    notice.push_str(&format!("\r\n可恢复代次 {:?}", dictionary.backups));
+                }
+                notice
+            };
+            SetWindowTextW(self.control(USER_NOTE), wide(&notice).as_ptr());
         }
     }
 
@@ -1945,13 +2072,14 @@ impl WindowState {
         let user = &self.controller.user_settings;
         let _ = write!(
             summary,
-            "\r\n用户词库 · 可编辑 · 本地用户数据\r\n版本 {} · {} 条\r\n{}\r\n",
+            "\r\n已读取的设置目录用户词库 · 本地用户数据\r\n磁盘代次 {} · {} 条\r\n{}\r\n",
             user.dictionary
                 .generation
                 .map_or_else(|| "未打开".into(), |generation| generation.to_string()),
             user.dictionary.entries.len(),
             user.notice
         );
+        summary.push_str("活动用户代次见各宿主回执，回执未绑定设置目录。\r\n");
         summary
     }
 }

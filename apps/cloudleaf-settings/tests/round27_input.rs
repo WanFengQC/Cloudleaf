@@ -113,3 +113,40 @@ fn round27_corrupt_primary_falls_back_without_rewriting_and_future_format_is_pro
     );
     assert_eq!(fs::read(&primary).unwrap(), bytes);
 }
+
+#[test]
+fn duplicate_input_setting_members_keep_the_valid_backup() {
+    let fixture = Fixture::new();
+    let repository = InputPreferencesRepository::new(fixture.0.clone());
+    let backup = repository
+        .save(&InputPreferences {
+            scheme: InputScheme::Abbreviated,
+            ..InputPreferences::default()
+        })
+        .unwrap();
+    let current = repository
+        .save(&InputPreferences {
+            page_size: 4,
+            ..backup.clone()
+        })
+        .unwrap();
+    let primary = fixture.0.join("input-settings.json");
+    let bytes = serde_json::to_string(&current).unwrap();
+    for (member, value) in [("page_size", 7), ("revision", 999), ("schema_version", 1)] {
+        let duplicate = format!("{{\"{member}\":{value},{}", &bytes[1..]);
+        fs::write(&primary, duplicate.as_bytes()).unwrap();
+        let loaded = repository.load().unwrap();
+        assert_eq!(loaded.status, InputSettingsStatus::Backup, "{member}");
+        assert_eq!(loaded.settings, backup);
+        assert_eq!(fs::read(&primary).unwrap(), duplicate.as_bytes());
+    }
+    fs::write(&primary, br#"{"schema_version":9,"new_field":true}"#).unwrap();
+    assert_eq!(
+        repository.load(),
+        Err(InputSettingsError::UnsupportedVersion)
+    );
+    assert_eq!(
+        repository.save(&backup),
+        Err(InputSettingsError::UnsupportedVersion)
+    );
+}

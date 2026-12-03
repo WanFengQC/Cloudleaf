@@ -65,6 +65,30 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImportIssue {
+    pub error: Error,
+    pub line: Option<usize>,
+}
+
+impl From<Error> for ImportIssue {
+    fn from(error: Error) -> Self {
+        Self { error, line: None }
+    }
+}
+
+impl fmt::Display for ImportIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(line) = self.line {
+            write!(f, "导入文件第 {line} 行：{}", self.error)
+        } else {
+            write!(f, "导入文件：{}", self.error)
+        }
+    }
+}
+
+impl std::error::Error for ImportIssue {}
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct UserEntry {
     pub id: String,
@@ -388,7 +412,14 @@ impl UserDictionary {
     }
 
     pub fn import_entries(&mut self, bytes: &[u8]) -> Result<usize> {
-        let imported = Self::from_bytes(bytes)?;
+        self.import_entries_checked(bytes)
+            .map_err(|issue| issue.error)
+    }
+
+    fn import_entries_checked(&mut self, bytes: &[u8]) -> std::result::Result<usize, ImportIssue> {
+        let mut line = None;
+        let imported =
+            Self::decode_bytes(bytes, &mut line).map_err(|error| ImportIssue { error, line })?;
         self.transaction(|next| {
             let mut added = 0;
             for (id, entry) in imported.entries {
@@ -417,6 +448,7 @@ impl UserDictionary {
             }
             Ok(added)
         })
+        .map_err(ImportIssue::from)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -452,6 +484,10 @@ impl UserDictionary {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::decode_bytes(bytes, &mut None)
+    }
+
+    fn decode_bytes(bytes: &[u8], line: &mut Option<usize>) -> Result<Self> {
         if bytes.len() > MAX_BYTES {
             return Err(Error::new(ErrorKind::Limit));
         }
@@ -480,7 +516,11 @@ impl UserDictionary {
         {
             return Err(Error::new(ErrorKind::InvalidData));
         }
-        let mut rows = body.lines();
+        // 校验和通过之后才把第一个失效的记录位置交给导入界面。
+        let mut rows = body.lines().enumerate().map(|(index, row)| {
+            *line = Some(index + 1);
+            row
+        });
         rows.next();
         let mut result = Self::new();
         result.generation = number(field(rows.next(), "generation")?)?;

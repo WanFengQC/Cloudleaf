@@ -22,7 +22,7 @@ fn ready(worker: &Worker) -> Prepared {
     match receive(worker) {
         Reply::Ready(value) => value,
         Reply::Error(message) => panic!("实际worker拒绝测试任务：{message}"),
-        Reply::Rebased(_, _) => panic!("预期用户词库操作，收到词典重绑结果"),
+        Reply::Rebased(_, _) | Reply::Refreshed(_) => panic!("预期用户词库操作"),
     }
 }
 
@@ -372,5 +372,130 @@ fn rebase_preserves_user_generation_preference_and_private_store() {
     assert_eq!(disk.generation(), expected);
     assert_eq!(disk.preference("user:1", &selected), 1);
     drop(store);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn round39_live_worker_allows_a_settings_writer_to_publish() {
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let directory = temp.join(format!(
+        "cloudleaf-r39-settings-writer-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let base = Arc::new(SearchSnapshot::from_verified_tsv(BASE, BASE_SHA).unwrap());
+    let local = LocalHost::new(
+        Host::with_search(
+            base.clone(),
+            cloudleaf_search::Config {
+                output_k: 10,
+                ..Default::default()
+            },
+            InputConfig::default(),
+            true,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let key = |key| {
+        local
+            .process(InputEvent::Key(key), None, &|_| {
+                panic!("资源刷新测试不应提交文档")
+            })
+            .unwrap();
+    };
+    key(Key::Char('n'));
+    let before = local.host.engine.borrow().frame();
+    let mut worker = Worker::start(base, None, directory.clone());
+    let initial = ready(&worker);
+    assert_eq!(initial.generation, 0);
+    let mut store = Store::open(directory.clone()).unwrap();
+    worker.send(Work::Refresh).unwrap();
+    assert!(matches!(receive(&worker), Reply::Refreshed(Ok(None))));
+    let mut dictionary = store.load().unwrap();
+    let id = dictionary.add("云笺", "yun jian").unwrap();
+    dictionary.set_learning_enabled(true).unwrap();
+    let saved = store.save(&dictionary, 0).unwrap();
+    drop(store);
+
+    worker
+        .send(Work::Learn {
+            event: SelectionEvent {
+                token: "shared-store-fixture:stale".into(),
+                origin: SelectionOrigin::IsolatedOwnedWindow,
+                learning_epoch: initial.epoch,
+                entries: vec![(id.clone(), cloudleaf_user::fingerprint("云笺", "yun jian"))],
+            },
+            generation: initial.generation,
+        })
+        .unwrap();
+    assert!(matches!(receive(&worker), Reply::Error(error) if error.contains("旧词库")));
+    drop(initial);
+    worker.send(Work::Refresh).unwrap();
+    let Reply::Refreshed(Ok(Some(prepared))) = receive(&worker) else {
+        panic!("没有准备共享设置写入的实际词库");
+    };
+    assert_eq!(prepared.generation, saved.generation());
+    let install = |prepared: &Prepared| {
+        resources::install(
+            &local,
+            local.resource_bounds.unwrap(),
+            &prepared.snapshot,
+            prepared.language.as_ref(),
+            || Ok(()),
+        )
+        .unwrap()
+    };
+    assert!(install(&prepared).is_none());
+    assert_eq!(local.host.engine.borrow().frame(), before);
+    assert_eq!(local.host.projection.borrow().frame(), before);
+    key(Key::Escape);
+    assert!(install(&prepared).is_some());
+    for key_char in "yunjian".chars() {
+        key(Key::Char(key_char));
+    }
+    assert!(
+        local
+            .host
+            .engine
+            .borrow()
+            .frame()
+            .candidates
+            .iter()
+            .any(|candidate| candidate.text == "云笺")
+    );
+    let mut store = Store::open(directory.clone()).unwrap();
+    assert!(store.load().unwrap().preferences().is_empty());
+    let mut edited = store.load().unwrap();
+    edited.set_enabled(&id, false).unwrap();
+    let disabled = store.save(&edited, saved.generation()).unwrap();
+    drop(store);
+    worker.send(Work::Refresh).unwrap();
+    let Reply::Refreshed(Ok(Some(next))) = receive(&worker) else {
+        panic!("未读取词条停用");
+    };
+    assert_eq!(next.generation, disabled.generation());
+    assert!(install(&next).is_none());
+    key(Key::Escape);
+    assert!(install(&next).is_some());
+    for key_char in "yunjian".chars() {
+        key(Key::Char(key_char));
+    }
+    assert!(
+        local
+            .host
+            .engine
+            .borrow()
+            .frame()
+            .candidates
+            .iter()
+            .all(|candidate| candidate.text != "云笺")
+    );
+    assert!(local.document.borrow().is_empty());
+    worker.shutdown();
+    drop(next);
     std::fs::remove_dir_all(directory).unwrap();
 }

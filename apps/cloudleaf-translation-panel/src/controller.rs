@@ -394,7 +394,7 @@ impl PanelController {
 
     /// 只发送固定探测短句，仍要求应用后的端点与单次授权。
     pub fn test_connection(&mut self) -> Result<(), TranslationError> {
-        if self.settings.provider != ProviderChoice::Online || !self.settings.network_enabled {
+        if !self.settings.provider.uses_network() || !self.settings.network_enabled {
             return Err(TranslationError::ProviderUnavailable);
         }
         if !self.authorized {
@@ -492,6 +492,17 @@ impl PanelController {
         self.integrity.as_ref()
     }
 
+    pub fn definition_text_to_copy(&self) -> Option<&str> {
+        self.definitions.task.filter(|task| {
+            task.input_revision == self.context.input_revision
+                && self.focused
+                && self.closing.is_none()
+                && !self.definitions.pending
+                && self.definitions.matches != 0
+        })?;
+        Some(&self.definitions.contents)
+    }
+
     pub fn copy_text(&self) -> Result<String, TranslationError> {
         let result = self.result().ok_or(TranslationError::StaleResult)?;
         Ok(self
@@ -510,7 +521,10 @@ impl PanelController {
     }
 
     pub fn save_key(&mut self, settings: Settings, secret: Secret) -> Result<(), TranslationError> {
-        if settings.endpoint.is_empty() || settings.validate().is_err() {
+        if settings.provider == ProviderChoice::LocalService
+            || settings.endpoint.is_empty()
+            || settings.validate().is_err()
+        {
             return Err(TranslationError::InvalidConfig);
         }
         self.invalidate();
@@ -521,7 +535,10 @@ impl PanelController {
     }
 
     pub fn delete_key(&mut self, settings: Settings) -> Result<(), TranslationError> {
-        if settings.endpoint.is_empty() || settings.validate().is_err() {
+        if settings.provider == ProviderChoice::LocalService
+            || settings.endpoint.is_empty()
+            || settings.validate().is_err()
+        {
             return Err(TranslationError::InvalidConfig);
         }
         self.invalidate();
@@ -628,7 +645,12 @@ impl PanelController {
                                     "释义已就绪"
                                 }
                                 .into();
+                                self.definitions.matches = found.total;
                                 self.definitions.contents = found.text;
+                            }
+                            Err(TranslationError::ProviderUnavailable) => {
+                                self.definitions.notice =
+                                    "无法读取语义索引。请检查资源路径及访问权限".into();
                             }
                             Err(err) => self.definitions.notice = translation_message(err),
                         }

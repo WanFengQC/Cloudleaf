@@ -1,4 +1,4 @@
-use crate::center::{UserAction, UserDictionaryView, user_action};
+use crate::center::{UserAction, UserActionFailure, UserDictionaryView, user_action};
 use crate::definitions::{DefinitionLookup, DefinitionRequest, DefinitionTask, DictionaryCache};
 use crate::platform::CredentialStore;
 use crate::resources::{ResourceIdentity, ResourceRequest, ResourceSlot, inspect};
@@ -52,7 +52,7 @@ pub(crate) enum SetupEvent {
     Runtime(RuntimeView),
     DictionaryRuntimeSaved(Result<LanguageResourceConfig, String>),
     Resource(ResourceSlot, Result<ResourceIdentity, &'static str>),
-    User(Result<UserDictionaryView, cloudleaf_user::Error>),
+    User(Result<UserDictionaryView, UserActionFailure>),
     Key(Result<&'static str, crate::platform::PlatformError>),
 }
 
@@ -202,21 +202,8 @@ fn prepare(settings: Settings, store: Arc<dyn CredentialStore>, notice: String) 
                     None,
                 )
             }
-            ProviderChoice::Online => {
-                let secrets: Arc<dyn SecretStore> = store;
-                let provider = OpenAiCompatibleProvider::new(
-                    OpenAiCompatibleConfig {
-                        endpoint: settings.endpoint.clone(),
-                        model: settings.model.clone(),
-                        credential_reference: settings.credential_reference(),
-                        enabled: settings.network_enabled,
-                        config_version: settings.revision,
-                        allow_loopback_http: settings.allow_loopback_http,
-                        connect_timeout: Duration::from_secs(settings.connect_timeout_secs),
-                        ..OpenAiCompatibleConfig::default()
-                    },
-                    secrets,
-                )?;
+            ProviderChoice::Online | ProviderChoice::LocalService => {
+                let provider = settings.build_api_provider(store)?;
                 let authorization = provider.authorization();
                 (Arc::new(provider), Some(authorization))
             }

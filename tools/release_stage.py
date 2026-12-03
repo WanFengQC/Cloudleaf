@@ -235,18 +235,54 @@ def initialize(root):
     return {"isolated": True}
 
 
+def installation_source(root, release):
+    release = isolated(release)
+    if release.is_relative_to(root):
+        raise ValueError("安装原件必须在管理根之外")
+    return release
+
+
+def check_transition(previous, proposed):
+    if previous is not None and previous["version"] == proposed["version"] and previous != proposed:
+        raise ValueError("相同版本不能指向不同构建")
+
+
+def preflight(root, release):
+    store = managed(root)
+    proposed = verify(installation_source(store.parent, release))
+    previous = None
+    pointer = store / "current.json"
+    assert_plain_path(pointer)
+
+    def capture_active(path):
+        nonlocal previous
+        previous = verify(path)
+
+    if pointer.exists():
+        current = read_json(pointer)
+        if current.get("schema_version") != 1:
+            raise ValueError("发布指针版本错误")
+        checked_pointer(store, current["current"], verifier=capture_active)
+    check_transition(previous, proposed)
+    operation = "install" if previous is None else "already-active" if proposed == previous else "upgrade"
+    return {
+        "operation": operation,
+        "proposed": {key: proposed[key] for key in ("version", "commit", "scope")},
+        "active": {key: previous[key] for key in ("version", "commit")} if previous else None,
+        "components": {
+            role: [item["path"] for item in proposed["files"] if item["role"] == role]
+            for role in sorted(ROLES)
+        },
+        "signature_status": "unsigned",
+    }
+
+
 def install(root, release):
     store = managed(root)
-    release = isolated(release)
-    if release.is_relative_to(store.parent):
-        raise ValueError("安装原件必须在管理根之外")
+    release = installation_source(store.parent, release)
 
     def transition(previous, new):
-        new_manifest = verify(new)
-        if previous is not None:
-            old_manifest = verify(previous)
-            if old_manifest["version"] == new_manifest["version"] and old_manifest != new_manifest:
-                raise ValueError("相同版本不能指向不同构建")
+        check_transition(verify(previous) if previous is not None else None, verify(new))
 
     return publish(release, store, verifier=verify, transition=transition)
 
@@ -335,10 +371,10 @@ def main():
     migration = commands.add_parser("migrate-user")
     migration.add_argument("source_root", type=Path)
     migration.add_argument("target_root", type=Path)
-    for action in ("init", "install", "status", "rollback", "uninstall", "recover"):
+    for action in ("init", "preflight", "install", "status", "rollback", "uninstall", "recover"):
         cmd = commands.add_parser(action)
         cmd.add_argument("root", type=Path)
-        if action == "install":
+        if action in ("preflight", "install"):
             cmd.add_argument("release", type=Path)
         if action == "recover":
             cmd.add_argument("writer_pid", type=int)
@@ -354,6 +390,8 @@ def main():
             output = migrate_user(settings.source_root, settings.target_root)
         case "init":
             output = initialize(settings.root)
+        case "preflight":
+            output = preflight(settings.root, settings.release)
         case "install":
             output = install(settings.root, settings.release)
         case "status":

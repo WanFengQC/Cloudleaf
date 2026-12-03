@@ -609,3 +609,52 @@ fn secrets_configuration_and_results_are_redacted_and_store_is_session_only() {
     let output = provider.translate(&value, &token()).unwrap();
     assert!(!format!("{output:?}").contains("private-fixture-output"));
 }
+
+#[test]
+fn explicit_local_service_requires_consent_without_reading_a_key() {
+    let server = LocalServer::new(Reply::json(answer("本机回环结果")));
+    let mut settings = config(&server.endpoint);
+    settings.credential_reference.clear();
+    let provider = OpenAiCompatibleProvider::new_loopback(settings).unwrap();
+    let mut job = request(&provider);
+    job.send_authorized_to = None;
+    assert_eq!(
+        provider.translate(&job, &TranslationCancellation::new(Duration::from_secs(3))),
+        Err(TranslationError::OnlineNotAuthorized)
+    );
+    assert_eq!(server.connections(), 0);
+
+    job.send_authorized_to = Some(provider.authorization());
+    let translated = provider
+        .translate(&job, &TranslationCancellation::new(Duration::from_secs(3)))
+        .unwrap();
+    assert_eq!(translated.translated_text, "本机回环结果");
+    assert_eq!(server.connections(), 1);
+    assert_eq!(server.body(0)["messages"][1]["content"], job.text);
+    let data = server.requests.lock().unwrap();
+    let bytes = std::str::from_utf8(&data[0]).unwrap().to_ascii_lowercase();
+    assert!(!bytes.contains("authorization:"));
+}
+
+#[test]
+fn local_service_rejects_non_loopback_while_online_still_requires_credentials() {
+    for endpoint in [
+        "https://example.com/v1/chat/completions",
+        "https://localhost/v1/chat/completions",
+        "http://192.0.2.1:8080/v1/chat/completions",
+    ] {
+        let mut settings = config(endpoint);
+        settings.credential_reference.clear();
+        assert!(matches!(
+            OpenAiCompatibleProvider::new_loopback(settings),
+            Err(TranslationError::InvalidConfig)
+        ));
+    }
+    let mut settings = config("http://[::1]:8080/v1/chat/completions");
+    settings.credential_reference.clear();
+    assert!(OpenAiCompatibleProvider::new_loopback(settings.clone()).is_ok());
+    assert!(matches!(
+        OpenAiCompatibleProvider::new(settings, store()),
+        Err(TranslationError::InvalidConfig)
+    ));
+}

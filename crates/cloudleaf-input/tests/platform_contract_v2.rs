@@ -4,6 +4,7 @@ use cloudleaf_dictionary::Dictionary;
 use cloudleaf_input::{InputConfig, InputEngine};
 use cloudleaf_types::{
     ErrorCode, InputEvent, InputMode, Key, KeyDisposition, utf8_to_utf16_offset,
+    utf16_to_utf8_offset,
 };
 
 fn engine(events: &[InputEvent]) -> InputEngine {
@@ -175,6 +176,22 @@ fn utf16_offsets_reject_split_characters_and_count_surrogate_pairs() {
     for byte in [2, 3, 5, 6, 7, 10, usize::MAX] {
         assert_eq!(
             utf8_to_utf16_offset(text, byte).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn native_utf16_input_rejects_partial_surrogates_and_round_trips() {
+    let text = "a你𠀀e\u{301}";
+    for (byte, _) in text.char_indices().chain([(text.len(), '\0')]) {
+        let unit = utf8_to_utf16_offset(text, byte).unwrap();
+        assert_eq!(utf16_to_utf8_offset(text, unit).unwrap(), byte);
+    }
+    assert_eq!(utf16_to_utf8_offset("", 0).unwrap(), 0);
+    for unit in [3, 7, usize::MAX] {
+        assert_eq!(
+            utf16_to_utf8_offset(text, unit).unwrap_err().code,
             ErrorCode::InvalidInput
         );
     }

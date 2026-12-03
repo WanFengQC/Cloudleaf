@@ -6,7 +6,7 @@
 - 新增 `select_candidate(revision: u64, id: &str) -> EventResult`。验证当前修订、候选ID和可提交状态后走相同提交确认流程；过期/不存在分别返回StaleCandidate/UnknownCandidate且状态不变，不用模拟Down或平台直接拼接上屏。宿主必须额外验证session/context。
 - 新增 `InputConfig` 和受校验构造：page_size为1..9，max_candidates为1..128（不超过现有候选库公开硬上限）。默认仍5/50，既有行为不变。输入长度仍受原型64ASCII保护，未通过算法评测前不改成无界。
 - 公共 `CommitOutcome::{Applied,NotApplied,Unknown}` 表达宿主确定性。只有前两者可映射现有成功/失败事件；Unknown归平台隔离，不发送可重试失败。core仍保留pending，生命周期取消使迟到确认失效。
-- 提供严格UTF-8字节偏移到UTF-16 code-unit偏移辅助：拒绝越界/非字符边界；当前ASCII预编辑可用，中文/代理对文本的长度不能直接用字节数。没有因此实现Unicode组合编辑或任意选择区。
+- 提供严格UTF-8字节偏移到UTF-16 code-unit偏移辅助：拒绝越界/非字符边界；当前ASCII预编辑可用，中文/代理对文本的长度不能直接用字节数。没有因此实现Unicode组合编辑或任意选择区。 Round 39 补充反向转换：macOS 等宿主送入 UTF-16 code-unit 位置时，拒绝越界和代理对中间位置，仅提供严格的 UTF-8 边界映射。平台仍独立负责焦点、原生选区所有权、组合和提交的三态回执。
 
 只读判定必须与同状态下handle结果的handled/error语义一致；pending/失败普通按键Blocked，Escape可取消。长度/控制字符错误不能因预判而丢失原始事件。状态改变发生在执行阶段，旧预判不是永久接管许可。
 

@@ -1,7 +1,7 @@
 //! 一个有界后台任务拥有私有文件锁；UI只派发命令和接收不可变快照。
 use super::*;
 use cloudleaf_input::{LanguageSnapshot, SearchSnapshot, SelectionEvidence};
-use cloudleaf_user::{SelectionEvent, SelectionOrigin, Store, UserDictionary};
+use cloudleaf_user::{ErrorKind, SelectionEvent, SelectionOrigin, Store, UserDictionary};
 use std::{
     path::PathBuf,
     sync::{
@@ -13,6 +13,7 @@ use std::{
 
 pub(super) enum Work {
     Manage(user_panel::Command),
+    Refresh,
     PrepareRebase {
         revision: u64,
         base: Arc<SearchSnapshot>,
@@ -39,6 +40,7 @@ pub(super) struct Prepared {
 }
 pub(super) enum Reply {
     Ready(Prepared),
+    Refreshed(std::result::Result<Option<Prepared>, String>),
     Rebased(u64, std::result::Result<Prepared, String>),
     Error(String),
 }
@@ -213,41 +215,66 @@ fn run(
     results: SyncSender<Reply>,
     live: Arc<std::sync::atomic::AtomicU64>,
 ) {
-    let mut store = match Store::open(path.clone()) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = results.send(Reply::Error(e.to_string()));
-            return;
-        }
-    };
-    let mut state_reservation = match reserve_state(&path, None) {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = results.send(Reply::Error(e));
-            return;
-        }
-    };
-    let mut dictionary = match store.load() {
-        Ok(d) => Some(d),
-        Err(e) => {
+    let mut state_reservation = None;
+    let mut dictionary = None;
+    let initial = (|| {
+        let mut store = Store::open(path.clone()).map_err(|e| e.to_string())?;
+        let reservation = reserve_state(&path, None)?;
+        let loaded = store.load().map_err(|e| {
             let candidates = store.recovery_candidates().unwrap_or_default();
-            let _ = results.send(Reply::Error(format!(
-                "{e}；可恢复代：{candidates:?}；基础输入仍可使用"
-            )));
-            None
-        }
-    };
-    if let Some(d) = &dictionary {
-        let reply = match prepare(&base, &language, d, "已加载；用户层待发布".into()) {
-            Ok(p) => Reply::Ready(p),
-            Err(e) => Reply::Error(e),
-        };
-        if results.send(reply).is_err() {
-            return;
-        }
+            format!("{e}；可恢复代：{candidates:?}；基础输入仍可使用")
+        })?;
+        drop(store);
+        let prepared = prepare(&base, &language, &loaded, "已加载；用户层待发布".into())?;
+        state_reservation = Some(reservation);
+        dictionary = Some(loaded);
+        Ok(prepared)
+    })();
+    if results
+        .send(match initial {
+            Ok(prepared) => Reply::Ready(prepared),
+            Err(error) => Reply::Error(error),
+        })
+        .is_err()
+    {
+        return;
     }
     while let Ok((work, epoch)) = commands.recv() {
         let work = match work {
+            Work::Refresh => {
+                let refreshed = (|| {
+                    let mut store = match Store::open(path.clone()) {
+                        Ok(store) => store,
+                        Err(error) if error.kind == ErrorKind::Busy => return Ok(None),
+                        Err(error) => return Err(error.to_string()),
+                    };
+                    let version = store.latest_generation().map_err(|e| e.to_string())?;
+                    if let Some(current) = &dictionary {
+                        if current.generation() > version {
+                            return Err("磁盘代次已退回，保留当前用户快照".into());
+                        }
+                        if current.generation() == version {
+                            return Ok(None);
+                        }
+                    }
+                    let reservation = reserve_state(&path, None)?;
+                    let next = store.load().map_err(|e| e.to_string())?;
+                    drop(store);
+                    let prepared = prepare(
+                        &base,
+                        &language,
+                        &next,
+                        "共享设置已保存；用户层待发布".into(),
+                    )?;
+                    dictionary = Some(next);
+                    state_reservation = Some(reservation);
+                    Ok(Some(prepared))
+                })();
+                if results.send(Reply::Refreshed(refreshed)).is_err() {
+                    break;
+                }
+                continue;
+            }
             Work::PrepareRebase {
                 revision,
                 base,
@@ -286,13 +313,16 @@ fn run(
                 }
                 _ => None,
             };
+            let mut store = Store::open(path.clone()).map_err(|e| e.to_string())?;
             let working = reserve_state(&path, import)?;
             if let Work::Learn { event, generation } = work {
                 if live.load(std::sync::atomic::Ordering::Acquire) != epoch {
                     return Err("学习会话已失效，未记录".into());
                 }
                 let current = dictionary.as_ref().ok_or("损坏词库不接受学习")?;
-                if generation != current.generation() {
+                if generation != current.generation()
+                    || store.latest_generation().map_err(|e| e.to_string())? != generation
+                {
                     return Err("学习事件属于旧词库版本，未记录".into());
                 }
                 let mut next = current.clone();
@@ -306,10 +336,11 @@ fn run(
                 let saved = store
                     .save(&next, current.generation())
                     .map_err(|e| e.to_string())?;
+                drop(store);
                 let mut preview = preview;
                 finalize(&mut preview, &saved)?;
                 dictionary = Some(saved);
-                state_reservation = working;
+                state_reservation = Some(working);
                 return Ok(preview);
             }
             let Work::Manage(command) = work else {
@@ -323,14 +354,18 @@ fn run(
                     _ => store.load(),
                 }
                 .map_err(|e| e.to_string())?;
+                drop(store);
                 let p = prepare(&base, &language, &next, "已加载/恢复；用户层待发布".into())?;
                 dictionary = Some(next);
-                state_reservation = working;
+                state_reservation = Some(working);
                 return Ok(p);
             }
             let current = dictionary
                 .as_ref()
                 .ok_or("请先恢复损坏词库；没有将其当作空词库")?;
+            if store.latest_generation().map_err(|e| e.to_string())? != current.generation() {
+                return Err("共享设置已更新词库，请核对新代次后再编辑".into());
+            }
             let mut next = current.clone();
             let result = match command {
                 Add { text, pinyin } => next.add(&text, &pinyin).map(|_| ()),
@@ -353,6 +388,7 @@ fn run(
                     store
                         .export(current, std::path::Path::new(&path))
                         .map_err(|e| e.to_string())?;
+                    drop(store);
                     return prepare(
                         &base,
                         &language,
@@ -368,9 +404,10 @@ fn run(
             let saved = store
                 .save(&next, current.generation())
                 .map_err(|e| e.to_string())?;
+            drop(store);
             finalize(&mut preview, &saved)?;
             dictionary = Some(saved);
-            state_reservation = working;
+            state_reservation = Some(working);
             Ok(preview)
         })();
         if results

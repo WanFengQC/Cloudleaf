@@ -64,6 +64,29 @@ class ReleaseStageTests(unittest.TestCase):
         self.assertEqual((self.user / "user-dictionary.tsv").read_bytes(), b"existing user dictionary")
         self.assertEqual(release_stage.install(self.root, first)["current"], old["current"])
 
+    def test_preflight_reports_components_without_publishing_or_altering_users(self):
+        current = self.artifact("current", "r39.1", b"first")
+        upgrade = self.artifact("upgrade", "r39.2", b"second")
+        conflict = self.artifact("conflict", "r39.1", b"same version, different bytes")
+        before = sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*"))
+        initial = release_stage.preflight(self.root, current)
+        self.assertEqual(initial["operation"], "install")
+        self.assertEqual(initial["proposed"]["version"], "r39.1")
+        self.assertEqual(initial["components"]["bin"], ["bin/cloudleaf-cli.exe"])
+        self.assertEqual(initial["signature_status"], "unsigned")
+        self.assertEqual(before, sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*")))
+
+        state = release_stage.install(self.root, current)
+        self.assertEqual(release_stage.preflight(self.root, current)["operation"], "already-active")
+        self.assertEqual(release_stage.preflight(self.root, upgrade)["operation"], "upgrade")
+        with self.assertRaisesRegex(ValueError, "相同版本"):
+            release_stage.preflight(self.root, conflict)
+        (upgrade / "bin/cloudleaf-cli.exe").write_bytes(b"damaged")
+        with self.assertRaisesRegex(ValueError, "身份"):
+            release_stage.preflight(self.root, upgrade)
+        self.assertEqual(release_stage.status(self.root)["current"], state["current"])
+        self.assertEqual((self.user / "settings.json").read_bytes(), b"existing user settings")
+
     def test_refuse_different_artifact_for_same_version_and_modified_source(self):
         good = self.artifact("original", "r27.1", b"v1")
         conflicting = self.artifact("conflict", "r27.1", b"conflict")

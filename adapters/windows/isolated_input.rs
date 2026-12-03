@@ -467,18 +467,29 @@ struct Window {
     translation_controls: Cell<TranslationControls>,
 }
 struct UserState {
-    panel: Rc<user_panel::Panel>,
+    panel: Option<Rc<user_panel::Panel>>,
     worker: user_worker::Worker,
     active: Option<user_worker::Prepared>,
     pending: Option<user_worker::Prepared>,
     pending_resource_revision: Option<u64>,
     staged_resources: Option<(u64, std::result::Result<user_worker::Prepared, String>)>,
     busy: bool,
+    refreshing: bool,
+    next_refresh: Instant,
     session: String,
+}
+impl UserState {
+    fn show_status(&self, listing: &str, status: &str) {
+        if let Some(panel) = &self.panel {
+            panel.refresh(listing, status);
+        }
+    }
 }
 impl Drop for UserState {
     fn drop(&mut self) {
-        self.panel.close();
+        if let Some(panel) = &self.panel {
+            panel.close();
+        }
         self.worker.shutdown();
     }
 }
@@ -910,7 +921,7 @@ impl Window {
                         || users.pending_resource_revision.is_some()
                         || evidence.snapshot_version != active.snapshot.version()
                     {
-                        users.panel.refresh(
+                        users.show_status(
                             &active.listing,
                             "本次提交已完成；后台任务未完成或版本已过期，此次学习未记录",
                         );
@@ -923,7 +934,7 @@ impl Window {
                         }) {
                             Ok(()) => users.busy = true,
                             Err(e) => {
-                                users.panel.refresh(&active.listing, e);
+                                users.show_status(&active.listing, e);
                             }
                         }
                     }
@@ -957,21 +968,16 @@ impl Window {
             .users
             .borrow()
             .as_ref()
-            .map(|users| users.panel.clone());
+            .and_then(|users| users.panel.clone());
         if let Some(panel) = current {
             panel.show();
             return Ok(());
         }
-        let (base, language) = self
-            .resources
-            .borrow()
-            .as_ref()
-            .map(|resources| resources.current.clone())
-            .or_else(|| self.local.host.engine.borrow().search_resources())
-            .ok_or_else(|| Error::new(E_FAIL, "没有可管理的搜索快照"))?;
+        if self.users.borrow().is_none() {
+            self.start_users(user_directory()?)?;
+        }
         let weak = Rc::downgrade(self);
         let focus_view = weak.clone();
-        let path = user_directory()?;
         let panel = user_panel::Panel::open(
             self.window.get(),
             Rc::new(move |command| {
@@ -988,15 +994,34 @@ impl Window {
             }),
         )?;
         self.dictionary_window.set(panel.handle());
+        if let Some(users) = self.users.borrow_mut().as_mut() {
+            if let Some(active) = &users.active {
+                panel.refresh(&active.listing, &active.status);
+            }
+            users.panel = Some(panel.clone());
+        }
+        panel.show();
+        Ok(())
+    }
+    fn start_users(&self, path: std::path::PathBuf) -> Result<()> {
+        let (base, language) = self
+            .resources
+            .borrow()
+            .as_ref()
+            .map(|resources| resources.current.clone())
+            .or_else(|| self.local.host.engine.borrow().search_resources())
+            .ok_or_else(|| Error::new(E_FAIL, "没有可管理的搜索快照"))?;
         let worker = user_worker::Worker::start(base, language, path);
         *self.users.borrow_mut() = Some(UserState {
-            panel,
+            panel: None,
             worker,
             active: None,
             pending: None,
             pending_resource_revision: None,
             staged_resources: None,
             busy: true,
+            refreshing: false,
+            next_refresh: Instant::now() + Duration::from_millis(500),
             session: format!(
                 "{}-{}",
                 std::process::id(),
@@ -1006,8 +1031,6 @@ impl Window {
                     .as_nanos()
             ),
         });
-        let panel = self.users.borrow().as_ref().unwrap().panel.clone();
-        panel.show();
         unsafe {
             SetTimer(Some(self.window.get()), 19, 100, None);
         }
@@ -1016,8 +1039,12 @@ impl Window {
     fn user_command(self: &Rc<Self>, command: user_panel::Command) {
         let mut users = self.users.borrow_mut();
         let Some(users) = users.as_mut() else { return };
-        if users.busy || users.pending.is_some() || users.pending_resource_revision.is_some() {
-            users.panel.refresh("", "任务仍在进行，稍后重试");
+        if users.busy
+            || users.refreshing
+            || users.pending.is_some()
+            || users.pending_resource_revision.is_some()
+        {
+            users.show_status("", "任务仍在进行，稍后重试");
             return;
         }
         let engine = self.local.host.engine.borrow();
@@ -1026,9 +1053,7 @@ impl Window {
             || engine.failed_commit().is_some()
             || frame.state == cloudleaf_types::InputState::Committing
         {
-            users
-                .panel
-                .refresh("", "未决提交阻止用户词库变更，请先核对或取消");
+            users.show_status("", "未决提交阻止用户词库变更，请先核对或取消");
             return;
         }
         if matches!(
@@ -1043,12 +1068,10 @@ impl Window {
         match users.worker.send(user_worker::Work::Manage(command)) {
             Ok(()) => {
                 users.busy = true;
-                users
-                    .panel
-                    .refresh("", "正在后台保存和构建，输入不等待磁盘");
+                users.show_status("", "正在后台保存和构建，输入不等待磁盘");
             }
             Err(e) => {
-                users.panel.refresh("", e);
+                users.show_status("", e);
             }
         }
     }
@@ -1062,11 +1085,22 @@ impl Window {
                 user_worker::Reply::Error(e) => {
                     users.busy = false;
                     let listing = users.active.as_ref().map_or("", |a| a.listing.as_str());
-                    users.panel.refresh(listing, &e);
+                    users.show_status(listing, &e);
                 }
                 user_worker::Reply::Ready(p) => {
                     users.busy = false;
                     users.pending = Some(p);
+                }
+                user_worker::Reply::Refreshed(result) => {
+                    users.refreshing = false;
+                    match result {
+                        Ok(Some(prepared)) => users.pending = Some(prepared),
+                        Ok(None) => {}
+                        Err(error) => {
+                            let listing = users.active.as_ref().map_or("", |p| p.listing.as_str());
+                            users.show_status(listing, &error);
+                        }
+                    }
                 }
                 user_worker::Reply::Rebased(revision, result) => {
                     if users.pending_resource_revision == Some(revision) {
@@ -1076,54 +1110,49 @@ impl Window {
             }
         }
         let Some(p) = users.pending.as_ref() else {
+            if !users.busy
+                && !users.refreshing
+                && users.pending_resource_revision.is_none()
+                && Instant::now() >= users.next_refresh
+            {
+                users.next_refresh = Instant::now() + Duration::from_millis(500);
+                users.refreshing = users.worker.send(user_worker::Work::Refresh).is_ok();
+            }
             return Ok(());
         };
         if self.local.host.quarantined.get() {
-            users
-                .panel
-                .refresh(&p.listing, "已保存，提交结果未知；核对新会话后才发布快照");
+            users.show_status(&p.listing, "已保存，提交结果未知；核对新会话后才发布快照");
             return Ok(());
         }
-        for engine in [&self.local.host.engine, &self.local.host.projection] {
-            let current = self.local.resource_bounds.unwrap();
-            let next = engine
-                .borrow()
-                .replacement_capacity_bounds(p.snapshot.clone(), p.language.clone())
-                .map_err(|_| Error::new(E_FAIL, "用户快照容量或模型无效"))?;
-            if next.max_frame_bytes > current.max_frame_bytes
-                || next.max_diagnostic_bytes > current.max_diagnostic_bytes
-            {
-                users.panel.refresh(
-                    &p.listing,
-                    "已保存但帧/恢复材料超过原Host容量，未发布；请重启构建新Host",
-                );
-                return Ok(());
+        let bound = self
+            .local
+            .resource_bounds
+            .ok_or_else(|| Error::new(E_FAIL, "没有用户词库的资源容量"))?;
+        match resources::install(&self.local, bound, &p.snapshot, p.language.as_ref(), || {
+            Ok(())
+        }) {
+            Ok(Some(frame)) => {
+                let p = users.pending.take().unwrap();
+                users.show_status(&p.listing, &p.status);
+                self.local.set_deep_user_generation(Some(p.generation));
+                users.active = Some(p);
+                drop(state);
+                self.update(frame)
             }
-            if engine
-                .borrow()
-                .validate_search_resources(p.snapshot.clone(), p.language.clone())
-                .is_err()
-            {
-                users
-                    .panel
-                    .refresh(&p.listing, "已保存，等待未决或失败事务收尾后发布");
-                return Ok(());
+            Ok(None) => {
+                users.show_status(&p.listing, "已保存，保留当前组合与事务，等待空闲后切换");
+                Ok(())
+            }
+            Err(error) => {
+                let listing = users
+                    .active
+                    .as_ref()
+                    .map_or("", |active| active.listing.as_str());
+                users.show_status(listing, &format!("已保存但未应用用户词库：{error}"));
+                users.pending = None;
+                Ok(())
             }
         }
-        // 两个实际引擎已共同预检，当前STA中间不分派其他消息。
-        for engine in [&self.local.host.engine, &self.local.host.projection] {
-            engine
-                .borrow_mut()
-                .replace_search_resources(p.snapshot.clone(), p.language.clone())
-                .map_err(|_| Error::new(E_FAIL, "用户快照发布失败"))?;
-        }
-        let p = users.pending.take().unwrap();
-        users.panel.refresh(&p.listing, &p.status);
-        self.local.set_deep_user_generation(Some(p.generation));
-        users.active = Some(p);
-        drop(state);
-        let frame = self.local.host.engine.borrow().frame();
-        self.update(frame)
     }
     fn poll_settings(self: &Rc<Self>) -> Result<()> {
         let frame = self
@@ -1355,7 +1384,7 @@ fn apply_resources(
     }
     let mut retired_user = None;
     let installed = if let Some(users) = users.as_mut() {
-        if users.busy || users.pending.is_some() {
+        if users.busy || users.refreshing || users.pending.is_some() {
             runtime.defer("等待现有用户词库保存");
             return None;
         }
@@ -1379,7 +1408,7 @@ fn apply_resources(
                         },
                     ) {
                         Ok(Some(frame)) => {
-                            users.panel.refresh(&p.listing, &p.status);
+                            users.show_status(&p.listing, &p.status);
                             local.set_deep_user_generation(Some(p.generation));
                             retired_user = users.active.replace(p);
                             Ok(Some(frame))
@@ -1581,7 +1610,7 @@ unsafe extern "system" fn window_proc(
                     view.translation.borrow_mut().close();
                     view.ui.borrow_mut().take();
                     let users = view.users.borrow_mut().take();
-                    if let Some(mut users) = users { users.panel.close(); users.worker.shutdown(); }
+                    drop(users);
                     DestroyWindow(window)?; Ok(LRESULT(0))
                 }
                 WM_DESTROY => { PostQuitMessage(0); Ok(LRESULT(0)) }
@@ -1763,6 +1792,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             Some(instance),
             Some(Rc::as_ptr(&view).cast()),
         )?;
+        if let Ok(path) = user_directory()
+            && (view.resources.borrow().is_some() || path.is_dir())
+        {
+            let _ = view.start_users(path);
+        }
         let _ = SetFocus(Some(window));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {

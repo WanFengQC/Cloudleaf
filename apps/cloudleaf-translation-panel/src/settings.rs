@@ -47,6 +47,13 @@ pub enum ProviderChoice {
     Dictionary,
     Online,
     OfflineModel,
+    LocalService,
+}
+
+impl ProviderChoice {
+    pub fn uses_network(self) -> bool {
+        matches!(self, Self::Online | Self::LocalService)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,27 +189,41 @@ impl Settings {
             return Err(SettingsError::InvalidConfig);
         }
         if self.endpoint.is_empty() {
-            return if self.provider == ProviderChoice::Online {
+            return if self.provider.uses_network() {
                 Err(SettingsError::InvalidConfig)
             } else {
                 Ok(())
             };
         }
-        OpenAiCompatibleProvider::new(
-            OpenAiCompatibleConfig {
-                endpoint: self.endpoint.clone(),
-                model: self.model.clone(),
-                credential_reference: self.credential_reference(),
-                enabled: false,
-                config_version: self.revision,
-                allow_loopback_http: self.allow_loopback_http,
-                connect_timeout: Duration::from_secs(self.connect_timeout_secs),
-                ..OpenAiCompatibleConfig::default()
-            },
-            Arc::new(SessionSecretStore::new()),
-        )
-        .map_err(|_| SettingsError::InvalidConfig)?;
+        self.build_api_provider(Arc::new(SessionSecretStore::new()))
+            .map_err(|_| SettingsError::InvalidConfig)?;
         Ok(())
+    }
+
+    pub(crate) fn build_api_provider(
+        &self,
+        secrets: Arc<dyn cloudleaf_translation::SecretStore>,
+    ) -> Result<OpenAiCompatibleProvider, cloudleaf_translation::TranslationError> {
+        let config = OpenAiCompatibleConfig {
+            endpoint: self.endpoint.clone(),
+            model: self.model.clone(),
+            enabled: self.network_enabled,
+            config_version: self.revision,
+            allow_loopback_http: self.allow_loopback_http,
+            connect_timeout: Duration::from_secs(self.connect_timeout_secs),
+            ..OpenAiCompatibleConfig::default()
+        };
+        if self.provider == ProviderChoice::LocalService {
+            OpenAiCompatibleProvider::new_loopback(config)
+        } else {
+            OpenAiCompatibleProvider::new(
+                OpenAiCompatibleConfig {
+                    credential_reference: self.credential_reference(),
+                    ..config
+                },
+                secrets,
+            )
+        }
     }
 
     pub fn credential_reference(&self) -> String {

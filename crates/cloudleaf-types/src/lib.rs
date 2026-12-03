@@ -109,6 +109,27 @@ pub fn utf8_to_utf16_offset(text: &str, byte_offset: usize) -> Result<usize, Cor
     Ok(text[..byte_offset].encode_utf16().count())
 }
 
+/// 将平台传入的 UTF-16 位置转换为 UTF-8 字节偏移，拒绝拆开代理对。
+pub fn utf16_to_utf8_offset(text: &str, code_unit_offset: usize) -> Result<usize, CoreError> {
+    let mut remaining = code_unit_offset;
+    for (byte, character) in text.char_indices() {
+        if remaining == 0 {
+            return Ok(byte);
+        }
+        let Some(next) = remaining.checked_sub(character.len_utf16()) else {
+            break;
+        };
+        remaining = next;
+    }
+    if remaining == 0 {
+        return Ok(text.len());
+    }
+    Err(CoreError::new(
+        ErrorCode::InvalidInput,
+        "UTF-16 偏移越界或不在字符边界",
+    ))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
     Activate,

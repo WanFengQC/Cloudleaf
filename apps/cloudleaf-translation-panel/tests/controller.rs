@@ -170,6 +170,9 @@ fn active_dictionary_identity_invalidates_panel_definition_and_translation() {
     wait(&mut panel, |state| {
         state.definitions.contents.contains("sense:1")
     });
+    let copied = panel.definition_text_to_copy().unwrap();
+    assert!(copied.contains("hello"));
+    assert!(copied.contains("来源：fixture"));
     receipt.desired_revision = 2;
     receipt.state = ResourceState::Deferred;
     repo.publish_receipt(&receipt).unwrap();
@@ -305,6 +308,27 @@ fn dictionary_inspection_keeps_two_slots_and_preserves_previous_verified_identit
     });
     assert_eq!(panel.resources[0].as_ref().unwrap().sha256, sha);
     assert!(panel.result().is_none() && panel.copy_text().is_err());
+}
+
+#[test]
+fn unavailable_definition_index_reports_resource_and_disables_copy() {
+    let fixture = Fixture::new();
+    let mut panel =
+        PanelController::new(fixture.0.clone(), None, Arc::new(FixtureStore::default())).unwrap();
+    panel.set_text("问候语".into());
+    panel
+        .lookup_definition(
+            fixture.0.join("missing.json"),
+            "a".repeat(64),
+            DefinitionDirection::ChineseHeadword,
+        )
+        .unwrap();
+    wait(&mut panel, |panel| !panel.definitions.pending);
+    assert_eq!(
+        panel.definitions.notice,
+        "无法读取语义索引。请检查资源路径及访问权限"
+    );
+    assert!(panel.definition_text_to_copy().is_none());
 }
 
 #[test]
@@ -679,6 +703,65 @@ fn online(f: &Fixture, server: &Server) -> (PanelController, Arc<FixtureStore>) 
 }
 
 #[test]
+fn local_service_switch_reuses_panel_and_keeps_original_and_consent() {
+    let fixture = Fixture::new();
+    let catalog = fixture.catalog();
+    let server = Server::new();
+    let directory = fixture.0.join("settings");
+    let mut panel = PanelController::new(
+        directory.clone(),
+        Some(catalog.clone()),
+        Arc::new(FixtureStore::default()),
+    )
+    .unwrap();
+    wait(&mut panel, |p| p.available());
+    assert_eq!(panel.provider_identity().unwrap().id, "local-dictionary");
+    panel.set_text("只在确认后发送🙂".into());
+
+    let settings = Settings {
+        provider: ProviderChoice::LocalService,
+        dictionary_path: Some(catalog),
+        endpoint: server.endpoint.clone(),
+        model: "本机测试模型".into(),
+        network_enabled: true,
+        ..Settings::default()
+    };
+    assert_eq!(
+        Settings {
+            endpoint: "https://example.com/chat".into(),
+            ..settings.clone()
+        }
+        .validate(),
+        Err(cloudleaf_translation_panel::settings::SettingsError::InvalidConfig)
+    );
+    panel.apply(settings).unwrap();
+    wait(&mut panel, |p| p.available());
+    assert_eq!(panel.provider_identity().unwrap().id, "local-service");
+    assert_eq!(panel.start(), Err(TranslationError::OnlineNotAuthorized));
+    assert_eq!(server.requests.load(Ordering::Acquire), 0);
+
+    panel.authorized = true;
+    panel.test_connection().unwrap();
+    wait(&mut panel, |p| p.status == ViewStatus::Completed);
+    assert!(panel.result().is_none());
+    assert!(!panel.authorized);
+    panel.authorized = true;
+    panel.start().unwrap();
+    wait(&mut panel, |p| p.status == ViewStatus::Completed);
+    assert!(!panel.copy_text().unwrap().is_empty());
+    assert_eq!(panel.text, "只在确认后发送🙂");
+    assert_eq!(server.requests.load(Ordering::Acquire), 2);
+
+    let restored = cloudleaf_translation_panel::settings::SettingsRepository::new(directory)
+        .load()
+        .unwrap();
+    assert_eq!(restored.settings.provider, ProviderChoice::LocalService);
+    assert!(!restored.settings.network_enabled);
+    panel.begin_close();
+    wait(&mut panel, PanelController::close_ready);
+}
+
+#[test]
 fn online_requires_explicit_authorization_and_late_errors_cannot_replace_new_success() {
     let f = Fixture::new();
     let server = Server::new();
@@ -824,4 +907,112 @@ fn controller_key_commands_use_real_isolated_windows_credentials() {
     assert_eq!(store.read(&reference).unwrap_err(), PlatformError::NotFound);
     p.begin_close();
     wait(&mut p, PanelController::close_ready);
+}
+
+#[test]
+fn round39_user_settings_pages_toggle_and_preserve_conflicting_generations() {
+    let f = Fixture::new();
+    let words = f.0.join("user");
+    let directory = f.0.join("settings");
+    let mut store = cloudleaf_user::Store::open(words.clone()).unwrap();
+    let mut dictionary = store.load().unwrap();
+    for code in 0x4e00..0x4e00 + 56 {
+        let word = format!("云{}", char::from_u32(code).unwrap());
+        dictionary.add(&word, "yun jian").unwrap();
+    }
+    let initial = store.save(&dictionary, 0).unwrap().generation();
+    drop(store);
+
+    let mut panel =
+        PanelController::new(directory, None, Arc::new(FixtureStore::default())).unwrap();
+    let act = |panel: &mut PanelController, action| {
+        panel.manage_user_dictionary(words.clone(), action).unwrap();
+        wait(panel, |p| !p.user_settings.working);
+    };
+    act(&mut panel, UserAction::Inspect);
+    assert_eq!(panel.user_settings.dictionary.generation, Some(initial));
+
+    let page = panel.user_settings.dictionary.page("Yun'Jian", usize::MAX);
+    assert_eq!(
+        (page.index, page.pages, page.matches, page.entries.len()),
+        (1, 2, 56, 8)
+    );
+    let selected = page.entries[0].clone();
+    assert_eq!(
+        panel
+            .user_settings
+            .dictionary
+            .page(&selected.text, 0)
+            .entries[0]
+            .id,
+        selected.id
+    );
+    assert!(
+        panel
+            .user_settings
+            .dictionary
+            .page("没有此词", 0)
+            .entries
+            .is_empty()
+    );
+
+    act(
+        &mut panel,
+        UserAction::SetEnabled {
+            id: selected.id.clone(),
+            enabled: false,
+        },
+    );
+    let changed_generation = panel.user_settings.dictionary.generation.unwrap();
+    assert_eq!(changed_generation, initial + 1);
+    let entry = panel
+        .user_settings
+        .dictionary
+        .page(&selected.text, 0)
+        .entries[0];
+    assert_eq!(entry.id, selected.id);
+    assert!(!entry.enabled);
+
+    act(
+        &mut panel,
+        UserAction::Add {
+            text: selected.text.clone(),
+            pinyin: selected.pinyin.clone(),
+        },
+    );
+    assert!(panel.user_settings.notice.contains("相同词语和读音"));
+    assert!(!panel.user_settings.needs_refresh);
+    assert_eq!(
+        panel.user_settings.dictionary.generation,
+        Some(changed_generation)
+    );
+
+    let bad_file = f.0.join("bad.clu");
+    fs::write(&bad_file, b"invalid format").unwrap();
+    act(&mut panel, UserAction::Import(bad_file));
+    assert!(panel.user_settings.notice.contains("导入文件"));
+    assert!(!panel.user_settings.needs_refresh);
+    let mut store = cloudleaf_user::Store::open(words.clone()).unwrap();
+    let mut disk = store.load().unwrap();
+    assert_eq!(disk.generation(), changed_generation);
+    assert!(!disk.get(&selected.id).unwrap().enabled);
+    disk.set_enabled(&selected.id, true).unwrap();
+    let later = store.save(&disk, changed_generation).unwrap().generation();
+    drop(store);
+
+    act(&mut panel, UserAction::Remove(selected.id.clone()));
+    assert!(panel.user_settings.needs_refresh);
+    assert!(panel.user_settings.notice.contains("重新读取"));
+    act(&mut panel, UserAction::Inspect);
+    assert!(!panel.user_settings.needs_refresh);
+    assert_eq!(panel.user_settings.dictionary.generation, Some(later));
+    let refreshed = panel
+        .user_settings
+        .dictionary
+        .page(&selected.text, 0)
+        .entries[0];
+    assert_eq!(refreshed.id, selected.id);
+    assert!(refreshed.enabled);
+    panel.begin_close();
+    wait(&mut panel, PanelController::close_ready);
 }

@@ -63,7 +63,7 @@ pub struct OpenAiCompatibleProvider {
     config: OpenAiCompatibleConfig,
     identity: ProviderIdentity,
     endpoint: Url,
-    secrets: Arc<dyn SecretStore>,
+    secrets: Option<Arc<dyn SecretStore>>,
 }
 
 impl OpenAiCompatibleProvider {
@@ -71,7 +71,21 @@ impl OpenAiCompatibleProvider {
         config: OpenAiCompatibleConfig,
         secrets: Arc<dyn SecretStore>,
     ) -> Result<Self, TranslationError> {
-        let endpoint = validate_config(&config)?;
+        Self::with_credentials(config, Some(secrets))
+    }
+
+    /// 无凭据模式仅允许显式配置的数字回环地址。
+    pub fn new_loopback(mut config: OpenAiCompatibleConfig) -> Result<Self, TranslationError> {
+        config.identity.id = "local-service".into();
+        config.allow_loopback_http = true;
+        Self::with_credentials(config, None)
+    }
+
+    fn with_credentials(
+        config: OpenAiCompatibleConfig,
+        secrets: Option<Arc<dyn SecretStore>>,
+    ) -> Result<Self, TranslationError> {
+        let endpoint = validate_config(&config, secrets.is_none())?;
         let bytes = serde_json::to_vec(&json!([
             endpoint.as_str(),
             config.model,
@@ -112,16 +126,17 @@ impl OpenAiCompatibleProvider {
         &self,
         client: &Client,
         body: Vec<u8>,
-        secret: &Secret,
+        secret: Option<&Secret>,
     ) -> Result<ProviderOutput, TranslationError> {
-        let mut response = client
+        let request = client
             .post(self.endpoint.clone())
-            .bearer_auth(secret.expose())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(classify_network)?;
+            .body(body);
+        let request = match secret {
+            Some(secret) => request.bearer_auth(secret.expose()),
+            None => request,
+        };
+        let mut response = request.send().await.map_err(classify_network)?;
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 return Err(TranslationError::AuthenticationFailed);
@@ -226,7 +241,11 @@ impl TranslationProvider for OpenAiCompatibleProvider {
         if body.len() > self.config.max_request_bytes {
             return Err(TranslationError::InputTooLong);
         }
-        let secret = self.secrets.get(&self.config.credential_reference)?;
+        let secret = self
+            .secrets
+            .as_ref()
+            .map(|store| store.get(&self.config.credential_reference))
+            .transpose()?;
         cancellation.check()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -245,7 +264,7 @@ impl TranslationProvider for OpenAiCompatibleProvider {
                 .timeout(cancellation.remaining())
                 .build()
                 .map_err(|_| TranslationError::ProviderUnavailable)?;
-            let exchange = self.exchange(&client, body, &secret);
+            let exchange = self.exchange(&client, body, secret.as_ref());
             tokio::pin!(exchange);
             loop {
                 tokio::select! {
@@ -271,7 +290,10 @@ impl fmt::Debug for OpenAiCompatibleProvider {
     }
 }
 
-fn validate_config(config: &OpenAiCompatibleConfig) -> Result<Url, TranslationError> {
+fn validate_config(
+    config: &OpenAiCompatibleConfig,
+    loopback_only: bool,
+) -> Result<Url, TranslationError> {
     let endpoint = Url::parse(&config.endpoint).map_err(|_| TranslationError::InvalidConfig)?;
     if config.identity.id.trim().is_empty()
         || config.identity.version.trim().is_empty()
@@ -280,7 +302,7 @@ fn validate_config(config: &OpenAiCompatibleConfig) -> Result<Url, TranslationEr
         || config.model.trim().is_empty()
         || config.model.len() > 256
         || config.model.chars().any(char::is_control)
-        || config.credential_reference.is_empty()
+        || config.credential_reference.is_empty() != loopback_only
         || config.credential_reference.len() > 128
         || config.connect_timeout.is_zero()
         || config.connect_timeout > Duration::from_secs(60)
@@ -304,8 +326,9 @@ fn validate_config(config: &OpenAiCompatibleConfig) -> Result<Url, TranslationEr
                 .ok()
         })
         .is_some_and(|address| address.is_loopback());
-    if endpoint.scheme() != "https"
-        && !(endpoint.scheme() == "http" && config.allow_loopback_http && loopback)
+    if (loopback_only && !loopback)
+        || !(endpoint.scheme() == "https"
+            || endpoint.scheme() == "http" && config.allow_loopback_http && loopback)
     {
         return Err(TranslationError::InvalidConfig);
     }
