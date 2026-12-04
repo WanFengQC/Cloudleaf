@@ -2,7 +2,7 @@
 
 ## 一、真实交付状态。
 
-集成分支 `codex/integration-round21`，基线 `567b47181b4ba8fba29ee088c69f5607a3920f9c`。设计 `79917c6` 与 `13e2884`。本轮实现、测试与来源绑定 `74708bbf1bbc830c0c7519c0fc4eda9abd09f6ec`。精确最终提交的远端状态与打包、升级、回滚状态见本机交付回执。
+集成分支 `codex/integration-round21`，基线 `567b47181b4ba8fba29ee088c69f5607a3920f9c`。设计 `79917c6` 与 `13e2884`。本轮实现、测试与来源绑定 `13e3c35d6284cc732f6577be5e2421c1369a29fc`。精确最终提交的远端状态与打包、升级、回滚状态见本机交付回执。
 
 ## 二、系统 TSF 原生翻译入口。
 
@@ -46,7 +46,9 @@
 
 ## 十二、工程验证、CI及工件。
 
-实现提交 16 项标准检查均通过。Rust 全目标 573 项通过、17 项条件跳过，Python 235 项通过。 原始返回码、失败日志、源码、数据、工具与二进制 SHA-256 已登记。精确最终的 Windows/Linux push CI、四份标准工件、原始日志、内部清单、许可、来源锁与临时升级回滚见本机 `.local/round40-delivery-receipt.json`。工件保持 unsigned。[证据索引](evidence/index.json)
+实现提交 16 项标准检查均通过。Rust 全目标 573 项通过、17 项条件跳过，Python 235 项通过。 原始返回码、失败日志、源码、数据、工具与二进制 SHA-256 已登记。首轮推送 `fe76799` 的 Ubuntu Clippy 拒绝了只由 Windows Broker 使用的主配置读取方法。后续提交补齐编译条件，原始失败保留在证据索引。64 条原型词典的性能冒烟记录在索引，正式输入性能门禁仍须以相应词库、真实 Worker 和测量条件验收。
+
+精确最终的 Windows/Linux push CI、四份标准工件、原始日志、内部清单、许可、来源锁与临时升级回滚见本机 `.local/round40-delivery-receipt.json`。工件保持 unsigned。[证据索引](evidence/index.json)
 
 ## 十三、剩余功能缺口及外部阻塞。
 
