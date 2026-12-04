@@ -202,8 +202,15 @@ fn production_dictionary_is_live_and_cold_reload_preserves_fallback() {
     let configured = repo
         .save(1, ResourceAction::Select(ResourceSlot::Base, base))
         .unwrap();
+    let mut writer = Store::open(paths.0.join("users")).unwrap();
+    let mut manual = writer.load().unwrap();
+    manual.add("云笺测式", "yun jian ce shi").unwrap();
+    writer.save(&manual, 0).unwrap();
     let first = reopen(&paths, 81);
-    first.poll_until(|| entries(first.0) == 123_544);
+    first.poll_until(|| unsafe { cloudleaf_session_status(first.0).resource_state == 4 });
+    assert_eq!(entries(first.0), 64);
+    drop(writer);
+    first.poll_until(|| entries(first.0) == 123_545);
     let rejected = repo
         .save(
             configured.revision,
@@ -214,11 +221,11 @@ fn production_dictionary_is_live_and_cold_reload_preserves_fallback() {
     first.poll_until(|| unsafe {
         matches!(cloudleaf_session_status(first.0).resource_state, 5 | 6)
     });
-    assert_eq!(entries(first.0), 123_544);
+    assert_eq!(entries(first.0), 123_545);
     drop(first);
     let second = reopen(&paths, 82);
     second.poll_until(|| unsafe { cloudleaf_session_status(second.0).resource_state == 7 });
-    assert_eq!(entries(second.0), 123_544);
+    assert_eq!(entries(second.0), 123_545);
     unsafe {
         assert_eq!(
             cloudleaf_session_status(second.0).desired_resource_revision,

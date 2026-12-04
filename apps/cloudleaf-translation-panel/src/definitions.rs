@@ -1,4 +1,4 @@
-use cloudleaf_settings::{read_bounded, write_atomic};
+use cloudleaf_settings::{CANDIDATE_DEFINITIONS_FILE, read_bounded, write_atomic};
 use cloudleaf_translation::{ReadPolicy, SemanticDictionary, TranslationError};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
@@ -38,7 +38,6 @@ pub struct DefinitionLookup {
     pub text: String,
 }
 
-const CANDIDATE_SOURCE: &str = "candidate-definitions.json";
 const MAX_SOURCE_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -91,14 +90,17 @@ pub fn save_candidate_definition_source(
         return Err(TranslationError::InvalidConfig);
     }
     std::fs::create_dir_all(directory).map_err(|_| TranslationError::ProviderUnavailable)?;
-    write_atomic(&directory.join(CANDIDATE_SOURCE), &bytes)
+    write_atomic(&directory.join(CANDIDATE_DEFINITIONS_FILE), &bytes)
         .map_err(|_| TranslationError::ProviderUnavailable)
 }
 
 fn load_candidate_definition_source(
     directory: &Path,
 ) -> Result<Option<CandidateDefinitionSource>, TranslationError> {
-    let bytes = match read_bounded(&directory.join(CANDIDATE_SOURCE), MAX_SOURCE_BYTES) {
+    let bytes = match read_bounded(
+        &directory.join(CANDIDATE_DEFINITIONS_FILE),
+        MAX_SOURCE_BYTES,
+    ) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(TranslationError::InvalidConfig),
@@ -115,20 +117,16 @@ fn load_candidate_definition_source(
 }
 
 /// 供用户显式触发的后台查询，沿用研究索引的来源和格式。
-pub fn lookup_candidate_definition(
+pub(crate) fn lookup_native_definition(
     directory: &Path,
     text: &str,
+    direction: DefinitionDirection,
 ) -> Result<Option<DefinitionLookup>, TranslationError> {
     let Some(source) = load_candidate_definition_source(directory)? else {
         return Ok(None);
     };
     let mut cache = DictionaryCache::default();
-    let result = cache.lookup_at(
-        source.path.clone(),
-        source.sha256.clone(),
-        text,
-        DefinitionDirection::ChineseHeadword,
-    )?;
+    let result = cache.lookup_at(source.path.clone(), source.sha256.clone(), text, direction)?;
     if load_candidate_definition_source(directory)?.as_ref() != Some(&source) {
         return Ok(None);
     }

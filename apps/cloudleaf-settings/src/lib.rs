@@ -5,6 +5,8 @@ mod resources;
 mod runtime;
 mod storage;
 
+pub const CANDIDATE_DEFINITIONS_FILE: &str = "candidate-definitions.json";
+
 pub use input::{
     InputFuzzyPair, InputPreferences, InputPreferencesRepository, InputScheme, InputSettingsError,
     InputSettingsStatus, LoadedInputPreferences, PunctuationPreference, TranslationShortcuts,

@@ -65,7 +65,7 @@ fn main() -> std::process::ExitCode {
         Some("--native-broker") if args.next().is_none() => {
             std::process::exit(native_translation_broker::run());
         }
-        Some("--native-definition") => {
+        Some(command @ ("--native-definition" | "--native-english-definition")) => {
             let Some(directory) = args
                 .next()
                 .map(PathBuf::from)
@@ -73,11 +73,13 @@ fn main() -> std::process::ExitCode {
             else {
                 return std::process::ExitCode::from(2);
             };
-            let result = native_definition_broker::run(
-                &directory,
-                std::io::stdin().lock(),
-                std::io::stdout().lock(),
-            );
+            let input = std::io::stdin().lock();
+            let output = std::io::stdout().lock();
+            let result = if command == "--native-english-definition" {
+                native_definition_broker::run_english(&directory, input, output)
+            } else {
+                native_definition_broker::run(&directory, input, output)
+            };
             if result.is_ok() {
                 std::process::ExitCode::SUCCESS
             } else {

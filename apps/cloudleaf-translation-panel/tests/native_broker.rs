@@ -174,23 +174,28 @@ fn portable_broker_distinguishes_missing_model_and_invalid_primary_with_valid_ba
 #[test]
 fn portable_definition_uses_same_request_id_and_reports_disabled_by_default() {
     let directory = Directory::create();
-    let mut child = Process::start("--native-definition", Some(&directory));
-    write_frame(
-        child.0.stdin.as_mut().unwrap(),
-        &CandidateDefinitionRequest {
-            version: CANDIDATE_DEFINITION_VERSION,
-            id: 9,
-            headword: "汉字".into(),
-        },
-    )
-    .unwrap();
-    child.finish();
-    let reply = read_frame::<CandidateDefinitionReply>(child.0.stdout.take().unwrap())
-        .unwrap()
+    for (command, word) in [
+        ("--native-definition", "汉字"),
+        ("--native-english-definition", "Chinese character"),
+    ] {
+        let mut child = Process::start(command, Some(&directory));
+        write_frame(
+            child.0.stdin.as_mut().unwrap(),
+            &CandidateDefinitionRequest {
+                version: CANDIDATE_DEFINITION_VERSION,
+                id: 9,
+                headword: word.into(),
+            },
+        )
         .unwrap();
-    assert!(reply.matches_request(9));
-    assert!(matches!(
-        reply.outcome,
-        CandidateDefinitionOutcome::Disabled
-    ));
+        child.finish();
+        let reply = read_frame::<CandidateDefinitionReply>(child.0.stdout.take().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(reply.matches_request(9));
+        assert!(matches!(
+            reply.outcome,
+            CandidateDefinitionOutcome::Disabled
+        ));
+    }
 }

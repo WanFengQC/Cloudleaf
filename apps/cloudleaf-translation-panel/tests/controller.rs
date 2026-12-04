@@ -337,6 +337,14 @@ fn unavailable_definition_index_reports_resource_and_disables_copy() {
 #[test]
 #[ignore = "需要本地固定 ResearchOnly 语义索引"]
 fn definitions_replay_fixed_research_index() {
+    use cloudleaf_translation_ipc::{
+        CANDIDATE_DEFINITION_VERSION, CandidateDefinitionOutcome, CandidateDefinitionReply,
+        CandidateDefinitionRequest, read_frame, write_frame,
+    };
+    use cloudleaf_translation_panel::{
+        definitions::{CandidateDefinitionSource, save_candidate_definition_source},
+        native_definition_broker,
+    };
     let index = PathBuf::from(std::env::var_os("CLOUDLEAF_DEFINITION_INDEX").expect("固定索引"));
     let sha = std::env::var("CLOUDLEAF_DEFINITION_SHA256").expect("固定索引 SHA-256");
     let fixture = Fixture::new();
@@ -365,6 +373,11 @@ fn definitions_replay_fixed_research_index() {
                 && sense["english_source_gloss"] == true
         })
         .unwrap();
+    save_candidate_definition_source(
+        &fixture.0,
+        Some(CandidateDefinitionSource::new(index.clone(), sha.clone()).unwrap()),
+    )
+    .unwrap();
     for (text, direction) in [
         ("请问", DefinitionDirection::ChineseHeadword),
         (
@@ -381,6 +394,38 @@ fn definitions_replay_fixed_research_index() {
         assert!(contents.contains("ResearchOnly"));
         assert!(contents.contains(sense["id"].as_str().unwrap()));
         assert!(contents.contains(sense["assertions"][0]["source_id"].as_str().unwrap()));
+        assert!(panel.result().is_none());
+    }
+
+    for (query, expect_match) in [
+        (sense["definition"].as_str().unwrap(), true),
+        ("Cloudleaf missing exact source gloss", false),
+    ] {
+        let mut request = Vec::new();
+        write_frame(
+            &mut request,
+            &CandidateDefinitionRequest {
+                version: CANDIDATE_DEFINITION_VERSION,
+                id: 41,
+                headword: query.into(),
+            },
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        native_definition_broker::run_english(&fixture.0, request.as_slice(), &mut output).unwrap();
+        let reply = read_frame::<CandidateDefinitionReply>(output.as_slice())
+            .unwrap()
+            .unwrap();
+        assert!(reply.matches_request(41));
+        match reply.outcome {
+            CandidateDefinitionOutcome::Ready { contents } if expect_match => {
+                assert!(contents.contains("ResearchOnly"));
+                assert!(contents.contains(sense["id"].as_str().unwrap()));
+                assert!(contents.contains(sense["assertions"][0]["source_id"].as_str().unwrap()));
+            }
+            CandidateDefinitionOutcome::Empty if !expect_match => {}
+            _ => panic!("原始英文义项的精确索引输出不符合预期"),
+        }
         assert!(panel.result().is_none());
     }
 }

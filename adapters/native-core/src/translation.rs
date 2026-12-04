@@ -66,6 +66,7 @@ pub(super) struct Task {
     original: String,
     source: SourceIdentity,
     generation: u64,
+    definition_version: Option<u64>,
     shared: Arc<Exchange>,
     commands: mpsc::SyncSender<NativePanelCommand>,
     confirmation_pending: bool,
@@ -107,7 +108,7 @@ struct Job {
 }
 
 impl Slot {
-    fn start(&self, job: Job, generation: u64) -> Option<Task> {
+    fn start(&self, job: Job, generation: u64, definition_version: Option<u64>) -> Option<Task> {
         let mut slot = self.0.try_lock().ok()?;
         if slot
             .as_ref()
@@ -126,6 +127,7 @@ impl Slot {
             kind: job.kind,
             source: job.request.source,
             generation,
+            definition_version,
             original: job.original.clone(),
             shared: shared.clone(),
             commands,
@@ -157,7 +159,7 @@ impl Task {
             && session.frame.revision == self.source.input_revision
             && session.product.as_ref().is_some_and(|active| {
                 active.resource_generation() == self.generation
-                    && (self.kind < 3 || active.definitions())
+                    && (self.kind < 3 || active.definition_version() == self.definition_version)
             })
     }
 }
@@ -184,11 +186,12 @@ pub unsafe extern "C" fn cloudleaf_session_start_task(
         let Some(helper) = (unsafe { read_text(helper, 4096) }).map(PathBuf::from) else {
             return 0;
         };
+        let definition_version = (kind >= 3).then(|| active.definition_version()).flatten();
         if !helper.is_absolute()
             || helper.file_name().and_then(|name| name.to_str())
                 != Some("cloudleaf-translation-panel")
             || !(1..=4).contains(&kind)
-            || (kind >= 3 && !active.definitions())
+            || (kind >= 3 && definition_version.is_none())
         {
             return 0;
         }
@@ -236,9 +239,10 @@ pub unsafe extern "C" fn cloudleaf_session_start_task(
             original: original.to_owned(),
             kind,
         };
-        session.task = active
-            .translation()
-            .start(job, active.resource_generation());
+        session.task =
+            active
+                .translation()
+                .start(job, active.resource_generation(), definition_version);
         session.task.as_ref().map_or(0, |task| task.id)
     })
 }
@@ -404,10 +408,10 @@ fn supervise(
     commands: &mpsc::Receiver<NativePanelCommand>,
 ) -> Result<(), ()> {
     let definitions = job.kind >= 3;
-    let arg = if definitions {
-        "--native-definition"
-    } else {
-        "--native-broker"
+    let arg = match job.kind {
+        4 if job.original.is_ascii() => "--native-english-definition",
+        3 | 4 => "--native-definition",
+        _ => "--native-broker",
     };
     let mut child = Process::launch(
         &job.helper,

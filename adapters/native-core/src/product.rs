@@ -109,6 +109,8 @@ struct Exchange {
     update: Mutex<Update>,
     active: Mutex<Option<(Weak<Resource>, bool)>>,
     stop: AtomicBool,
+    #[cfg(unix)]
+    definition_version: AtomicU64,
 }
 
 struct Host {
@@ -175,6 +177,16 @@ impl Active {
     #[cfg(unix)]
     pub(super) fn definitions(&self) -> bool {
         self.preferences.candidate_definitions
+    }
+
+    #[cfg(unix)]
+    pub(super) fn definition_version(&self) -> Option<u64> {
+        let current = self
+            .host
+            .exchange
+            .definition_version
+            .load(Ordering::Acquire);
+        (self.definitions() && current != u64::MAX).then_some(current)
     }
 
     #[cfg(unix)]
@@ -312,6 +324,8 @@ pub unsafe extern "C" fn cloudleaf_runtime_new(config: Text, users: Text) -> *mu
             update: Mutex::new(Update::startup()),
             active: Mutex::new(None),
             stop: AtomicBool::new(false),
+            #[cfg(unix)]
+            definition_version: AtomicU64::new(0),
         });
         let shared = exchange.clone();
         #[cfg(unix)]
@@ -458,6 +472,10 @@ struct Watch {
     desired: Option<LanguageResourceConfig>,
     latest_index: Weak<SearchSnapshot>,
     last_receipt: Option<(ResourceReceipt, Instant)>,
+    #[cfg(unix)]
+    definition_config: Option<Vec<u8>>,
+    #[cfg(unix)]
+    definition_version: u64,
 }
 
 impl Watch {
@@ -475,6 +493,10 @@ impl Watch {
             desired: None,
             latest_index: Weak::new(),
             last_receipt: None,
+            #[cfg(unix)]
+            definition_config: None,
+            #[cfg(unix)]
+            definition_version: 0,
         }
     }
 
@@ -483,6 +505,8 @@ impl Watch {
         let settings = InputPreferencesRepository::new(self.config.clone());
         while !exchange.stop.load(Ordering::Acquire) {
             self.read_preferences(&settings);
+            #[cfg(unix)]
+            self.read_definition_config(exchange);
             self.read_resources(&repository, exchange);
             self.read_users();
             if let Ok(mut slot) = exchange.update.lock() {
@@ -492,6 +516,26 @@ impl Watch {
             thread::park_timeout(POLL_INTERVAL);
         }
         repository.remove_receipt(&self.host_id);
+    }
+
+    #[cfg(unix)]
+    fn read_definition_config(&mut self, exchange: &Exchange) {
+        let path = self
+            .config
+            .join(cloudleaf_settings::CANDIDATE_DEFINITIONS_FILE);
+        let current = cloudleaf_settings::read_bounded(&path, 32 * 1024).ok();
+        if current != self.definition_config {
+            self.definition_config = current;
+            self.definition_version = self.definition_version.saturating_add(1);
+        }
+        exchange.definition_version.store(
+            if self.update.preferences.candidate_definitions {
+                self.definition_version
+            } else {
+                u64::MAX
+            },
+            Ordering::Release,
+        );
     }
 
     fn read_preferences(&mut self, repository: &InputPreferencesRepository) {
@@ -533,7 +577,6 @@ impl Watch {
                 && self.update.resource_state == ResourceState::Applied
         });
         self.update.resource_revision = desired.revision;
-        self.desired = Some(desired.clone());
         if same_index {
             let resource = Resource {
                 revision: desired.revision,
@@ -541,15 +584,29 @@ impl Watch {
                 ..self.copy_resource()
             };
             self.update.resource = Arc::new(resource);
+            self.desired = Some(desired);
             return;
         }
         if desired.base.is_some() && self.latest_index.strong_count() > 0 {
+            self.desired = Some(desired);
             self.set_status(
                 ResourceState::ReloadRequired,
                 "保留当前索引。保存配置后重载宿主才能申请另一份大型索引",
             );
             return;
         }
+        let user = match self.load_user() {
+            Ok(user) => user,
+            Err(error) => {
+                if error.kind == ErrorKind::Busy {
+                    self.set_status(ResourceState::Deferred, "用户词库写入中，保留当前索引");
+                } else {
+                    self.set_status(ResourceState::Rejected, "用户词库无法验证，保留当前索引");
+                }
+                return;
+            }
+        };
+        let last_desired = self.desired.replace(desired.clone());
         self.set_status(ResourceState::Preparing, "后台正在核验与索引目标词库");
         if let Ok(mut slot) = exchange.update.lock() {
             *slot = self.update.clone();
@@ -558,11 +615,11 @@ impl Watch {
         let manager = LanguageResourceManager;
         let candidate = manager.prepare(&desired, startup, None);
         if repo.load().as_ref() != Ok(&desired) {
-            self.desired = None;
+            self.desired = last_desired;
             return;
         }
         match candidate {
-            Ok(prepared) => self.apply_resource(prepared, desired.revision, false),
+            Ok(prepared) => self.apply_resource(prepared, desired.revision, false, &user),
             Err(error) => {
                 let fallback = (!self.approved())
                     .then(|| desired.previous_verified_base())
@@ -570,7 +627,7 @@ impl Watch {
                 if let Some(fallback) = fallback
                     && let Ok(prepared) = manager.prepare(&fallback, startup, None)
                 {
-                    self.apply_resource(prepared, desired.revision, true);
+                    self.apply_resource(prepared, desired.revision, true, &user);
                 } else {
                     self.set_status(ResourceState::Rejected, resource_error(error));
                 }
@@ -583,6 +640,7 @@ impl Watch {
         prepared: cloudleaf_settings::PreparedLanguageResources,
         revision: u64,
         recovered: bool,
+        user: &UserDictionary,
     ) {
         if prepared.snapshot.estimated_bytes() > MAX_INDEX_BYTES {
             self.set_status(
@@ -593,18 +651,26 @@ impl Watch {
         }
         let base = (prepared.snapshot, prepared.language);
         let approved = prepared.identity.base.admission == ResourceAdmission::ApprovedSource;
-        if approved {
-            self.latest_index = Arc::downgrade(&base.0);
-        }
-        self.update.resource = Arc::new(Resource {
+        let staged = Resource {
             current: base.clone(),
             base,
             identity: prepared.identity,
             revision: if recovered { 0 } else { revision },
-            generation: self.update.resource.generation.saturating_add(1),
+            generation: self.update.resource.generation,
             user_generation: None,
             learning: false,
-        });
+        };
+        let candidate = match staged.with_user(user) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.set_status(ResourceState::Rejected, error);
+                return;
+            }
+        };
+        if approved {
+            self.latest_index = Arc::downgrade(&candidate.base.0);
+        }
+        self.update.resource = Arc::new(candidate);
         self.set_status(
             if recovered {
                 ResourceState::Recovered
@@ -641,7 +707,7 @@ impl Watch {
     }
 
     fn read_users(&mut self) {
-        match Store::open(self.users.clone()).and_then(|mut store| store.load()) {
+        match self.load_user() {
             Ok(user) if self.update.resource.user_generation != Some(user.generation()) => {
                 match self.update.resource.with_user(&user) {
                     Ok(resource) => self.update.resource = Arc::new(resource),
@@ -653,6 +719,10 @@ impl Watch {
             }
             _ => (),
         }
+    }
+
+    fn load_user(&self) -> cloudleaf_user::Result<UserDictionary> {
+        Store::open(self.users.clone()).and_then(|mut store| store.load())
     }
 
     fn set_status(&mut self, state: ResourceState, detail: &'static str) {

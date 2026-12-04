@@ -1,5 +1,5 @@
 //! 一次性后台释义进程，输入只来自父进程继承的私有管道。
-use crate::definitions::lookup_candidate_definition;
+use crate::definitions::{DefinitionDirection, lookup_native_definition};
 use cloudleaf_translation::TranslationError;
 use cloudleaf_translation_ipc::{
     CANDIDATE_DEFINITION_VERSION, CandidateDefinitionOutcome, CandidateDefinitionReply,
@@ -10,6 +10,24 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 pub fn run(directory: &Path, input: impl Read, output: impl Write) -> Result<(), IpcError> {
+    run_query(
+        directory,
+        DefinitionDirection::ChineseHeadword,
+        input,
+        output,
+    )
+}
+
+pub fn run_english(directory: &Path, input: impl Read, output: impl Write) -> Result<(), IpcError> {
+    run_query(directory, DefinitionDirection::EnglishGloss, input, output)
+}
+
+fn run_query(
+    directory: &Path,
+    direction: DefinitionDirection,
+    input: impl Read,
+    output: impl Write,
+) -> Result<(), IpcError> {
     let request =
         read_frame::<CandidateDefinitionRequest>(input)?.ok_or(IpcError::InvalidMessage)?;
     if request.version != CANDIDATE_DEFINITION_VERSION {
@@ -23,7 +41,7 @@ pub fn run(directory: &Path, input: impl Read, output: impl Write) -> Result<(),
     {
         return Err(IpcError::InvalidInput);
     }
-    let outcome = match lookup_candidate_definition(directory, &request.headword) {
+    let outcome = match lookup_native_definition(directory, &request.headword, direction) {
         Ok(Some(value)) if value.total > 0 => {
             let mut contents = value.text;
             const LIMIT_NOTE: &str = "\n其余释义可在设置中心查看。";
