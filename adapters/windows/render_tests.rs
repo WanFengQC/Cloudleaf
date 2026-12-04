@@ -2624,6 +2624,25 @@ fn language_host_confirms_once_and_isolates_unknown(make_host: fn() -> Shared) {
     }
 }
 
+#[test]
+fn round40_native_seal_never_clears_a_new_epochs_schedule() {
+    let scheduled = Cell::new(false);
+    let epoch = Cell::new(1);
+    {
+        let _guard = RestoreFlag::set_in_epoch(&scheduled, true, &epoch);
+        assert!(scheduled.get());
+        epoch.set(2);
+        scheduled.set(false);
+        scheduled.set(true);
+    }
+    assert!(scheduled.get());
+    {
+        let _guard = RestoreFlag::set_in_epoch(&scheduled, false, &epoch);
+        assert!(!scheduled.get());
+    }
+    assert!(scheduled.get());
+}
+
 static NATIVE_TRANSLATION_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct NativeTranslationFixture(std::path::PathBuf);

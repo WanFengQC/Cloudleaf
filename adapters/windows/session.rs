@@ -134,18 +134,32 @@ enum Operation {
 struct RestoreFlag<'a> {
     flag: &'a Cell<bool>,
     previous: bool,
+    epoch: Option<(&'a Cell<u64>, u64)>,
 }
 impl<'a> RestoreFlag<'a> {
     fn set(flag: &'a Cell<bool>, value: bool) -> Self {
         Self {
             flag,
             previous: flag.replace(value),
+            epoch: None,
+        }
+    }
+
+    fn set_in_epoch(flag: &'a Cell<bool>, value: bool, epoch: &'a Cell<u64>) -> Self {
+        Self {
+            epoch: Some((epoch, epoch.get())),
+            ..Self::set(flag, value)
         }
     }
 }
 impl Drop for RestoreFlag<'_> {
     fn drop(&mut self) {
-        self.flag.set(self.previous);
+        if self
+            .epoch
+            .is_none_or(|(current, expected)| current.get() == expected)
+        {
+            self.flag.set(self.previous);
+        }
     }
 }
 fn same_semantics(actual: &EventResult, planned: &EventResult) -> bool {

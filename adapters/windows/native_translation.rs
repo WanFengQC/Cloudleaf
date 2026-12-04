@@ -406,7 +406,7 @@ impl Host {
             _lease: super::super::service::Lease::new(),
         }
         .into();
-        let _scheduled = RestoreFlag::set(&self.scheduled, true);
+        let _scheduled = RestoreFlag::set_in_epoch(&self.scheduled, true, &self.epoch);
         // 安全：只接受本次同步写锁及内部执行结果。
         let _ = unsafe {
             capture.context.RequestEditSession(
@@ -459,7 +459,7 @@ fn read(
         _lease: super::super::service::Lease::new(),
     }
     .into();
-    let _scheduled = RestoreFlag::set(&host.scheduled, true);
+    let _scheduled = RestoreFlag::set_in_epoch(&host.scheduled, true, &host.epoch);
     // 安全：读取只在读会话，调用返回后到达的 COM 对象失效。
     let granted =
         unsafe { context.RequestEditSession(host.client.get(), &edit, TF_ES_SYNC | TF_ES_READ) };
