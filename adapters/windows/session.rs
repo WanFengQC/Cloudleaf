@@ -147,8 +147,9 @@ impl<'a> RestoreFlag<'a> {
 
     fn set_in_epoch(flag: &'a Cell<bool>, value: bool, epoch: &'a Cell<u64>) -> Self {
         Self {
+            flag,
+            previous: flag.replace(value),
             epoch: Some((epoch, epoch.get())),
-            ..Self::set(flag, value)
         }
     }
 }
