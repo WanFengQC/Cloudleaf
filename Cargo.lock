@@ -240,7 +240,12 @@ version = "0.1.0"
 dependencies = [
  "cloudleaf-dictionary",
  "cloudleaf-input",
+ "cloudleaf-settings",
+ "cloudleaf-translation-ipc",
  "cloudleaf-types",
+ "cloudleaf-user",
+ "libc",
+ "serde",
 ]
 
 [[package]]
@@ -277,7 +282,10 @@ dependencies = [
 name = "cloudleaf-settings"
 version = "0.1.0"
 dependencies = [
+ "cloudleaf-dictionary",
  "cloudleaf-input",
+ "cloudleaf-search",
+ "cloudleaf-user",
  "serde",
  "serde_json",
  "windows",

@@ -117,6 +117,7 @@ struct View {
     accessible: accessibility::State,
     anchor: Cell<Option<RECT>>,
     details: RefCell<Option<Details>>,
+    presentation: Cell<super::session::CandidatePresentation>,
 }
 struct Details {
     revision: u64,
@@ -128,7 +129,22 @@ struct Details {
 
 impl View {
     fn has_definition_action(&self) -> bool {
-        self.context.is_some() && !self.frame.borrow().candidates.is_empty()
+        self.presentation.get().definitions
+            && self.context.is_some()
+            && !self.frame.borrow().candidates.is_empty()
+    }
+
+    fn set_presentation(&self, presentation: super::session::CandidatePresentation) {
+        let previous = self.presentation.replace(presentation);
+        if previous.definitions != presentation.definitions
+            || previous.definition_generation != presentation.definition_generation
+        {
+            self.close_details();
+        }
+        self.accessible.invalidate();
+        let _ = self.place();
+        self.accessible
+            .refresh(self.window.get(), accessibility::selection(self));
     }
 
     fn definition_row(&self) -> usize {
@@ -198,7 +214,7 @@ impl View {
     ) -> Result<()> {
         use cloudleaf_translation_ipc::IpcError;
         let host = self.valid()?;
-        if self.application_drawn.get() || !self.shown.get() {
+        if !self.has_definition_action() || self.application_drawn.get() || !self.shown.get() {
             return Err(Error::from_hresult(E_FAIL));
         }
         if self.details.borrow().is_some() {
@@ -410,6 +426,7 @@ impl CandidateUi {
             accessible: accessibility::State::default(),
             anchor: Cell::new(None),
             details: RefCell::new(None),
+            presentation: Cell::new(host.candidate_presentation.get()),
         });
         let behavior: ITfCandidateListUIElementBehavior = Element { view: view.clone() }.into();
         let element: ITfUIElement = behavior.into();
@@ -472,6 +489,7 @@ impl CandidateUi {
             accessible: accessibility::State::default(),
             anchor: Cell::new(None),
             details: RefCell::new(None),
+            presentation: Cell::new(host.candidate_presentation.get()),
         });
         let (class, instance) = create_window(&view, host.owner, 0)?;
         Ok(Self {
@@ -485,6 +503,13 @@ impl CandidateUi {
     }
     pub fn application_drawn(&self) -> bool {
         self.view.application_drawn.get()
+    }
+
+    pub(super) fn presentation_target(
+        &self,
+    ) -> impl FnOnce(super::session::CandidatePresentation) + use<> {
+        let view = Rc::clone(&self.view);
+        move |presentation| view.set_presentation(presentation)
     }
 
     pub fn update(&mut self, frame: InputFrame, rect: RECT) -> Result<()> {
@@ -967,16 +992,16 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                         .enumerate()
                     {
                         let index = frame.page_start + n;
-                        let text = format!(
-                            "{}  {}{}  [{}]",
-                            n + 1,
-                            c.text,
-                            c.annotation
-                                .as_ref()
-                                .map(|a| format!("  {a}"))
-                                .unwrap_or_default(),
-                            c.source,
-                        );
+                        let mut text = format!("{}  {}", n + 1, c.text);
+                        if view.presentation.get().annotations {
+                            if let Some(annotation) = &c.annotation {
+                                text.push_str("  ");
+                                text.push_str(annotation);
+                            }
+                            text.push_str("  [");
+                            text.push_str(&c.source);
+                            text.push(']');
+                        }
                         let mut text: Vec<u16> = text.encode_utf16().collect();
                         let mut rect = geometry.row_bounds(n, client.right);
                         if index == view.selected.get() {
@@ -1183,6 +1208,31 @@ mod tests {
             &[(frame.revision, frame.candidates[0].id.clone())]
         );
 
+        assert!(
+            !unsafe { access.get_accDescription(&first) }
+                .unwrap()
+                .is_empty()
+        );
+        ui.view
+            .set_presentation(super::super::session::CandidatePresentation {
+                annotations: false,
+                ..ui.view.presentation.get()
+            });
+        assert!(unsafe { access.get_accDescription(&first) }.is_err());
+        let unannotated = object();
+        assert!(
+            unsafe { unannotated.get_accDescription(&first) }
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            unsafe { unannotated.get_accName(&first) }
+                .unwrap()
+                .to_string(),
+            frame.candidates[0].text
+        );
+        assert_eq!(*ui.view.frame.borrow(), frame);
+
         let changed = host
             .engine
             .borrow_mut()
@@ -1348,7 +1398,22 @@ mod tests {
             result.contains("ResearchOnly") && result.contains("词性") && result.contains("来源")
         );
         assert_eq!(host.engine.borrow().frame(), chosen);
-        ui.view.toggle_details().unwrap();
+        ui.view
+            .set_presentation(super::super::session::CandidatePresentation {
+                annotations: false,
+                definitions: false,
+                definition_generation: 1,
+            });
+        assert!(ui.view.details.borrow().is_none());
+        assert!(!ui.view.has_definition_action());
+        assert!(ui.view.toggle_details().is_err());
+        ui.view
+            .set_presentation(super::super::session::CandidatePresentation {
+                annotations: true,
+                definitions: true,
+                definition_generation: 2,
+            });
+        assert!(ui.view.has_definition_action());
         temp.show(&ui);
         let changed = host
             .engine
@@ -1358,6 +1423,31 @@ mod tests {
         ui.view.shown.set(false);
         ui.update(changed, RECT::default()).unwrap();
         assert!(ui.view.details.borrow().is_none());
+    }
+
+    #[test]
+    fn round41_definition_resource_change_invalidates_previous_accessible_content() {
+        let state = Rc::new(UiState {
+            self_drawn: true,
+            ..UiState::default()
+        });
+        let (host, context, frame) = candidate_fixture(&state);
+        let ui = CandidateUi::new(host.clone(), context, frame.clone()).unwrap();
+        *ui.view.details.borrow_mut() = Some(Details {
+            revision: frame.revision,
+            source: host.engine.borrow().translation_source_identity(None),
+            task: None,
+            text: "先前资源的释义".into(),
+            scroll: 0,
+        });
+        ui.view
+            .set_presentation(super::super::session::CandidatePresentation {
+                definition_generation: 1,
+                ..ui.view.presentation.get()
+            });
+        assert!(ui.view.details.borrow().is_none());
+        assert!(ui.view.has_definition_action());
+        assert_eq!(*ui.view.frame.borrow(), frame);
     }
 
     #[derive(Default)]
@@ -1616,6 +1706,7 @@ mod tests {
             accessible: accessibility::State::default(),
             anchor: Cell::new(None),
             details: RefCell::new(None),
+            presentation: Cell::new(host.candidate_presentation.get()),
         });
         let element: ITfCandidateListUIElementBehavior = Element { view }.into();
         let mut count = 0;

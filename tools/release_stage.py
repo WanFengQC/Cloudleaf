@@ -20,6 +20,7 @@ from tools.data_pipeline.pipeline import (
     rollback as activate_previous,
 )
 from tools.data_pipeline.recovery import recover_store
+from tools import release_platforms
 
 MANIFEST = "manifest.json"
 DICTIONARY_SCOPE = "resources/dictionary-lifecycle.json"
@@ -114,7 +115,7 @@ def dictionary_scope(release, files, proposed=None):
     if base is None:
         if material:
             raise ValueError("未声明的词典不得进入发行包")
-        return
+        return catalog, descriptor
     if (not isinstance(base, dict)
             or set(base) != {"path", "runtime_sha256", "enabled_by_default"}
             or base["enabled_by_default"] is not True
@@ -136,6 +137,7 @@ def dictionary_scope(release, files, proposed=None):
     for name in notices:
         if name not in by_path or (release / name).stat().st_size > 65_536 or not (release / name).read_bytes().strip():
             raise ValueError("基础词典缺少署名或修改说明")
+    return catalog, descriptor
 
 
 def stamp_dictionaries(release, base_path=None):
@@ -169,33 +171,46 @@ def verify(release):
         raise ValueError("发行清单超限")
     manifest = read_json(release / MANIFEST)
     files = records(release)
-    if (not isinstance(manifest, dict)
-            or set(manifest) != {"schema_version", "scope", "version", "commit", "files"}
-            or type(manifest["schema_version"]) is not int
-            or manifest["schema_version"] != 1
+    fields = {"schema_version", "scope", "version", "commit", "files"}
+    if not isinstance(manifest, dict):
+        raise ValueError("发行清单、文件身份或范围不匹配")
+    schema = manifest.get("schema_version")
+    if schema == 2:
+        fields.update(("platform", "architecture"))
+    if (set(manifest) != fields or type(schema) is not int or schema not in (1, 2)
             or manifest["scope"] != "isolated-rehearsal"
             or not VERSION.fullmatch(str(manifest["version"]))
             or not COMMIT.fullmatch(str(manifest["commit"]))
             or manifest["files"] != files):
         raise ValueError("发行清单、文件身份或范围不匹配")
-    dictionary_scope(release, files)
+    dictionaries = dictionary_scope(release, files)
+    if schema == 2:
+        catalog, _ = dictionaries or ({}, {})
+        release_platforms.verify_components(release, manifest["platform"], manifest["architecture"], files, catalog)
     return manifest
 
 
-def seal(release, version, commit):
+def seal(release, version, commit, *, platform=None):
     release = isolated(release)
     if not VERSION.fullmatch(version) or not COMMIT.fullmatch(commit):
         raise ValueError("发行版本或提交无效")
+    if platform is not None and platform not in release_platforms.ARCHITECTURES:
+        raise ValueError("发行平台无效")
     path = release / MANIFEST
     if path.exists():
         existing = verify(release)
-        if (existing["version"], existing["commit"]) == (version, commit):
+        if (existing["version"], existing["commit"], existing.get("platform")) == (version, commit, platform):
             return existing
         raise ValueError("不可改写已封装清单")
     files = records(release)
-    dictionary_scope(release, files)
+    dictionaries = dictionary_scope(release, files)
     manifest = {"schema_version": 1, "scope": "isolated-rehearsal",
                 "version": version, "commit": commit, "files": files}
+    if platform is not None:
+        architecture = release_platforms.ARCHITECTURES[platform]
+        catalog, _ = dictionaries or ({}, {})
+        release_platforms.verify_components(release, platform, architecture, files, catalog)
+        manifest.update(schema_version=2, platform=platform, architecture=architecture)
     atomic_json(path, manifest)
     return verify(release)
 
@@ -205,11 +220,14 @@ def signature_request(release):
     manifest = verify(release)
     # 签名输入是根清单原始字节。密钥和签名流程由发行方单独维护。
     raw = (release / MANIFEST).read_bytes()
-    return {"schema_version": 1, "purpose": "cloudleaf-release-manifest-v1",
+    schema = manifest["schema_version"]
+    identity = ({"platform": manifest["platform"], "architecture": manifest["architecture"]}
+                if schema == 2 else {})
+    return {"schema_version": schema, "purpose": f"cloudleaf-release-manifest-v{schema}",
             "file": MANIFEST, "signed_input": "raw-manifest-bytes",
             "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
             "version": manifest["version"], "commit": manifest["commit"],
-            "signature_status": "unsigned"}
+            "signature_status": "unsigned", **identity}
 
 
 def managed(root):
@@ -243,13 +261,23 @@ def installation_source(root, release):
 
 
 def check_transition(previous, proposed):
-    if previous is not None and previous["version"] == proposed["version"] and previous != proposed:
+    if previous is None:
+        return
+    if previous["version"] == proposed["version"] and previous != proposed:
         raise ValueError("相同版本不能指向不同构建")
+    active, incoming = previous.get("platform"), proposed.get("platform")
+    if active == incoming:
+        return
+    if active is None and incoming == release_platforms.WINDOWS:
+        if release_platforms.WINDOWS_BINARIES <= {row["path"] for row in previous["files"]}:
+            return
+    raise ValueError("发行包与活动安装的平台不同")
 
 
 def preflight(root, release):
     store = managed(root)
-    proposed = verify(installation_source(store.parent, release))
+    release = installation_source(store.parent, release)
+    proposed = verify(release)
     previous = None
     pointer = store / "current.json"
     assert_plain_path(pointer)
@@ -265,7 +293,7 @@ def preflight(root, release):
         checked_pointer(store, current["current"], verifier=capture_active)
     check_transition(previous, proposed)
     operation = "install" if previous is None else "already-active" if proposed == previous else "upgrade"
-    return {
+    report = {
         "operation": operation,
         "proposed": {key: proposed[key] for key in ("version", "commit", "scope")},
         "active": {key: previous[key] for key in ("version", "commit")} if previous else None,
@@ -275,6 +303,12 @@ def preflight(root, release):
         },
         "signature_status": "unsigned",
     }
+    if platform := proposed.get("platform"):
+        report["proposed"].update(platform=platform, architecture=proposed["architecture"])
+        report["product"] = release_platforms.availability(platform, proposed["files"], read_json(release / DICTIONARY_SCOPE))
+    if previous and previous.get("platform"):
+        report["active"].update(platform=previous["platform"], architecture=previous["architecture"])
+    return report
 
 
 def install(root, release):
@@ -363,6 +397,7 @@ def main():
     seal_cmd.add_argument("release", type=Path)
     seal_cmd.add_argument("version")
     seal_cmd.add_argument("commit")
+    seal_cmd.add_argument("--platform", choices=release_platforms.ARCHITECTURES)
     dictionaries = commands.add_parser("stamp-dictionaries")
     dictionaries.add_argument("release", type=Path)
     dictionaries.add_argument("--base-payload")
@@ -381,7 +416,7 @@ def main():
     settings = cli.parse_args()
     match settings.command:
         case "seal":
-            output = seal(settings.release, settings.version, settings.commit)
+            output = seal(settings.release, settings.version, settings.commit, platform=settings.platform)
         case "stamp-dictionaries":
             output = stamp_dictionaries(settings.release, settings.base_payload)
         case "signature-request":

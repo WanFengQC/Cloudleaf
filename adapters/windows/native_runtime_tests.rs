@@ -205,6 +205,183 @@ fn round40_two_native_hosts_apply_only_at_safe_boundaries_and_retire_receipts() 
     );
 }
 
+#[test]
+fn round41_native_preferences_preserve_composition_while_display_policy_changes() {
+    use cloudleaf_settings::PunctuationPreference;
+    use cloudleaf_types::{InputMode, KeyDisposition};
+    let host = new_host().unwrap();
+    activate(&host);
+    let fixture = Fixture::new(&host);
+    let mut runtime = fixture.runtime(&host);
+    let repo = fixture.preferences();
+    let original = repo.save(&InputPreferences::default()).unwrap();
+    wait(|| {
+        runtime.tick(&host, false);
+        runtime.active_settings_revision() == original.revision
+    });
+    let source = runtime.candidate_presentation().definition_generation;
+    std::fs::write(
+        fixture.settings.join("candidate-definitions.json"),
+        br#"{"version":1,"source":null}"#,
+    )
+    .unwrap();
+    wait(|| {
+        runtime.tick(&host, false);
+        runtime.candidate_presentation().definition_generation != source
+    });
+    text(&host, "nihao");
+    let frame = host.engine.borrow().frame();
+    let changed = repo
+        .save(&InputPreferences {
+            punctuation: PunctuationPreference::Ascii,
+            candidate_annotations: false,
+            candidate_definitions: false,
+            ..original.clone()
+        })
+        .unwrap();
+    wait(|| {
+        runtime.tick(&host, true);
+        let view = runtime.candidate_presentation();
+        !view.annotations && !view.definitions
+    });
+    assert_eq!(host.engine.borrow().frame(), frame);
+    assert_eq!(runtime.active_settings_revision(), original.revision);
+    let prior = host
+        .engine
+        .borrow_mut()
+        .handle(InputEvent::Key(Key::Char(',')))
+        .commit
+        .unwrap();
+    let pending = host
+        .projection
+        .borrow_mut()
+        .handle(InputEvent::Key(Key::Char(',')))
+        .commit
+        .unwrap();
+    assert_eq!(prior, pending);
+    assert!(prior.text.ends_with('，'));
+    runtime.tick(&host, false);
+    assert_eq!(runtime.active_settings_revision(), original.revision);
+    handle(&host, InputEvent::CommitSucceeded { id: prior.id });
+    wait(|| {
+        runtime.tick(&host, false);
+        runtime.active_settings_revision() == changed.revision
+    });
+    assert_eq!(
+        host.engine.borrow().key_disposition(Key::Char(',')),
+        KeyDisposition::PassThrough
+    );
+    text(&host, "nihao");
+    let ascii = host
+        .engine
+        .borrow_mut()
+        .handle(InputEvent::Key(Key::Char(',')))
+        .commit
+        .unwrap();
+    let same = host
+        .projection
+        .borrow_mut()
+        .handle(InputEvent::Key(Key::Char(',')))
+        .commit
+        .unwrap();
+    assert_eq!(ascii, same);
+    assert!(ascii.text.ends_with(','));
+    handle(&host, InputEvent::CommitSucceeded { id: ascii.id });
+    handle(&host, InputEvent::SetMode(InputMode::English));
+    assert_eq!(
+        host.engine.borrow().key_disposition(Key::Char(',')),
+        KeyDisposition::PassThrough
+    );
+    assert_eq!(
+        host.projection.borrow().key_disposition(Key::Char(',')),
+        KeyDisposition::PassThrough
+    );
+    handle(&host, InputEvent::SetMode(InputMode::Chinese));
+    drop(runtime);
+    std::fs::remove_file(fixture.input_file()).unwrap();
+    let mut restarted = fixture.runtime(&host);
+    assert_eq!(restarted.active_settings_revision(), 1);
+    assert_eq!(
+        host.engine.borrow().key_disposition(Key::Char(',')),
+        KeyDisposition::Handle
+    );
+    restarted.tick(&host, false);
+    assert_eq!(
+        host.projection.borrow().key_disposition(Key::Char(',')),
+        KeyDisposition::Handle
+    );
+}
+
+#[test]
+#[ignore = "需要两个固定且已核准的生产词典原件"]
+fn round41_native_recovers_verified_previous_base_after_damaged_cold_start() {
+    use cloudleaf_settings::{
+        DictionaryArtifact, LanguageResourceRepository, ResourceAction, ResourceSlot, ResourceState,
+    };
+    let host = new_host().unwrap();
+    activate(&host);
+    let fixture = Fixture::new(&host);
+    let repo = LanguageResourceRepository::new(fixture.settings.clone());
+    let previous = DictionaryArtifact::new(
+        std::env::var_os("CLOUDLEAF_ROUND29_BASE").unwrap().into(),
+        "03891e9e7540fca778d02fcd5c468825a9c32b96dabb8dac6de54b21b72f1431".into(),
+    )
+    .unwrap();
+    let selected = repo
+        .save(
+            1,
+            ResourceAction::Select(ResourceSlot::Base, previous.clone()),
+        )
+        .unwrap();
+    let replacement = fixture.directory.join("new-base.tsv");
+    std::fs::copy(
+        std::env::var_os("CLOUDLEAF_ROUND29_UNIHAN").unwrap(),
+        &replacement,
+    )
+    .unwrap();
+    let replacement_artifact = DictionaryArtifact::new(
+        replacement.clone(),
+        "1b13b199440c0ca9b59074de9100f58c6a0b847b12a7b986e1b752084ff60f8e".into(),
+    )
+    .unwrap();
+    let desired = repo
+        .save(
+            selected.revision,
+            ResourceAction::Select(ResourceSlot::Base, replacement_artifact),
+        )
+        .unwrap();
+    std::fs::write(&replacement, b"bad resource").unwrap();
+
+    let mut runtime = fixture.runtime(&host);
+    assert_eq!(
+        runtime.resources.receipt().state,
+        ResourceState::StartupFallback
+    );
+    wait(|| {
+        runtime.tick(&host, false);
+        runtime.resources.receipt().state == ResourceState::Recovered
+    });
+    let receipt = runtime.resources.receipt();
+    assert_eq!(receipt.desired_revision, desired.revision);
+    assert_ne!(receipt.active_revision, desired.revision);
+    assert_eq!(receipt.active.base.runtime_sha256, previous.sha256());
+    assert!(receipt.active.supplement.is_none());
+    assert!(receipt.error.as_deref().unwrap().contains("校验失败"));
+    assert_eq!(repo.load().unwrap(), desired);
+    for engine in [&host.engine, &host.projection] {
+        assert_eq!(
+            engine
+                .borrow()
+                .search_resources()
+                .unwrap()
+                .0
+                .entries()
+                .len(),
+            123_544
+        );
+    }
+}
+
 fn update_dictionary(
     test: &Fixture,
     change: impl FnOnce(&mut cloudleaf_user::UserDictionary),
@@ -523,7 +700,8 @@ fn round40_native_approved_dictionary_and_opt_in_supplement_reach_active_frame()
     wait(|| {
         runtime.tick(&host, false);
         let receipt = runtime.resources.receipt();
-        receipt.desired_revision == enabled.revision && receipt.state == ResourceState::Rejected
+        receipt.desired_revision == enabled.revision
+            && receipt.state == ResourceState::ReloadRequired
     });
     let receipt = runtime.resources.receipt();
     assert_eq!(receipt.active_revision, selected.revision);

@@ -29,10 +29,12 @@ impl Output {
     }
 }
 
-pub(crate) fn body_and_punctuation(raw: &str) -> (&str, Option<char>) {
+pub(crate) fn body_and_punctuation(
+    raw: &str,
+    mode: crate::PunctuationMode,
+) -> (&str, Option<char>) {
     let mark = match raw.as_bytes().last() {
-        Some(b'.') => '。',
-        Some(b':') => '：',
+        Some(mark @ (b'.' | b':')) => mode.output(char::from(*mark)),
         _ => return (raw, None),
     };
     let body = &raw[..raw.len() - 1];
@@ -41,7 +43,7 @@ pub(crate) fn body_and_punctuation(raw: &str) -> (&str, Option<char>) {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')
     {
-        (body, Some(mark))
+        (body, mark)
     } else {
         (raw, None)
     }

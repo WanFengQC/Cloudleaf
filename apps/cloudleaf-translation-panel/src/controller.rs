@@ -79,7 +79,7 @@ impl PanelController {
         dictionary: Option<PathBuf>,
         store: Arc<dyn CredentialStore>,
     ) -> std::io::Result<Self> {
-        Self::with_host(directory, dictionary, store, None)
+        Self::with_host(directory, dictionary, store, None, None)
     }
 
     pub fn for_native_host(
@@ -87,7 +87,17 @@ impl PanelController {
         store: Arc<dyn CredentialStore>,
         worker_neighbor: PathBuf,
     ) -> std::io::Result<Self> {
-        Self::with_host(directory, None, store, Some(worker_neighbor))
+        Self::with_host(directory, None, store, Some(worker_neighbor), None)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn for_offline_native_host(
+        directory: PathBuf,
+        store: Arc<dyn CredentialStore>,
+        worker_neighbor: PathBuf,
+        initial: Settings,
+    ) -> std::io::Result<Self> {
+        Self::with_host(directory, None, store, Some(worker_neighbor), Some(initial))
     }
 
     fn with_host(
@@ -95,11 +105,12 @@ impl PanelController {
         dictionary: Option<PathBuf>,
         store: Arc<dyn CredentialStore>,
         worker_neighbor: Option<PathBuf>,
+        initial: Option<Settings>,
     ) -> std::io::Result<Self> {
         let setup = SetupHandle::start(directory, store, worker_neighbor)?;
         let sender = setup.sender.as_ref().expect("新建通道");
         sender
-            .try_send(SetupCommand::Load(dictionary))
+            .try_send(SetupCommand::Load(dictionary, initial))
             .and_then(|()| sender.try_send(SetupCommand::ReadInput))
             .map_err(|_| std::io::Error::other("settings worker unavailable"))?;
         let settings = Settings::default();

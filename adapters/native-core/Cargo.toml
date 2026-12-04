@@ -12,7 +12,14 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 cloudleaf-dictionary.workspace = true
 cloudleaf-input.workspace = true
+cloudleaf-settings.workspace = true
 cloudleaf-types.workspace = true
+cloudleaf-user.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+cloudleaf-translation-ipc.workspace = true
+libc = "=0.2.191"
+serde = "=1.0.228"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

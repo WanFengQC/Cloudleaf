@@ -1,7 +1,7 @@
 use crate::{read_bounded, write_atomic};
 use cloudleaf_input::{
     CorrectionConfig, DoublePinyinLayout, FuzzyDirection, FuzzyPair, FuzzyRule, InputConfig,
-    MAX_CANDIDATES, PinyinScheme, SchemeConfig,
+    MAX_CANDIDATES, PinyinScheme, PunctuationMode, SchemeConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -20,6 +20,35 @@ pub enum InputScheme {
     Full,
     Abbreviated,
     Xiaohe,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PunctuationPreference {
+    #[default]
+    Chinese,
+    Ascii,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranslationShortcuts {
+    pub candidate: Option<char>,
+    pub selection: Option<char>,
+}
+
+impl TranslationShortcuts {
+    fn valid(self) -> bool {
+        [self.candidate, self.selection]
+            .into_iter()
+            .flatten()
+            .all(|letter| letter.is_ascii_uppercase())
+            && (self.candidate.is_none() || self.candidate != self.selection)
+    }
+}
+
+const fn enabled() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +98,14 @@ pub struct InputPreferences {
     pub mixed_input: bool,
     pub page_size: usize,
     pub max_candidates: usize,
+    #[serde(default)]
+    pub punctuation: PunctuationPreference,
+    #[serde(default = "enabled")]
+    pub candidate_annotations: bool,
+    #[serde(default = "enabled")]
+    pub candidate_definitions: bool,
+    #[serde(default)]
+    pub translation_shortcuts: TranslationShortcuts,
 }
 
 impl Default for InputPreferences {
@@ -83,6 +120,10 @@ impl Default for InputPreferences {
             mixed_input: false,
             page_size: core.page_size,
             max_candidates: core.max_candidates,
+            punctuation: PunctuationPreference::default(),
+            candidate_annotations: true,
+            candidate_definitions: true,
+            translation_shortcuts: TranslationShortcuts::default(),
         }
     }
 }
@@ -96,6 +137,7 @@ impl InputPreferences {
             || !(1..=9).contains(&self.page_size)
             || !(1..=MAX_CANDIDATES).contains(&self.max_candidates)
             || self.page_size > self.max_candidates
+            || !self.translation_shortcuts.valid()
         {
             return Err(InputSettingsError::InvalidConfig);
         }
@@ -108,6 +150,13 @@ impl InputPreferences {
         InputConfig {
             page_size: self.page_size,
             max_candidates: self.max_candidates,
+        }
+    }
+
+    pub const fn punctuation_mode(&self) -> PunctuationMode {
+        match self.punctuation {
+            PunctuationPreference::Chinese => PunctuationMode::Chinese,
+            PunctuationPreference::Ascii => PunctuationMode::Ascii,
         }
     }
 

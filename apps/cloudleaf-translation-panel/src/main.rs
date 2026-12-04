@@ -52,7 +52,43 @@ fn main() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn main() -> std::process::ExitCode {
+    use cloudleaf_translation_panel::{native_definition_broker, native_translation_broker};
+    use std::path::PathBuf;
+    let mut args = std::env::args_os().skip(1);
+    match args
+        .next()
+        .and_then(|arg| arg.into_string().ok())
+        .as_deref()
+    {
+        Some("--native-broker") if args.next().is_none() => {
+            std::process::exit(native_translation_broker::run());
+        }
+        Some("--native-definition") => {
+            let Some(directory) = args
+                .next()
+                .map(PathBuf::from)
+                .filter(|_| args.next().is_none())
+            else {
+                return std::process::ExitCode::from(2);
+            };
+            let result = native_definition_broker::run(
+                &directory,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            );
+            if result.is_ok() {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::from(2)
+            }
+        }
+        _ => std::process::ExitCode::from(2),
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn main() {
     eprintln!("当前平台不支持 Windows 翻译面板；跨平台翻译核心仍可独立使用");
     std::process::exit(2);

@@ -18,7 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub(crate) enum SetupCommand {
-    Load(Option<PathBuf>),
+    Load(Option<PathBuf>, Option<Settings>),
     Apply(Settings),
     ReadInput,
     SaveInput(InputPreferences),
@@ -85,15 +85,18 @@ impl SetupHandle {
                 let mut definitions = DictionaryCache::default();
                 while let Ok(command) = commands.recv() {
                     let event = match command {
-                        SetupCommand::Load(dictionary) => {
-                            let loaded = repository.load();
-                            let (mut settings, notice) = match loaded {
-                                Ok(value) => (value.settings, value.notice.unwrap_or_default()),
-                                Err(_) => (
-                                    Settings::default(),
-                                    "设置读取失败，已使用离线默认值；原文件未修改".into(),
-                                ),
-                            };
+                        SetupCommand::Load(dictionary, initial) => {
+                            // 离线原生入口只使用已核验的主配置，不能异步改用备用提供者。
+                            let (mut settings, notice) = initial.map_or_else(
+                                || match repository.load() {
+                                    Ok(value) => (value.settings, value.notice.unwrap_or_default()),
+                                    Err(_) => (
+                                        Settings::default(),
+                                        "设置读取失败，已使用离线默认值；原文件未修改".into(),
+                                    ),
+                                },
+                                |settings| (settings, String::new()),
+                            );
                             if dictionary.is_some() {
                                 settings.dictionary_path = dictionary;
                             }

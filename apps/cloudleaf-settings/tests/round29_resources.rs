@@ -87,7 +87,7 @@ fn slots_reject_cross_role_and_missing_registered_artifacts() {
             original.revision,
             ResourceAction::Select(ResourceSlot::Base, base)
         ),
-        Err(ResourceError::Io)
+        Err(ResourceError::MissingResource)
     );
     assert_eq!(
         repo.save(

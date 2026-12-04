@@ -16,6 +16,8 @@ struct ManagerState {
     thread_advise: Cell<u32>,
     thread_unadvise: Cell<u32>,
     drops: Cell<u32>,
+    reserved: RefCell<Vec<(GUID, TF_PRESERVEDKEY)>>,
+    conflicting_key: Cell<Option<u32>>,
 }
 #[implement(ITfThreadMgr, ITfKeystrokeMgr, ITfSource, Agile = false)]
 struct ReviewManager {
@@ -139,14 +141,25 @@ impl ITfKeystrokeMgr_Impl for ReviewManager_Impl {
         pchdesc: &windows_core::PCWSTR,
         cchdesc: u32,
     ) -> windows_core::Result<()> {
-        Err(Error::from_hresult(E_NOTIMPL))
+        assert_eq!(tid, 77);
+        let (guid, key) = unsafe { (*rguid, *prekey) };
+        if self.state.conflicting_key.get() == Some(key.uVKey) {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        self.state.reserved.borrow_mut().push((guid, key));
+        Ok(())
     }
     fn UnpreserveKey(
         &self,
         rguid: *const windows_core::GUID,
         pprekey: *const TF_PRESERVEDKEY,
     ) -> windows_core::Result<()> {
-        Err(Error::from_hresult(E_NOTIMPL))
+        let (guid, key) = unsafe { (*rguid, *pprekey) };
+        let mut reserved = self.state.reserved.borrow_mut();
+        let previous = reserved.len();
+        reserved.retain(|pair| *pair != (guid, key));
+        assert_eq!(reserved.len() + 1, previous);
+        Ok(())
     }
     fn SetPreservedKeyDescription(
         &self,
@@ -213,7 +226,6 @@ fn processor() -> (ITfTextInputProcessor, std::rc::Weak<Host>) {
             host,
             cookie: Cell::new(None),
             translation_menu: RefCell::new(None),
-            translation_keys: RefCell::new(None),
         }
         .into(),
         weak,
@@ -330,6 +342,58 @@ fn lifecycle_review_repeated_activate_deactivate_releases_manager_and_sinks() {
     wait_for_native_workers_and_windows();
     assert_eq!(OBJECTS.load(Ordering::Acquire), baseline);
     assert_eq!(DllCanUnloadNow(), S_OK);
+}
+
+#[test]
+fn round41_com_shortcuts_apply_explicitly_reject_conflicts_and_revoke_on_deactivate() {
+    use cloudleaf_settings::TranslationShortcuts;
+    let (service, weak) = processor();
+    let state = Rc::new(ManagerState::default());
+    let mgr = manager(&state);
+    unsafe { service.Activate(&mgr, 77) }.unwrap();
+    assert!(state.reserved.borrow().is_empty());
+    let host = weak.upgrade().unwrap();
+    state.conflicting_key.set(Some(u32::from('Q')));
+    host.update_native_shortcuts(TranslationShortcuts {
+        candidate: Some('Q'),
+        selection: Some('W'),
+    });
+    let old = state.reserved.borrow()[0];
+    assert_eq!(old.1.uVKey, u32::from('W'));
+    assert_eq!(state.reserved.borrow().len(), 1);
+    assert!(host.native_shortcut_notice().is_some());
+    assert!(matches!(
+        host.native_shortcuts
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .command(old.0),
+        Some(native_translation::Command::Selection)
+    ));
+    host.update_native_shortcuts(TranslationShortcuts {
+        candidate: Some('E'),
+        selection: None,
+    });
+    assert!(
+        host.native_shortcuts
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .command(old.0)
+            .is_none()
+    );
+    assert_eq!(state.reserved.borrow().len(), 1);
+    assert_eq!(state.reserved.borrow()[0].1.uVKey, u32::from('E'));
+    assert!(host.native_shortcut_notice().is_none());
+    host.update_native_shortcuts(TranslationShortcuts::default());
+    assert!(state.reserved.borrow().is_empty());
+    host.update_native_shortcuts(TranslationShortcuts {
+        candidate: Some('E'),
+        selection: Some('W'),
+    });
+    assert_eq!(state.reserved.borrow().len(), 2);
+    unsafe { service.Deactivate() }.unwrap();
+    assert!(state.reserved.borrow().is_empty());
 }
 
 #[test]

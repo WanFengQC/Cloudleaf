@@ -364,6 +364,9 @@ impl IAccessible_Impl for Object_Impl {
                 Ok(BSTR::from(format!("第 {current} 页，共 {total} 页")))
             }
             Row::Candidate(local) => {
+                if !view.presentation.get().annotations {
+                    return Ok(BSTR::new());
+                }
                 let frame = view.frame.borrow();
                 let candidate = &frame.candidates[frame.page_start + local];
                 let source = format!("来源：{}", candidate.source);

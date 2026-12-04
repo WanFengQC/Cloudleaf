@@ -289,7 +289,7 @@ impl SettingsRepository {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     pub(crate) fn load_primary(&self) -> Result<Settings, SettingsError> {
         let bytes = read_bounded(&self.directory.join("settings.json"), MAX_SETTINGS_BYTES)
             .map_err(|_| SettingsError::Io)?;

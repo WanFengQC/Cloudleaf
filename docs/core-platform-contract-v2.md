@@ -11,3 +11,5 @@
 只读判定必须与同状态下handle结果的handled/error语义一致；pending/失败普通按键Blocked，Escape可取消。长度/控制字符错误不能因预判而丢失原始事件。状态改变发生在执行阶段，旧预判不是永久接管许可。
 
 共享类型不含HWND/COM指针，不读文件或网络。平台线程、edit session、原生键序号、事件队列及安装属于A。B的新候选图/模型和C的数据格式不改变此契约；CL-010前的引擎接入另经review。
+
+Round 41 扩展 Linux/macOS 的原生 C ABI。生产会话采用后台读取的共享 Rust 设置、词库与用户层。提交资格单次消费，按文档、焦点、输入帧及资源绑定。Fcitx5 和 InputMethodKit 的框架调用仍按 Unknown 保全，未交付才可显式恢复原文。ABI 版本、文本所有权、回退与验证见 [Round 41 设计](reports/round-41/design.md)。

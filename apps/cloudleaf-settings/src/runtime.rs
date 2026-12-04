@@ -82,6 +82,8 @@ struct Mailboxes {
     stop: AtomicBool,
     incoming: Mutex<Option<SettingsUpdate>>,
     outgoing: Mutex<Option<RuntimeSettingsReceipt>>,
+    #[cfg(windows)]
+    definition_source_generation: AtomicU64,
 }
 
 pub struct RuntimeSettingsWatch {
@@ -144,6 +146,13 @@ impl RuntimeSettingsWatch {
 
     pub fn poll(&self) -> Option<SettingsUpdate> {
         self.mailboxes.incoming.try_lock().ok()?.take()
+    }
+
+    #[cfg(windows)]
+    pub fn definition_source_generation(&self) -> u64 {
+        self.mailboxes
+            .definition_source_generation
+            .load(Ordering::Acquire)
     }
 
     /// 忙时由宿主保留回执并在下次轮询重试，窗口线程无需等待后台。
@@ -210,11 +219,25 @@ fn watch(
         mailboxes.stop.load(Ordering::Acquire) || owner_exited.as_ref().is_some_and(|check| check())
     };
     let path = directory.join(RECEIPTS).join(format!("{host_id}.json"));
+    #[cfg(windows)]
+    let definition_source = directory.join("candidate-definitions.json");
+    #[cfg(windows)]
+    let mut last_definition_source = None;
     let repository = InputPreferencesRepository::new(directory);
     let mut last_seen = None;
     let mut receipt = None::<RuntimeSettingsReceipt>;
     let mut last_written = None::<Instant>;
     while !stopped() {
+        #[cfg(windows)]
+        {
+            let source = read_bounded(&definition_source, 32 * 1024).ok();
+            if last_definition_source != source {
+                last_definition_source = source;
+                mailboxes
+                    .definition_source_generation
+                    .fetch_add(1, Ordering::Release);
+            }
+        }
         let current = repository.load();
         if last_seen.as_ref() != Some(&current) {
             *mailboxes.incoming.lock().expect("输入设置邮箱被污染") = Some(current.clone());

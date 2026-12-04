@@ -117,6 +117,24 @@ impl Runtime {
         self.active.revision
     }
 
+    pub(in crate::native::session) fn candidate_presentation(
+        &self,
+    ) -> super::CandidatePresentation {
+        // 关闭说明不能因为当前候选组合需要保留而延后。
+        let settings = self.pending.as_ref().unwrap_or(&self.active);
+        super::CandidatePresentation {
+            annotations: settings.candidate_annotations,
+            definitions: settings.candidate_definitions,
+            definition_generation: self.watch.definition_source_generation(),
+        }
+    }
+
+    pub(in crate::native::session) fn translation_shortcuts(
+        &self,
+    ) -> cloudleaf_settings::TranslationShortcuts {
+        self.active.translation_shortcuts
+    }
+
     pub(in crate::native::session) fn tick_host(
         &mut self,
         host: &Host,
@@ -216,10 +234,20 @@ pub(in crate::native::session) fn apply_host(
     let config = preferences.input_config();
     let scheme = preferences.scheme_config();
     let actual_update = actual
-        .prepare_idle_preferences(config, scheme.clone(), preferences.mixed_input)
+        .prepare_idle_preferences_with_punctuation(
+            config,
+            scheme.clone(),
+            preferences.mixed_input,
+            preferences.punctuation_mode(),
+        )
         .map_err(|_| Reason::IncompatibleHost)?;
     let projected_update = projected
-        .prepare_idle_preferences(config, scheme, preferences.mixed_input)
+        .prepare_idle_preferences_with_punctuation(
+            config,
+            scheme,
+            preferences.mixed_input,
+            preferences.punctuation_mode(),
+        )
         .map_err(|_| Reason::IncompatibleHost)?;
     before_apply(preferences.revision);
     actual_update.apply();

@@ -75,7 +75,6 @@ impl IClassFactory_Impl for Factory_Impl {
                 host,
                 cookie: Cell::new(None),
                 translation_menu: RefCell::new(None),
-                translation_keys: RefCell::new(None),
             }
             .into();
             // 安全：iid/out 是有效 COM 参数，query 增加返回接口引用计数。
@@ -151,7 +150,6 @@ struct Service {
     host: Shared,
     cookie: Cell<Option<u32>>,
     translation_menu: RefCell<Option<translation_menu::Registration>>,
-    translation_keys: RefCell<Option<translation_menu::Shortcuts>>,
 }
 impl ITfTextInputProcessor_Impl for Service_Impl {
     fn Activate(&self, manager: Ref<ITfThreadMgr>, client: u32) -> Result<()> {
@@ -216,8 +214,9 @@ impl ITfTextInputProcessor_Impl for Service_Impl {
             self.host.start_native_runtime();
             self.translation_menu
                 .replace(translation_menu::Registration::attach(&manager, &self.host).ok());
-            self.translation_keys
-                .replace(translation_menu::Shortcuts::attach(&manager, client).ok());
+            self.host
+                .native_shortcuts
+                .replace(translation_menu::Shortcuts::attach(&manager).ok());
             Ok(())
         })
     }
@@ -225,7 +224,7 @@ impl ITfTextInputProcessor_Impl for Service_Impl {
         boundary(|| {
             self.host.check()?;
             let menu = self.translation_menu.borrow_mut().take();
-            let shortcuts = self.translation_keys.borrow_mut().take();
+            let shortcuts = self.host.native_shortcuts.borrow_mut().take();
             drop(menu);
             drop(shortcuts);
             let mut cleanup = self.host.invalidate();
@@ -317,7 +316,8 @@ impl ITfKeyEventSink_Impl for Service_Impl {
             }
             // 安全：TSF 按契约传入本次调用有效的 GUID；只有成功登记的快捷键才可接管。
             let command = self
-                .translation_keys
+                .host
+                .native_shortcuts
                 .borrow()
                 .as_ref()
                 .and_then(|keys| keys.command(unsafe { guid.read() }));

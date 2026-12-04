@@ -3,8 +3,9 @@ use super::{Host, InputFrame, LocalHost, budget, user_worker};
 use crate::native::owner_cleanup::OwnerThreadProof;
 use cloudleaf_input::{LanguageSnapshot, SearchCapacityBounds, SearchSnapshot};
 use cloudleaf_settings::{
-    LanguageResourceIdentity, LanguageResourceManager, LanguageResourceRepository,
-    PreparedLanguageResources, ResourceReceipt, ResourceState,
+    LanguageResourceConfig, LanguageResourceIdentity, LanguageResourceManager,
+    LanguageResourceRepository, PreparedLanguageResources, ResourceAdmission, ResourceReceipt,
+    ResourceState,
 };
 use std::{
     io,
@@ -80,13 +81,22 @@ impl CachedIndex {
 
 enum Update {
     Preparing(u64),
-    Ready(u64, Result<CheckedResources, String>),
+    Ready(
+        u64,
+        Result<(CheckedResources, Option<String>), PrepareFailure>,
+    ),
     Invalid(String),
+}
+
+enum PrepareFailure {
+    Unavailable(String),
+    ReloadRequired(String),
 }
 
 #[derive(Default)]
 struct Exchange {
     stopped: AtomicBool,
+    production_active: AtomicBool,
     incoming: Mutex<Option<Update>>,
     outgoing: Mutex<Option<ResourceReceipt>>,
     retired: Mutex<Vec<Retired>>,
@@ -106,6 +116,7 @@ pub(in crate::native::session) struct Runtime {
     pub(in crate::native::session) pending: Option<(u64, PreparedLanguageResources)>,
     pending_reservation: Option<Reservation>,
     active_reservation: Option<Reservation>,
+    pending_recovery: Option<String>,
 }
 
 impl Runtime {
@@ -138,6 +149,10 @@ impl Runtime {
         let active = LanguageResourceIdentity::startup(&base, language.as_deref());
         let configuration_directory = user_directory.as_ref().map(|_| directory.clone());
         let exchange = Arc::new(Exchange::default());
+        let unregistered = active.base.admission == ResourceAdmission::StartupUnregistered;
+        exchange
+            .production_active
+            .store(!unregistered, Ordering::Release);
         let background = exchange.clone();
         let initial = (base.clone(), language.clone());
         let worker_host = host_id.clone();
@@ -160,7 +175,11 @@ impl Runtime {
                 active,
                 user_generation: None,
                 user_error: None,
-                state: ResourceState::Applied,
+                state: if native && unregistered {
+                    ResourceState::StartupFallback
+                } else {
+                    ResourceState::Applied
+                },
                 error: None,
             },
             bound,
@@ -171,6 +190,7 @@ impl Runtime {
             pending: None,
             pending_reservation: None,
             active_reservation: None,
+            pending_recovery: None,
         })
     }
 
@@ -203,12 +223,15 @@ impl Runtime {
                 self.retire_pending();
                 self.receipt.desired_revision = revision;
                 match result {
-                    Ok((next, reservation)) if revision > self.receipt.active_revision => {
+                    Ok(((next, reservation), recovery))
+                        if revision > self.receipt.active_revision =>
+                    {
                         self.pending_reservation = reservation;
+                        self.pending_recovery = recovery;
                         self.pending = Some((revision, *next));
                         self.state(ResourceState::Prepared, None);
                     }
-                    Ok((next, reservation)) => {
+                    Ok(((next, reservation), _)) => {
                         let next = *next;
                         let same = next.snapshot.version() == self.current.0.version();
                         self.retire
@@ -219,7 +242,10 @@ impl Runtime {
                             self.reject("词典配置修订过期或同修订内容不同，保留原快照".into());
                         }
                     }
-                    Err(error) => self.reject(error),
+                    Err(PrepareFailure::Unavailable(error)) => self.reject(error),
+                    Err(PrepareFailure::ReloadRequired(error)) => {
+                        self.state(ResourceState::ReloadRequired, Some(error))
+                    }
                 }
             }
             Some(Update::Invalid(error)) => self.reject(error),
@@ -250,9 +276,25 @@ impl Runtime {
         );
         self.retire.push((old, user, previous));
         self.receipt.active = next.identity;
-        self.receipt.active_revision = revision;
+        let unregistered =
+            self.receipt.active.base.admission == ResourceAdmission::StartupUnregistered;
+        self.exchange
+            .production_active
+            .store(!unregistered, Ordering::Release);
         self.receipt.generation += 1;
-        self.state(ResourceState::Applied, None);
+        if let Some(error) = self.pending_recovery.take() {
+            self.state(ResourceState::Recovered, Some(error));
+        } else {
+            self.receipt.active_revision = revision;
+            if unregistered && self.owner_heartbeat.is_some() {
+                self.state(
+                    ResourceState::StartupFallback,
+                    Some("未配置获准的基础词库".into()),
+                );
+            } else {
+                self.state(ResourceState::Applied, None);
+            }
+        }
     }
 
     pub(in crate::native::session) fn active_reservation(&self) -> Option<Reservation> {
@@ -333,6 +375,7 @@ impl Runtime {
     }
 
     fn retire_pending(&mut self) {
+        self.pending_recovery = None;
         if let Some((_, next)) = self.pending.take() {
             let previous = self.pending_reservation.take();
             self.retire
@@ -379,7 +422,17 @@ fn watch(
                 Ok(config) => {
                     *exchange.incoming.lock().expect("词典邮箱不可用") =
                         Some(Update::Preparing(config.revision));
-                    let prepared = prepare_resources(&config, &startup, native, &stopped);
+                    let prepared = match prepare_resources(&config, &startup, native, &stopped) {
+                        Ok(ready) => Ok((ready, None)),
+                        Err(PrepareFailure::Unavailable(error))
+                            if native && !exchange.production_active.load(Ordering::Acquire) =>
+                        {
+                            recover_cold_base(&config, &startup, &stopped)
+                                .map(|ready| (ready, Some(error.clone())))
+                                .ok_or(PrepareFailure::Unavailable(error))
+                        }
+                        Err(error) => Err(error),
+                    };
                     // 后台构建期间新配置可能已提交。过期快照不会进入宿主。
                     if repo.load().map_err(|error| error.to_string()).as_ref() != Ok(&config) {
                         previous = None;
@@ -413,15 +466,15 @@ fn watch(
 }
 
 fn prepare_resources(
-    config: &cloudleaf_settings::LanguageResourceConfig,
+    config: &LanguageResourceConfig,
     startup: &Resources,
     native: bool,
     stopped: &impl Fn() -> bool,
-) -> Result<CheckedResources, String> {
+) -> Result<CheckedResources, PrepareFailure> {
     // 生产宿主可同时存在多份，串行大型构建，并在发布前按实际驻留占用预算。
     let mut cache = native.then(|| NATIVE_PREPARATION.lock().unwrap_or_else(|e| e.into_inner()));
     if stopped() {
-        return Err("后台宿主已停止".into());
+        return Err(PrepareFailure::Unavailable("后台宿主已停止".into()));
     }
     let key = native.then(|| IndexKey::new(config, startup));
     if let (Some(cache), Some(key)) = (&mut cache, &key) {
@@ -435,13 +488,13 @@ fn prepare_resources(
         {
             LanguageResourceManager
                 .verify_configured_sources(config)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| PrepareFailure::Unavailable(error.to_string()))?;
             return Ok(hit);
         }
     }
     let prepared = LanguageResourceManager
         .prepare(config, &startup.0, startup.1.as_ref())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| PrepareFailure::Unavailable(error.to_string()))?;
     let reservation = if native && !Arc::ptr_eq(&prepared.snapshot, &startup.0) {
         let bytes = prepared.snapshot.estimated_bytes()
             + prepared
@@ -449,10 +502,10 @@ fn prepare_resources(
                 .as_ref()
                 .map_or(0, |model| model.estimated_bytes());
         Some(Arc::new(
-            budget::reserve_batch(1, bytes).ok_or_else(|| format!(
-                "活跃宿主词典超过本模块共享预算（快照 {} 字节，已占用 {} 字节，上限 {} 字节），保留原快照",
+            budget::reserve_batch(1, bytes).ok_or_else(|| PrepareFailure::ReloadRequired(format!(
+                "活跃宿主词典超过本模块共享预算（快照 {} 字节，已占用 {} 字节，上限 {} 字节）。请先收尾输入并关闭仍占用旧词库的应用，重开宿主后核对活动回执",
                 bytes, budget::usage().fixed_bytes, budget::limits().fixed_bytes
-            ))?,
+            )))?,
         ))
     } else {
         None
@@ -467,6 +520,23 @@ fn prepare_resources(
         });
     }
     Ok((Box::new(prepared), reservation))
+}
+
+fn recover_cold_base(
+    config: &LanguageResourceConfig,
+    startup: &Resources,
+    stopped: &impl Fn() -> bool,
+) -> Option<CheckedResources> {
+    if config.supplement_enabled && config.base.is_some() {
+        let without_supplement = LanguageResourceConfig {
+            supplement_enabled: false,
+            ..config.clone()
+        };
+        if let Ok(ready) = prepare_resources(&without_supplement, startup, true, stopped) {
+            return Some(ready);
+        }
+    }
+    prepare_resources(&config.previous_verified_base()?, startup, true, stopped).ok()
 }
 
 pub(in crate::native::session) fn idle(local: &LocalHost) -> bool {

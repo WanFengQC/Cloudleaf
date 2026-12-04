@@ -1022,9 +1022,10 @@ impl SentenceBackend {
         raw: &str,
         revision: u64,
         frame_limit: usize,
+        punctuation: crate::PunctuationMode,
     ) -> mixed::Output {
         self.clear_prefix_cache();
-        let (input, punctuation) = mixed::body_and_punctuation(raw);
+        let (input, punctuation) = mixed::body_and_punctuation(raw, punctuation);
         if mixed::protected(raw) {
             return mixed::Output::literal(raw, None);
         }

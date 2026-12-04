@@ -308,6 +308,42 @@ fn punctuation_confirmation_and_explicit_preview_keep_distinct_literal_choices()
 }
 
 #[test]
+fn round41_ascii_punctuation_keeps_mixed_literal_protection_and_chinese_candidate() {
+    use cloudleaf_input::PunctuationMode;
+    let mut engine = enabled();
+    engine
+        .prepare_idle_preferences_with_punctuation(
+            InputConfig {
+                max_candidates: config().output_k,
+                ..InputConfig::default()
+            },
+            SchemeConfig::default(),
+            true,
+            PunctuationMode::Ascii,
+        )
+        .unwrap()
+        .apply();
+    assert_eq!(
+        engine.key_disposition(Key::Char('.')),
+        KeyDisposition::PassThrough
+    );
+    assert!(!engine.handle(InputEvent::Key(Key::Char('.'))).handled);
+
+    for (raw, expected) in [
+        ("nihao.", "你好."),
+        ("3.14", "3.14"),
+        ("me@example.com", "me@example.com"),
+        ("https://example.com/a", "https://example.com/a"),
+        ("C:\\src\\r41.rs", "C:\\src\\r41.rs"),
+    ] {
+        type_raw(&mut engine, raw);
+        let result = key(&mut engine, Key::Enter).commit.unwrap();
+        assert_eq!(result.text, expected);
+        engine.handle(InputEvent::CommitSucceeded { id: result.id });
+    }
+}
+
+#[test]
 fn maximum_ascii_composition_never_truncates_the_literal() {
     let mut engine = enabled();
     let original = format!("A_{}", "z".repeat(62));

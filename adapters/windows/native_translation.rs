@@ -240,7 +240,7 @@ impl Host {
                 capture.original.clone(),
             ),
         }?;
-        let window = window::Preview::create(Rc::downgrade(self), neighbor)?;
+        let window = window::Preview::create(Rc::downgrade(self), neighbor, capture.direction())?;
         if !capture.current(self) {
             window.close();
             return Err(stale());
@@ -430,7 +430,9 @@ impl Host {
                 active.notice = Some(match outcome {
                     CommitOutcome::Applied => "译文已写入一次",
                     CommitOutcome::NotApplied => "未写入；原文与译文已保留，可明确重试或取消",
-                    CommitOutcome::Unknown => "写入结果未知，请核对文档。云笺不会自动重试",
+                    CommitOutcome::Unknown => {
+                        "写入结果未知。请先在原文档核对；如有需要，可复制译文后手动处理"
+                    }
                 });
             }
         }

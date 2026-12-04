@@ -3,14 +3,14 @@ use super::{
     Host, Shared, budget,
     isolated_input::{resources, settings, user_worker},
 };
-use cloudleaf_input::{InputConfig, SearchSnapshot, SelectionEvidence};
+use cloudleaf_input::{InputConfig, SelectionEvidence};
+use cloudleaf_settings::startup_snapshot;
 use cloudleaf_user::{SelectionEvent, SelectionOrigin};
 use std::{
     cell::Cell,
-    fmt::Write,
     os::windows::io::AsRawHandle,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -21,53 +21,16 @@ use windows::Win32::{
 };
 use windows_core::{Error, Result};
 
-static STARTUP: OnceLock<Arc<SearchSnapshot>> = OnceLock::new();
 type Retired = (JoinHandle<()>, Arc<budget::Reservation>);
 static RETIRED: Mutex<Vec<Retired>> = Mutex::new(Vec::new());
 
 pub(in crate::native) fn new_host() -> Result<Shared> {
     Host::with_search(
         Arc::clone(startup_snapshot()),
-        cloudleaf_search::Config {
-            method: cloudleaf_search::Method::PositionDag,
-            ranker: cloudleaf_search::Ranker::Structural,
-            output_k: cloudleaf_input::MAX_CANDIDATES,
-            context_pool: cloudleaf_input::MAX_CANDIDATES,
-            max_input_bytes: 64,
-            max_letters: 64,
-            ..cloudleaf_search::Config::default()
-        },
+        cloudleaf_settings::product_search_config(),
         InputConfig::default(),
         true,
     )
-}
-
-fn startup_snapshot() -> &'static Arc<SearchSnapshot> {
-    STARTUP.get_or_init(|| {
-        let prototype = cloudleaf_dictionary::PROTOTYPE_TSV;
-        let mut tsv = String::from(
-            "# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\n",
-        );
-        // 使用已有捆绑原型的词频，标明其手工性质。生产词库通过后台校验替换。
-        for row in prototype.lines().skip(2) {
-            let fields: Vec<_> = row.split('\t').collect();
-            let [id, pinyin, text, frequency, annotation, source] = fields.as_slice() else {
-                unreachable!("嵌入的原型词条格式变更需要复核");
-            };
-            writeln!(
-                tsv,
-                "{id}\t{pinyin}\t{text}\t{frequency}\tmanual\t{annotation}\t{source}\t{id}\tMIT"
-            )
-            .expect("写入内存字符串");
-        }
-        Arc::new(
-            SearchSnapshot::from_verified_tsv(
-                &tsv,
-                "1bd4e4fcdd0930041bde7a9fb6cfdafe2a3809a45e48fc0c8468e23c2e1c57de",
-            )
-            .expect("嵌入的原型词条身份已经核对"),
-        )
-    })
 }
 
 pub(super) fn settings_directory() -> Result<PathBuf> {
@@ -141,20 +104,20 @@ impl Runtime {
                 return Err(Error::new(E_FAIL, "旧输入事务尚未完成，暂不启动新资源服务"));
             }
             host.native_snapshot_reservation.replace([None, None]);
-            if settings::apply_host(
-                host,
-                &cloudleaf_settings::InputPreferences::default(),
-                |_| {},
-            )
-            .ok()
-            .flatten()
-            .is_none()
-            {
-                return Err(Error::new(
-                    E_FAIL,
-                    "旧输入设置尚未完成恢复，暂不启动新资源服务",
-                ));
-            }
+        }
+        if settings::apply_host(
+            host,
+            &cloudleaf_settings::InputPreferences::default(),
+            |_| {},
+        )
+        .ok()
+        .flatten()
+        .is_none()
+        {
+            return Err(Error::new(
+                E_FAIL,
+                "旧输入设置尚未完成恢复，暂不启动新资源服务",
+            ));
         }
         let host_id = format!(
             "tsf-{}-{}-{}",
@@ -226,6 +189,18 @@ impl Runtime {
 
     pub(super) fn active_settings_revision(&self) -> u64 {
         self.settings.active_revision()
+    }
+
+    pub(super) fn candidate_presentation(&self) -> super::CandidatePresentation {
+        self.settings.candidate_presentation()
+    }
+
+    pub(super) fn translation_shortcuts(&self) -> cloudleaf_settings::TranslationShortcuts {
+        self.settings.translation_shortcuts()
+    }
+
+    pub(super) fn resource_status(&self) -> &'static str {
+        self.resources.receipt().state.label()
     }
 
     pub(super) fn record_selection(&self, evidence: &SelectionEvidence) {

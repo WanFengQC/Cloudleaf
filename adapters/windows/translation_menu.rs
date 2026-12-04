@@ -4,6 +4,7 @@ use super::{
     service::Lease,
     session::{Host, Shared, native_translation::Command},
 };
+use cloudleaf_settings::TranslationShortcuts;
 use cloudleaf_types::InputMode;
 use std::{
     cell::Cell,
@@ -124,19 +125,27 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
             if !self.current.get() {
                 return Ok(());
             }
-            let mode = self.host.upgrade().map(|host| host.native_input_mode());
+            let host = self.host.upgrade();
+            let mode = host.as_ref().map(|host| host.native_input_mode());
             let mode_flags = |target| match mode {
                 Some((current, true)) if current == target => TF_LBMENUF_CHECKED,
                 Some((_, true)) => 0,
                 _ => TF_LBMENUF_GRAYED,
             };
-            for (id, label, flags) in [
+            let mut items = vec![
                 (1, "翻译当前中文候选", 0),
                 (2, "翻译文档选中的英文", 0),
                 (3, "取消翻译并保留原文", 0),
                 (4, "中文输入", mode_flags(InputMode::Chinese)),
                 (5, "英文输入", mode_flags(InputMode::English)),
-            ] {
+            ];
+            if let Some(host) = host.as_ref() {
+                if let Some(message) = host.native_shortcut_notice() {
+                    items.push((6, message, TF_LBMENUF_GRAYED));
+                }
+                items.push((7, host.native_resource_notice(), TF_LBMENUF_GRAYED));
+            }
+            for (id, label, flags) in items {
                 let text: Vec<u16> = label.encode_utf16().collect();
                 // 安全：同线程 TSF 菜单，只传有效 UTF-16 标签。
                 unsafe {
@@ -192,90 +201,101 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
 
 const CANDIDATE_KEY: GUID = GUID::from_u128(0x6fe409a1_af3e_4b99_9631_278ca331fe2d);
 const SELECTION_KEY: GUID = GUID::from_u128(0x6fe409a2_af3e_4b99_9631_278ca331fe2d);
+const COMMANDS: [(GUID, Command); 2] = [
+    (CANDIDATE_KEY, Command::Candidate),
+    (SELECTION_KEY, Command::Selection),
+];
 
 pub(super) struct Shortcuts {
     manager: ITfKeystrokeMgr,
-    keys: Vec<(GUID, TF_PRESERVEDKEY, Command)>,
+    requested: TranslationShortcuts,
+    keys: [Option<TF_PRESERVEDKEY>; 2],
 }
 
 impl Shortcuts {
-    pub fn attach(manager: &ITfThreadMgr, client: u32) -> Result<Self> {
-        let values = [
-            (
-                CANDIDATE_KEY,
-                "CLOUDLEAF_TSF_TRANSLATE_CANDIDATE",
-                Command::Candidate,
-            ),
-            (
-                SELECTION_KEY,
-                "CLOUDLEAF_TSF_TRANSLATE_SELECTION",
-                Command::Selection,
-            ),
-        ];
-        let mut value = Self {
+    pub fn attach(manager: &ITfThreadMgr) -> Result<Self> {
+        Ok(Self {
             manager: manager.cast()?,
-            keys: Vec::new(),
-        };
-        for (guid, name, command) in values {
-            let Some(key) = std::env::var(name).ok().as_deref().and_then(opt_in_key) else {
-                continue;
-            };
-            if value
-                .keys
-                .iter()
-                .any(|(_, known, _)| known.uVKey == key.uVKey)
+            requested: TranslationShortcuts::default(),
+            keys: [None, None],
+        })
+    }
+
+    pub fn requested(&self) -> TranslationShortcuts {
+        self.requested
+    }
+
+    pub fn apply(&mut self, client: u32, requested: TranslationShortcuts) {
+        let keys = [requested.candidate, requested.selection].map(approved_chord);
+        self.requested = requested;
+        for ((guid, _), (current, desired)) in COMMANDS.iter().zip(self.keys.iter_mut().zip(keys)) {
+            // 无法撤销的登记仍保留，命令按请求身份检查后才接管。
+            if let Some(key) = current.as_ref()
+                && Some(*key) != desired
+                && unsafe { self.manager.UnpreserveKey(guid, key) }.is_ok()
             {
-                continue;
-            }
-            let label: Vec<_> = "云笺翻译".encode_utf16().collect();
-            // 安全：框架拒绝已保留的键。失败不撤销其他服务的键，也不启用此命令。
-            if unsafe { value.manager.PreserveKey(client, &guid, &key, &label) }.is_ok() {
-                value.keys.push((guid, key, command));
+                *current = None;
             }
         }
-        Ok(value)
+        let label: Vec<_> = "云笺翻译".encode_utf16().collect();
+        for ((guid, _), (current, desired)) in COMMANDS.iter().zip(self.keys.iter_mut().zip(keys)) {
+            // 安全：框架拒绝已保留的键。失败不撤销其他服务的键，也不启用此命令。
+            if current.is_none()
+                && let Some(key) = desired
+                && unsafe { self.manager.PreserveKey(client, guid, &key, &label) }.is_ok()
+            {
+                *current = Some(key);
+            }
+        }
     }
 
     pub fn command(&self, guid: GUID) -> Option<Command> {
-        self.keys
+        let (index, (_, command)) = COMMANDS
             .iter()
-            .find_map(|(registered, _, command)| (*registered == guid).then_some(*command))
+            .enumerate()
+            .find(|(_, (id, _))| *id == guid)?;
+        let desired = [self.requested.candidate, self.requested.selection][index];
+        self.keys[index]
+            .filter(|key| Some(*key) == approved_chord(desired))
+            .map(|_| *command)
+    }
+
+    pub fn rejected(&self) -> bool {
+        let requested = [self.requested.candidate, self.requested.selection].map(approved_chord);
+        self.keys != requested
     }
 }
 
 impl Drop for Shortcuts {
     fn drop(&mut self) {
         // 安全：仅撤销本实例实际成功登记的组合。
-        for (guid, key, _) in &self.keys {
-            unsafe {
-                let _ = self.manager.UnpreserveKey(guid, key);
+        for ((guid, _), key) in COMMANDS.iter().zip(&self.keys) {
+            if let Some(key) = key {
+                unsafe {
+                    let _ = self.manager.UnpreserveKey(guid, key);
+                }
             }
         }
     }
 }
 
-fn opt_in_key(value: &str) -> Option<TF_PRESERVEDKEY> {
-    let letter = value.strip_prefix("Ctrl+Alt+Shift+")?.as_bytes();
-    match letter {
-        [value] if value.is_ascii_uppercase() => Some(TF_PRESERVEDKEY {
-            uVKey: u32::from(*value),
+fn approved_chord(letter: Option<char>) -> Option<TF_PRESERVEDKEY> {
+    letter
+        .filter(char::is_ascii_uppercase)
+        .map(|letter| TF_PRESERVEDKEY {
+            uVKey: u32::from(letter),
             uModifiers: TF_MOD_CONTROL | TF_MOD_ALT | TF_MOD_SHIFT,
-        }),
-        _ => None,
-    }
+        })
 }
 
 #[cfg(test)]
 #[test]
 fn round40_shortcuts_require_explicit_user_chord_and_preserve_research_keys() {
-    assert!(opt_in_key("").is_none());
-    assert!(opt_in_key("Ctrl+Alt+Shift+F9").is_none());
-    assert!(opt_in_key("Ctrl+Alt+Shift+F10").is_none());
-    assert!(opt_in_key("Win+Space").is_none());
-    assert_eq!(
-        opt_in_key("Ctrl+Alt+Shift+Q").unwrap().uVKey,
-        u32::from(b'Q')
-    );
+    assert!(approved_chord(None).is_none());
+    assert!(approved_chord(Some('9')).is_none());
+    assert!(approved_chord(Some('0')).is_none());
+    assert!(approved_chord(Some(' ')).is_none());
+    assert_eq!(approved_chord(Some('Q')).unwrap().uVKey, u32::from(b'Q'));
 }
 
 #[cfg(test)]

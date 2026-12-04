@@ -37,6 +37,27 @@ pub trait CredentialStore: SecretStore {
     fn delete(&self, reference: &str) -> Result<bool, PlatformError>;
 }
 
+#[cfg(unix)]
+pub(crate) struct UnavailableCredentialStore;
+
+#[cfg(unix)]
+impl SecretStore for UnavailableCredentialStore {
+    fn get(&self, _: &str) -> Result<Secret, TranslationError> {
+        Err(TranslationError::SecretStoreUnavailable)
+    }
+}
+
+#[cfg(unix)]
+impl CredentialStore for UnavailableCredentialStore {
+    fn set(&self, _: &str, _: Secret) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+
+    fn delete(&self, _: &str) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+}
+
 pub struct WindowsCredentialStore {
     namespace: String,
 }

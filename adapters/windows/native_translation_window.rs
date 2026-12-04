@@ -1,5 +1,6 @@
 //! 同线程预览使用不激活的有主窗口，输入焦点保留在文档。
 use super::{Command, Host};
+use cloudleaf_translation_ipc::Direction;
 use std::{
     cell::Cell,
     rc::{Rc, Weak},
@@ -46,7 +47,7 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub fn create(host: Weak<Host>, owner: HWND) -> Result<Rc<Self>> {
+    pub fn create(host: Weak<Host>, owner: HWND, direction: Direction) -> Result<Rc<Self>> {
         reap_preview_classes();
         let class = wide(&format!(
             "CloudleafNativeTranslation_{:x}",
@@ -77,12 +78,15 @@ impl Preview {
             let window = CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 PCWSTR(panel.class.as_ptr()),
-                w!("云笺翻译"),
+                match direction {
+                    Direction::ZhEn => w!("云笺翻译 · 中译英"),
+                    Direction::EnZh => w!("云笺翻译 · 英译中"),
+                },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 660,
-                478,
+                502,
                 Some(owner),
                 None,
                 Some(instance),
@@ -213,7 +217,7 @@ unsafe extern "system" fn window_proc(
                         (SOURCE, w!(""), 32, 112, edit),
                         (0, w!("译文"), 153, 18, child),
                         (OUTPUT, w!(""), 173, 142, edit),
-                        (STATUS, w!("正在准备翻译"), 324, 49, child),
+                        (STATUS, w!("正在准备翻译提供者"), 324, 73, child),
                     ] {
                         CreateWindowExW(
                             WINDOW_EX_STYLE::default(),
@@ -247,7 +251,7 @@ unsafe extern "system" fn window_proc(
                             title,
                             child,
                             x,
-                            386,
+                            410,
                             113,
                             32,
                             Some(window),

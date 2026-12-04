@@ -3,15 +3,29 @@
 use cloudleaf_dictionary::{Dictionary, PROTOTYPE_TSV};
 use cloudleaf_input::InputEngine;
 use cloudleaf_types::{
-    CommitRequest, EventResult, InputEvent, InputFrame, Key, KeyDisposition, utf8_to_utf16_offset,
+    CommitRequest, EventResult, InputEvent, InputFrame, InputMode, Key, KeyDisposition,
+    utf8_to_utf16_offset,
 };
 use std::{ptr, sync::OnceLock};
+
+mod product;
+#[cfg(test)]
+mod product_tests;
+mod transaction;
+#[cfg(unix)]
+mod translation;
+pub use product::{Runtime, Status};
+pub use transaction::Commit;
 
 pub struct Session {
     engine: InputEngine,
     frame: InputFrame,
     pending: Option<CommitRequest>,
     delivered: String,
+    product: Option<product::Active>,
+    transaction: transaction::State,
+    #[cfg(unix)]
+    task: Option<translation::Task>,
 }
 
 #[repr(C)]
@@ -65,55 +79,99 @@ impl Session {
         if result.error.is_some() {
             return false;
         }
+        #[cfg(unix)]
+        if self.frame.revision != result.frame.revision {
+            self.task = None;
+        }
         self.frame = result.frame;
         self.pending = result.commit;
         result.handled
+    }
+
+    fn remember_event(&mut self, result: EventResult, candidate: Option<String>) -> bool {
+        if result.error.is_some() {
+            return false;
+        }
+        if let Some(commit) = &result.commit {
+            let candidate = candidate.or_else(|| {
+                self.engine
+                    .pending_selection()
+                    .map(|evidence| evidence.candidate_id.clone())
+            });
+            self.transaction.prepare(
+                commit.id,
+                self.frame.revision,
+                self.product
+                    .as_ref()
+                    .map_or(0, |active| active.resource_generation()),
+                self.frame.preedit.clone(),
+                candidate.unwrap_or_default(),
+            );
+        }
+        self.remember(result)
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cloudleaf_session_new() -> *mut Session {
-    static DICTIONARY: OnceLock<Option<Dictionary>> = OnceLock::new();
-    let Some(dictionary) = DICTIONARY.get_or_init(|| Dictionary::from_tsv(PROTOTYPE_TSV).ok())
-    else {
-        return ptr::null_mut();
-    };
-    let engine = InputEngine::new(dictionary.clone());
-    let frame = engine.frame();
-    Box::into_raw(Box::new(Session {
-        engine,
-        frame,
-        pending: None,
-        delivered: String::new(),
-    }))
+    boundary(ptr::null_mut(), || {
+        static DICTIONARY: OnceLock<Option<Dictionary>> = OnceLock::new();
+        let Some(dictionary) = DICTIONARY.get_or_init(|| Dictionary::from_tsv(PROTOTYPE_TSV).ok())
+        else {
+            return ptr::null_mut();
+        };
+        let engine = InputEngine::new(dictionary.clone());
+        let frame = engine.frame();
+        Box::into_raw(Box::new(Session {
+            engine,
+            frame,
+            pending: None,
+            delivered: String::new(),
+            product: None,
+            transaction: transaction::State::legacy(),
+            #[cfg(unix)]
+            task: None,
+        }))
+    })
 }
 
 /// # Safety
 /// 非空指针必须由 cloudleaf_session_new 创建，且尚未释放。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloudleaf_session_free(session: *mut Session) {
-    if !session.is_null() {
-        // 安全：指针由 Box::into_raw 创建，宿主为唯一所有者。
-        drop(unsafe { Box::from_raw(session) });
-    }
+    boundary((), || {
+        if !session.is_null() {
+            // 安全：指针由 Box::into_raw 创建，宿主为唯一所有者。
+            drop(unsafe { Box::from_raw(session) });
+        }
+    })
 }
 
 /// # Safety
 /// 非空指针须指向仍有效、当前线程独占访问的会话。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloudleaf_session_lifecycle(session: *mut Session, event: u32) {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return;
-    };
-    let event = match event {
-        1 => InputEvent::Activate,
-        2 => InputEvent::Deactivate,
-        3 => InputEvent::FocusLost,
-        _ => return,
-    };
-    session.delivered.clear();
-    let result = session.engine.handle(event);
-    session.remember(result);
+    boundary((), || {
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return;
+        };
+        let event = match event {
+            1 => InputEvent::Activate,
+            2 => InputEvent::Deactivate,
+            3 => InputEvent::FocusLost,
+            _ => return,
+        };
+        session.delivered.clear();
+        if !matches!(event, InputEvent::Activate) {
+            session.transaction.invalidate();
+            #[cfg(unix)]
+            {
+                session.task = None;
+            }
+        }
+        let result = session.engine.handle(event);
+        session.remember(result);
+    })
 }
 
 /// # Safety
@@ -124,34 +182,42 @@ pub unsafe extern "C" fn cloudleaf_session_key(
     kind: u32,
     scalar: u32,
 ) -> u32 {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return 0;
-    };
-    let key = match kind {
-        0 => {
-            let Some(character) = char::from_u32(scalar) else {
-                return 0;
-            };
-            Key::Char(character)
+    boundary(0, || {
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return 0;
+        };
+        if !session.transaction.accepts_input() {
+            return 0;
         }
-        1 => Key::Backspace,
-        2 => Key::Space,
-        3 => Key::Enter,
-        4 => Key::Escape,
-        5 => Key::Up,
-        6 => Key::Down,
-        7 => Key::Left,
-        8 => Key::Right,
-        9 => Key::PageUp,
-        10 => Key::PageDown,
-        _ => return 0,
-    };
-    if session.engine.key_disposition(key) != KeyDisposition::Handle {
-        return 0;
-    }
-    session.delivered.clear();
-    let result = session.engine.handle(InputEvent::Key(key));
-    session.remember(result).into()
+        let key = match kind {
+            0 => {
+                let Some(character) = char::from_u32(scalar) else {
+                    return 0;
+                };
+                Key::Char(character)
+            }
+            1 => Key::Backspace,
+            2 => Key::Space,
+            3 => Key::Enter,
+            4 => Key::Escape,
+            5 => Key::Up,
+            6 => Key::Down,
+            7 => Key::Left,
+            8 => Key::Right,
+            9 => Key::PageUp,
+            10 => Key::PageDown,
+            _ => return 0,
+        };
+        if session.engine.key_disposition(key) != KeyDisposition::Handle {
+            return 0;
+        }
+        session.delivered.clear();
+        if key == Key::Escape {
+            session.transaction.cancel();
+        }
+        let result = session.engine.handle(InputEvent::Key(key));
+        session.remember_event(result, None).into()
+    })
 }
 
 /// # Safety
@@ -162,37 +228,42 @@ pub unsafe extern "C" fn cloudleaf_session_select(
     revision: u64,
     index: usize,
 ) -> u32 {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return 0;
-    };
-    if revision != session.frame.revision {
-        return 0;
-    }
-    let Some(candidate) = session.frame.candidates.get(index) else {
-        return 0;
-    };
-    let result = session.engine.select_candidate(revision, &candidate.id);
-    session.remember(result).into()
+    boundary(0, || {
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return 0;
+        };
+        if !session.transaction.accepts_input() || revision != session.frame.revision {
+            return 0;
+        }
+        let Some(candidate) = session.frame.candidates.get(index) else {
+            return 0;
+        };
+        let candidate = candidate.id.clone();
+        let result = session.engine.select_candidate(revision, &candidate);
+        session.remember_event(result, Some(candidate)).into()
+    })
 }
 
 /// # Safety
 /// 非空指针须指向仍有效的会话，消费视图期间不得修改或释放。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloudleaf_session_frame(session: *const Session) -> Frame {
-    let Some(session) = (unsafe { session.as_ref() }) else {
-        return Frame::EMPTY;
-    };
-    let frame = &session.frame;
-    Frame {
-        revision: frame.revision,
-        preedit: Text::view(&frame.preedit),
-        cursor_bytes: frame.cursor,
-        cursor_utf16: utf8_to_utf16_offset(&frame.preedit, frame.cursor).unwrap_or_default(),
-        candidate_count: frame.candidates.len(),
-        highlighted: frame.highlighted.unwrap_or(usize::MAX),
-        page_start: frame.page_start,
-        page_size: frame.page_size,
-    }
+    boundary(Frame::EMPTY, || {
+        let Some(session) = (unsafe { session.as_ref() }) else {
+            return Frame::EMPTY;
+        };
+        let frame = &session.frame;
+        Frame {
+            revision: frame.revision,
+            preedit: Text::view(&frame.preedit),
+            cursor_bytes: frame.cursor,
+            cursor_utf16: utf8_to_utf16_offset(&frame.preedit, frame.cursor).unwrap_or_default(),
+            candidate_count: frame.candidates.len(),
+            highlighted: frame.highlighted.unwrap_or(usize::MAX),
+            page_start: frame.page_start,
+            page_size: frame.page_size,
+        }
+    })
 }
 
 /// # Safety
@@ -203,34 +274,121 @@ pub unsafe extern "C" fn cloudleaf_session_candidate(
     revision: u64,
     index: usize,
 ) -> Text {
-    let Some(session) = (unsafe { session.as_ref() }) else {
-        return Text::EMPTY;
-    };
-    if revision != session.frame.revision {
-        return Text::EMPTY;
-    }
-    session
-        .frame
-        .candidates
-        .get(index)
-        .map_or(Text::EMPTY, |candidate| Text::view(&candidate.text))
+    boundary(Text::EMPTY, || {
+        let Some(session) = (unsafe { session.as_ref() }) else {
+            return Text::EMPTY;
+        };
+        if revision != session.frame.revision {
+            return Text::EMPTY;
+        }
+        session
+            .frame
+            .candidates
+            .get(index)
+            .map_or(Text::EMPTY, |candidate| Text::view(&candidate.text))
+    })
 }
 
 /// # Safety
 /// 非空指针须指向仍有效、当前线程独占访问的会话，立即复制返回视图。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloudleaf_session_take_unknown(session: *mut Session) -> Text {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return Text::EMPTY;
-    };
-    let Some(commit) = session.pending.take() else {
-        return Text::EMPTY;
-    };
-    // 框架调用没有文档写入回执，退休此次源组合，不产生成功确认或自动重放。
-    let retired = session.engine.handle(InputEvent::FocusLost);
-    session.remember(retired);
-    session.delivered = commit.text;
-    Text::view(&session.delivered)
+    boundary(Text::EMPTY, || {
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return Text::EMPTY;
+        };
+        if session.product.is_some() {
+            return Text::EMPTY;
+        }
+        let Some(commit) = session.pending.take() else {
+            return Text::EMPTY;
+        };
+        // 框架调用没有文档写入回执，退休此次源组合，不产生成功确认或自动重放。
+        let retired = session.engine.handle(InputEvent::FocusLost);
+        session.remember(retired);
+        session.delivered = commit.text;
+        Text::view(&session.delivered)
+    })
+}
+
+fn boundary<T>(failure: T, operation: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).unwrap_or(failure)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cloudleaf_native_abi_version() -> u32 {
+    2
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cloudleaf_native_capabilities() -> u64 {
+    0b111
+}
+
+/// # Safety
+/// 会话必须有效，由其所有者独占。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloudleaf_session_literal(session: *mut Session, revision: u64) -> u32 {
+    boundary(0, || {
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return 0;
+        };
+        if !session.transaction.accepts_input() {
+            return 0;
+        }
+        let result = session.engine.confirm_literal(revision, "");
+        session.remember_event(result, None).into()
+    })
+}
+
+/// # Safety
+/// 会话必须有效，由其所有者独占。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloudleaf_session_mode(session: *mut Session, english: u32) -> u32 {
+    boundary(0, || {
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return 0;
+        };
+        let mode = match english {
+            0 => InputMode::Chinese,
+            1 => InputMode::English,
+            _ => return 0,
+        };
+        if !session.transaction.accepts_input() || !session.engine.idle_for_preferences() {
+            return 0;
+        }
+        let result = session.engine.handle(InputEvent::SetMode(mode));
+        session.remember(result).into()
+    })
+}
+
+/// # Safety
+/// 会话必须有效，必须在调用任何可修改会话的操作前复制文本。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloudleaf_session_candidate_annotation(
+    session: *const Session,
+    revision: u64,
+    index: usize,
+) -> Text {
+    boundary(Text::EMPTY, || {
+        let Some(session) = (unsafe { session.as_ref() }) else {
+            return Text::EMPTY;
+        };
+        if revision != session.frame.revision
+            || session
+                .product
+                .as_ref()
+                .is_some_and(|active| !active.annotations())
+        {
+            return Text::EMPTY;
+        }
+        session
+            .frame
+            .candidates
+            .get(index)
+            .and_then(|row| row.annotation.as_deref())
+            .map_or(Text::EMPTY, Text::view)
+    })
 }
 
 #[cfg(test)]

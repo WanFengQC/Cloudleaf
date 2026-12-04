@@ -1,0 +1,169 @@
+#include <fcitx/action.h>
+#include <fcitx-utils/event.h>
+#include <fcitx/addonfactory.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/inputmethodengine.h>
+#include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
+#include <fcitx/statusarea.h>
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <chrono>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace fx = fcitx;
+
+void require(bool condition, const char *message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+class ReplayContext final : public fx::InputContext {
+public:
+    explicit ReplayContext(fx::InputContextManager &manager) : InputContext(manager, "cloudleaf-replay") {
+        created();
+        setCapabilityFlags(fx::CapabilityFlag::Preedit);
+    }
+    ~ReplayContext() override { destroy(); }
+    const char *frontend() const override { return "cloudleaf-replay"; }
+
+    std::string marked;
+    std::vector<std::string> deliveries;
+    std::function<void()> afterDelivery;
+
+protected:
+    void commitStringImpl(const std::string &text) override {
+        deliveries.push_back(text);
+        if (afterDelivery) {
+            afterDelivery();
+        }
+    }
+    void deleteSurroundingTextImpl(int, unsigned int) override {
+        throw std::runtime_error("replay context received unexpected surrounding text deletion");
+    }
+    void forwardKeyImpl(const fx::ForwardKeyEvent &) override {}
+    void updatePreeditImpl() override { marked = inputPanel().clientPreedit().toString(); }
+};
+
+bool key(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry,
+         ReplayContext &client, fx::KeySym symbol) {
+    fx::KeyEvent event(&client, fx::Key(symbol));
+    engine.keyEvent(entry, event);
+    return event.accepted() && event.filtered();
+}
+
+void nihao(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry, ReplayContext &client) {
+    for (const auto sym : { FcitxKey_n, FcitxKey_i, FcitxKey_h, FcitxKey_a, FcitxKey_o }) {
+        require(key(engine, entry, client, sym), "pinyin key was not handled");
+    }
+}
+
+void requireActiveResource(fx::Action &action, ReplayContext &client, fx::Instance &instance) {
+    constexpr auto timeout = std::chrono::seconds(20);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    auto timer = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, fx::now(CLOCK_MONOTONIC) + 10000, 0,
+        [&](fx::EventSourceTime *source, uint64_t) {
+            if (action.longText(&client).find("03891e9e7540") != std::string::npos ||
+                std::chrono::steady_clock::now() >= deadline) {
+                instance.eventLoop().exit();
+            } else {
+                source->setNextInterval(200000);
+                source->setOneShot();
+            }
+            return true;
+        });
+    instance.eventLoop().exec();
+    require(action.longText(&client).find("03891e9e7540") != std::string::npos, "approved CC-CEDICT did not reach Fcitx");
+}
+
+void verify(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry,
+            ReplayContext &first, ReplayContext &other, fx::Instance &instance) {
+    first.focusIn();
+    fx::InputContextEvent active(&first, fx::EventType::InputContextInputMethodActivated);
+    engine.activate(entry, active);
+    auto modeFor = [](ReplayContext &client) {
+        const auto actions = client.statusArea().actions(fx::StatusGroup::InputMethod);
+        const auto mode = std::find_if(actions.begin(), actions.end(),
+            [](const fx::Action *action) { return action->name() == "cloudleaf.mode"; });
+        require(mode != actions.end(), "missing status action");
+        return *mode;
+    };
+    auto *firstMode = modeFor(first);
+    require(firstMode->shortText(&first) == "中", "missing Chinese status action");
+    requireActiveResource(*firstMode, first, instance);
+    nihao(engine, entry, first);
+    require(first.marked == "nihao", "client received wrong preedit");
+    auto candidatePage = first.inputPanel().candidateList();
+    require(candidatePage && candidatePage->size() > 0, "core did not publish native candidates");
+    require(candidatePage->candidate(0).text().toString().find("你好") == 0, "missing expected candidate");
+    first.afterDelivery = [&] { first.focusOut(); other.focusIn(); };
+    candidatePage->candidate(0).select(&first);
+    require(first.deliveries == std::vector<std::string>{"你好"}, "candidate delivery was not exactly once");
+    candidatePage->candidate(0).select(&other);
+    candidatePage->candidate(0).select(&first);
+    require(first.deliveries.size() == 1 && other.deliveries.empty(), "old candidate reached another delivery");
+    first.afterDelivery = {};
+
+    fx::InputContextEvent otherActive(&other, fx::EventType::InputContextInputMethodActivated);
+    engine.activate(entry, otherActive);
+    nihao(engine, entry, other);
+    require(key(engine, entry, other, FcitxKey_Return), "literal commit key was not handled");
+    require(other.deliveries == std::vector<std::string>{"nihao"}, "literal commit was changed");
+
+    auto *mode = modeFor(other);
+    mode->activate(&other);
+    require(mode->shortText(&other) == "英" && !key(engine, entry, other, FcitxKey_n), "English did not pass through");
+    mode->activate(&other);
+    require(mode->shortText(&other) == "中", "Chinese mode did not resume");
+    nihao(engine, entry, other);
+    auto privatePage = other.inputPanel().candidateList();
+    require(privatePage && privatePage->size() > 0, "missing preexisting candidate page");
+    other.setCapabilityFlags(fx::CapabilityFlag::Password);
+    require(!key(engine, entry, other, FcitxKey_n), "password input was captured");
+    privatePage->candidate(0).select(&other);
+    require(other.deliveries.size() == 1, "password context received a stale candidate");
+}
+
+} // namespace
+
+int main(int argc, char *argv[]) {
+    try {
+        require(argc == 2, "expected one exact plugin path");
+        const auto close = [](void *library) { dlclose(library); };
+        std::unique_ptr<void, decltype(close)> library(dlopen(argv[1], RTLD_LOCAL | RTLD_NOW), close);
+        if (!library) {
+            throw std::runtime_error(dlerror());
+        }
+        const auto factory = reinterpret_cast<fx::AddonFactory *(*)()>(
+            dlsym(library.get(), "fcitx_addon_factory_instance"));
+        require(factory != nullptr, "plugin factory export unavailable");
+        char program[] = "cloudleaf-fcitx-replay";
+        char disable[] = "--disable=all";
+        char *arguments[]{program, disable, nullptr};
+        fx::Instance instance(2, arguments);
+        require(instance.initialized(), "Fcitx instance was not initialized");
+        instance.initialize();
+        std::unique_ptr<fx::AddonInstance> addon(factory()->create(&instance.addonManager()));
+        auto *engine = dynamic_cast<fx::InputMethodEngineV2 *>(addon.get());
+        require(engine != nullptr, "factory did not return input engine");
+        const fx::InputMethodEntry entry("cloudleaf", "云笺", "zh_CN", "cloudleaf");
+        ReplayContext first(instance.inputContextManager());
+        ReplayContext other(instance.inputContextManager());
+        verify(*engine, entry, first, other, instance);
+        std::cout << "Fcitx plugin replay passed: preedit, Chinese candidate, raw return, two contexts, "
+                     "reentrant focus, English passthrough, sensitive context\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

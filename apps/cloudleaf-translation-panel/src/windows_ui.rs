@@ -9,8 +9,8 @@ use crate::platform::{WindowsCredentialStore, copy_unicode};
 use crate::resources::ResourceSlot;
 use crate::settings::{DirectionChoice, ProviderChoice, Settings, WorkerPriority, WorkerThreads};
 use cloudleaf_settings::{
-    DictionaryIdentity, InputFuzzyPair, InputPreferences, InputScheme, ResourceAction,
-    ResourceSlot as DictionarySlot,
+    DictionaryIdentity, InputFuzzyPair, InputPreferences, InputScheme, PunctuationPreference,
+    ResourceAction, ResourceSlot as DictionarySlot, TranslationShortcuts,
 };
 use cloudleaf_translation::{QualityStatus, Secret, TranslationError, TranslationKind};
 use std::cell::RefCell;
@@ -71,6 +71,11 @@ const INPUT_SAVE: usize = 306;
 const INPUT_LOAD: usize = 307;
 const INPUT_NOTE: usize = 308;
 const INPUT_FUZZY: usize = 310;
+const INPUT_ASCII_PUNCTUATION: usize = 317;
+const INPUT_ANNOTATIONS: usize = 318;
+const INPUT_DEFINITIONS: usize = 319;
+const INPUT_SHORTCUT_CANDIDATE: usize = 320;
+const INPUT_SHORTCUT_SELECTION: usize = 321;
 const USER_DIRECTORY: usize = 401;
 const USER_QUERY: usize = 402;
 const USER_WORD: usize = 403;
@@ -873,12 +878,40 @@ impl WindowState {
                 339,
             );
             self.settings_field(INPUT_MAXIMUM, "最多候选（1–50）", "", ES_NUMBER as u32, 411);
+            for (id, label, y) in [
+                (INPUT_ASCII_PUNCTUATION, "中文模式使用半角标点", 477),
+                (INPUT_ANNOTATIONS, "显示静态候选注释", 507),
+                (INPUT_DEFINITIONS, "允许显式查询候选释义", 537),
+            ] {
+                self.add(
+                    id,
+                    "BUTTON",
+                    label,
+                    BS_AUTOCHECKBOX as u32,
+                    [0, y, 400, 29],
+                    true,
+                );
+            }
+            self.settings_field(
+                INPUT_SHORTCUT_CANDIDATE,
+                "中译英快捷键 Ctrl+Alt+Shift+字母（留空关闭）",
+                "",
+                ES_UPPERCASE as u32,
+                576,
+            );
+            self.settings_field(
+                INPUT_SHORTCUT_SELECTION,
+                "英译中快捷键 Ctrl+Alt+Shift+字母（留空关闭）",
+                "",
+                ES_UPPERCASE as u32,
+                640,
+            );
             self.add(
                 INPUT_SAVE,
                 "BUTTON",
                 "保存输入设置",
                 BS_PUSHBUTTON as u32,
-                [0, 491, 163, 34],
+                [0, 704, 163, 34],
                 true,
             );
             self.add(
@@ -886,10 +919,10 @@ impl WindowState {
                 "BUTTON",
                 "重新读取",
                 BS_PUSHBUTTON as u32,
-                [177, 491, 136, 34],
+                [177, 704, 136, 34],
                 true,
             );
-            self.add(INPUT_NOTE, "STATIC", "", 0, [0, 540, 400, 65], true);
+            self.add(INPUT_NOTE, "STATIC", "", 0, [0, 747, 400, 65], true);
         }
     }
 
@@ -1145,6 +1178,14 @@ impl WindowState {
     unsafe fn input_settings_from_controls(&self) -> Result<InputPreferences, TranslationError> {
         unsafe {
             let old = &self.controller.input_settings.settings;
+            let read_letter = |id| {
+                let value = read_text(self.control(id), 4)?;
+                match value.as_bytes() {
+                    [] => Ok(None),
+                    [letter] if letter.is_ascii_uppercase() => Ok(Some(char::from(*letter))),
+                    _ => Err(TranslationError::InvalidConfig),
+                }
+            };
             Ok(InputPreferences {
                 scheme: match SendMessageW(self.control(INPUT_SCHEME), CB_GETCURSEL, 0, 0) {
                     1 => InputScheme::Abbreviated,
@@ -1158,6 +1199,17 @@ impl WindowState {
                     .collect(),
                 correction: self.checked(INPUT_CORRECTION),
                 mixed_input: self.checked(INPUT_MIXED),
+                punctuation: if self.checked(INPUT_ASCII_PUNCTUATION) {
+                    PunctuationPreference::Ascii
+                } else {
+                    PunctuationPreference::Chinese
+                },
+                candidate_annotations: self.checked(INPUT_ANNOTATIONS),
+                candidate_definitions: self.checked(INPUT_DEFINITIONS),
+                translation_shortcuts: TranslationShortcuts {
+                    candidate: read_letter(INPUT_SHORTCUT_CANDIDATE)?,
+                    selection: read_letter(INPUT_SHORTCUT_SELECTION)?,
+                },
                 page_size: read_text(self.control(INPUT_PAGE_SIZE), 8)?
                     .parse()
                     .map_err(|_| TranslationError::InvalidConfig)?,
@@ -1796,6 +1848,7 @@ impl WindowState {
             let input = &self.controller.input_settings;
             for id in (INPUT_SCHEME..=INPUT_LOAD)
                 .chain(INPUT_FUZZY..INPUT_FUZZY + InputFuzzyPair::ALL.len())
+                .chain(INPUT_ASCII_PUNCTUATION..=INPUT_SHORTCUT_SELECTION)
             {
                 EnableWindow(self.control(id), i32::from(!input.working && !self.closing));
             }
@@ -1824,9 +1877,31 @@ impl WindowState {
                 ] {
                     SetWindowTextW(self.control(id), wide(&value.to_string()).as_ptr());
                 }
+                for (id, value) in [
+                    (
+                        INPUT_SHORTCUT_CANDIDATE,
+                        settings.translation_shortcuts.candidate,
+                    ),
+                    (
+                        INPUT_SHORTCUT_SELECTION,
+                        settings.translation_shortcuts.selection,
+                    ),
+                ] {
+                    let mut text = [0u16; 2];
+                    if let Some(letter) = value {
+                        letter.encode_utf16(&mut text);
+                    }
+                    SetWindowTextW(self.control(id), text.as_ptr());
+                }
                 for (id, selected) in [
                     (INPUT_CORRECTION, settings.correction),
                     (INPUT_MIXED, settings.mixed_input),
+                    (
+                        INPUT_ASCII_PUNCTUATION,
+                        settings.punctuation == PunctuationPreference::Ascii,
+                    ),
+                    (INPUT_ANNOTATIONS, settings.candidate_annotations),
+                    (INPUT_DEFINITIONS, settings.candidate_definitions),
                 ]
                 .into_iter()
                 .chain(
@@ -2085,9 +2160,15 @@ impl WindowState {
                 .map(|pair| pair.label())
                 .collect::<Vec<_>>()
                 .join("、");
+            let chord = |letter: Option<char>| {
+                letter.map_or_else(
+                    || "关闭".into(),
+                    |letter| format!("Ctrl+Alt+Shift+{letter}"),
+                )
+            };
             let _ = write!(
                 summary,
-                "\r\n宿主 {} · PID {} · {}\r\n生效 {} · 代次 {} · 待应用 {}\r\n{scheme} · 模糊音 {} · 纠错 {} · 混排 {} · 每页 {} / 上限 {}\r\n快照 {}\r\n{}\r\n",
+                "\r\n宿主 {} · PID {} · {}\r\n生效 {} · 代次 {} · 待应用 {}\r\n{scheme} · 模糊音 {} · 纠错 {} · 混排 {} · 每页 {} / 上限 {}\r\n标点 {} · 候选注释 {} · 显式释义 {}\r\n请求的翻译快捷键 中译英 {} / 英译中 {}\r\n快照 {}\r\n{}\r\n",
                 receipt.host_id,
                 receipt.process_id,
                 receipt.status.label(),
@@ -2101,6 +2182,23 @@ impl WindowState {
                 if config.mixed_input { "开" } else { "关" },
                 config.page_size,
                 config.max_candidates,
+                if config.punctuation == PunctuationPreference::Ascii {
+                    "半角"
+                } else {
+                    "中文"
+                },
+                if config.candidate_annotations {
+                    "显示"
+                } else {
+                    "隐藏"
+                },
+                if config.candidate_definitions {
+                    "允许"
+                } else {
+                    "关闭"
+                },
+                chord(config.translation_shortcuts.candidate),
+                chord(config.translation_shortcuts.selection),
                 receipt.dictionary_version.as_deref().unwrap_or("未报告"),
                 receipt.reason.map_or("", |reason| reason.label())
             );

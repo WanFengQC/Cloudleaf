@@ -46,6 +46,23 @@ impl Default for InputConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PunctuationMode {
+    #[default]
+    Chinese,
+    Ascii,
+}
+
+impl PunctuationMode {
+    fn output(self, character: char) -> Option<char> {
+        let mapped = chinese_punctuation(character)?;
+        Some(match self {
+            Self::Chinese => mapped,
+            Self::Ascii => character,
+        })
+    }
+}
+
 /// 拥有当前组合上下文的同步输入引擎。
 pub struct InputEngine {
     config: InputConfig,
@@ -65,6 +82,7 @@ pub struct InputEngine {
     failed_commit: Option<CommitRequest>,
     translation_commit_id: Option<u64>,
     pending_selection: Option<SelectionEvidence>,
+    punctuation: PunctuationMode,
     mixed_input: bool,
     mixed_has_literal: bool,
     mixed_trailing_literal: bool,
@@ -77,6 +95,7 @@ pub struct PreparedIdleInput<'a> {
     preferences: InputConfig,
     scheme: SchemeConfig,
     mixed: bool,
+    punctuation: PunctuationMode,
 }
 
 impl PreparedIdleInput<'_> {
@@ -84,6 +103,7 @@ impl PreparedIdleInput<'_> {
         let engine = self.engine;
         engine.config = self.preferences;
         engine.mixed_input = self.mixed;
+        engine.punctuation = self.punctuation;
         let sentence = engine.sentence.as_mut().expect("已预检搜索后端");
         sentence.apply_preferences(self.preferences.max_candidates, self.scheme);
         // 仅在空组合更新；推进输入修订使旧来源与候选失效。
@@ -164,6 +184,7 @@ impl InputEngine {
             failed_commit: None,
             translation_commit_id: None,
             pending_selection: None,
+            punctuation: PunctuationMode::default(),
             mixed_input: false,
             mixed_has_literal: false,
             mixed_trailing_literal: false,
@@ -624,6 +645,16 @@ impl InputEngine {
         scheme: SchemeConfig,
         mixed: bool,
     ) -> Result<PreparedIdleInput<'_>, CoreError> {
+        self.prepare_idle_preferences_with_punctuation(preferences, scheme, mixed, self.punctuation)
+    }
+
+    pub fn prepare_idle_preferences_with_punctuation(
+        &mut self,
+        preferences: InputConfig,
+        scheme: SchemeConfig,
+        mixed: bool,
+        punctuation: PunctuationMode,
+    ) -> Result<PreparedIdleInput<'_>, CoreError> {
         if !self.idle_for_preferences() {
             return Err(CoreError::new(
                 ErrorCode::CommitPending,
@@ -645,6 +676,7 @@ impl InputEngine {
             preferences,
             scheme,
             mixed,
+            punctuation,
         })
     }
 
@@ -793,7 +825,7 @@ impl InputEngine {
                 }
             }
             Key::Char(character) if character.is_control() => Blocked(ErrorCode::InvalidInput),
-            Key::Char(character) if chinese_punctuation(character).is_some() => Handle,
+            Key::Char(character) if self.commit_punctuation(character).is_some() => Handle,
             Key::Char(_) | Key::Backspace | Key::Escape | Key::Left | Key::Right => {
                 handle_composition
             }
@@ -810,7 +842,7 @@ impl InputEngine {
             Key::Char(' ' | '\n') | Key::Space | Key::Enter => composing,
             Key::Char(character) if self.buffers_character(character) => false,
             Key::Char(character) if character.is_control() => false,
-            Key::Char(character) => composing || chinese_punctuation(character).is_some(),
+            Key::Char(character) => composing || self.commit_punctuation(character).is_some(),
             _ => false,
         };
         if disposition == Handle && creates_commit && self.next_commit_id == u64::MAX {
@@ -890,6 +922,23 @@ impl InputEngine {
     }
 
     /// 实际引擎与投影引擎须在创建提交前各自完成只读预检。
+    pub fn confirm_failed_original(&mut self, id: u64) -> EventResult {
+        if self.failed_commit.as_ref().map(|request| request.id) != Some(id)
+            || self.preedit.is_empty()
+            || self.pending_commit.is_some()
+        {
+            return self.result(
+                false,
+                None,
+                Some(CoreError::new(
+                    ErrorCode::StaleCommit,
+                    "原文恢复不属于当前失败事务",
+                )),
+            );
+        }
+        self.begin_commit(self.preedit.clone())
+    }
+
     pub fn validate_translation(&self, revision: u64, text: &str) -> Result<(), CoreError> {
         let error = if self.pending_commit.is_some() {
             Some(ErrorCode::CommitPending)
@@ -1134,6 +1183,13 @@ impl InputEngine {
             || self.mixed_has_literal
     }
 
+    fn commit_punctuation(&self, character: char) -> Option<char> {
+        if self.punctuation == PunctuationMode::Ascii && self.preedit.is_empty() {
+            return None;
+        }
+        self.punctuation.output(character)
+    }
+
     fn handle_character(&mut self, character: char) -> EventResult {
         if self.buffers_character(character) {
             if self.preedit.len() >= cloudleaf_pinyin::MAX_INPUT_LEN {
@@ -1168,7 +1224,7 @@ impl InputEngine {
             );
         }
 
-        if let Some(punctuation) = chinese_punctuation(character) {
+        if let Some(punctuation) = self.commit_punctuation(character) {
             let mut text = self.confirmed_text();
             text.push(punctuation);
             return self.begin_commit(text);
@@ -1363,7 +1419,12 @@ impl InputEngine {
         self.mixed_trailing_literal = false;
         self.candidates = if self.mixed_input && !self.preedit.is_empty() {
             let output = if let Some(backend) = &mut self.sentence {
-                backend.query_mixed(&self.preedit, self.revision, self.config.max_candidates)
+                backend.query_mixed(
+                    &self.preedit,
+                    self.revision,
+                    self.config.max_candidates,
+                    self.punctuation,
+                )
             } else {
                 self.mixed_prototype_candidates()
             };
@@ -1410,7 +1471,7 @@ impl InputEngine {
     }
 
     fn mixed_prototype_candidates(&self) -> mixed::Output {
-        let (body, mark) = mixed::body_and_punctuation(&self.preedit);
+        let (body, mark) = mixed::body_and_punctuation(&self.preedit, self.punctuation);
         if mixed::protected(&self.preedit)
             || !body
                 .bytes()

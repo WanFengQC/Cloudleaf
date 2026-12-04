@@ -1,7 +1,7 @@
-use cloudleaf_input::{DoublePinyinLayout, FuzzyDirection, PinyinScheme};
+use cloudleaf_input::{DoublePinyinLayout, FuzzyDirection, PinyinScheme, PunctuationMode};
 use cloudleaf_settings::{
     InputFuzzyPair, InputPreferences, InputPreferencesRepository, InputScheme, InputSettingsError,
-    InputSettingsStatus,
+    InputSettingsStatus, PunctuationPreference, TranslationShortcuts,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -149,4 +149,50 @@ fn duplicate_input_setting_members_keep_the_valid_backup() {
         repository.save(&backup),
         Err(InputSettingsError::UnsupportedVersion)
     );
+}
+
+#[test]
+fn round41_legacy_profile_loads_new_defaults_and_rejects_invalid_shortcuts() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(&fixture.0).unwrap();
+    fs::write(
+        fixture.0.join("input-settings.json"),
+        br#"{"schema_version":1,"revision":12,"scheme":"full","fuzzy_pairs":[],"correction":false,"mixed_input":false,"page_size":5,"max_candidates":50}"#,
+    )
+    .unwrap();
+    let repository = InputPreferencesRepository::new(fixture.0.clone());
+    let loaded = repository.load().unwrap();
+    assert_eq!(loaded.status, InputSettingsStatus::Current);
+    assert_eq!(loaded.settings.punctuation_mode(), PunctuationMode::Chinese);
+    assert!(loaded.settings.candidate_annotations && loaded.settings.candidate_definitions);
+    assert_eq!(
+        loaded.settings.translation_shortcuts,
+        TranslationShortcuts::default()
+    );
+
+    let mut edit = InputPreferences {
+        punctuation: PunctuationPreference::Ascii,
+        candidate_annotations: false,
+        candidate_definitions: false,
+        translation_shortcuts: TranslationShortcuts {
+            candidate: Some('R'),
+            selection: Some('T'),
+        },
+        ..loaded.settings
+    };
+    let saved = repository.save(&edit).unwrap();
+    assert_eq!(repository.load().unwrap().settings, saved);
+    assert_eq!(saved.punctuation_mode(), PunctuationMode::Ascii);
+    edit.revision = saved.revision;
+    edit.translation_shortcuts.selection = Some('R');
+    assert_eq!(
+        repository.save(&edit),
+        Err(InputSettingsError::InvalidConfig)
+    );
+    edit.translation_shortcuts.selection = Some('9');
+    assert_eq!(
+        repository.save(&edit),
+        Err(InputSettingsError::InvalidConfig)
+    );
+    assert_eq!(repository.load().unwrap().settings, saved);
 }

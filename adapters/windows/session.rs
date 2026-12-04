@@ -52,6 +52,23 @@ pub(crate) fn candidate_settings_directory() -> windows_core::Result<std::path::
 pub(crate) const QUEUE_LIMIT: usize = 32;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) type Shared = Rc<Host>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CandidatePresentation {
+    pub annotations: bool,
+    pub definitions: bool,
+    pub definition_generation: u64,
+}
+
+impl Default for CandidatePresentation {
+    fn default() -> Self {
+        Self {
+            annotations: true,
+            definitions: true,
+            definition_generation: 0,
+        }
+    }
+}
+
 struct PendingWrite {
     epoch: u64,
     action: &'static str,
@@ -67,6 +84,8 @@ pub(crate) struct Host {
     epoch_budget: RefCell<Option<(u64, Arc<budget::Reservation>)>>,
     pending_write: RefCell<Option<PendingWrite>>,
     native_runtime: RefCell<Option<native_runtime::Runtime>>,
+    pub(super) candidate_presentation: Cell<CandidatePresentation>,
+    pub(super) native_shortcuts: RefCell<Option<super::translation_menu::Shortcuts>>,
     native_translation: RefCell<Option<native_translation::NativeTranslation>>,
     #[cfg(test)]
     translation_fixture: RefCell<Option<(std::path::PathBuf, Option<std::path::PathBuf>)>>,
@@ -401,6 +420,8 @@ impl Host {
             epoch_budget: RefCell::new(None),
             pending_write: RefCell::new(None),
             native_runtime: RefCell::new(None),
+            candidate_presentation: Cell::new(CandidatePresentation::default()),
+            native_shortcuts: RefCell::new(None),
             native_translation: RefCell::new(None),
             #[cfg(test)]
             translation_fixture: RefCell::new(None),
@@ -540,14 +561,80 @@ impl Host {
     pub(super) fn poll_native_runtime(self: &Shared) {
         self.poll_native_translation();
         let translation_busy = self.native_translation_busy();
-        if let Some(runtime) = self.native_runtime.borrow_mut().as_mut() {
+        let settings = self.native_runtime.borrow_mut().as_mut().map(|runtime| {
             runtime.tick(self, translation_busy);
+            (
+                runtime.candidate_presentation(),
+                runtime.translation_shortcuts(),
+            )
+        });
+        if let Some((presentation, shortcuts)) = settings {
+            self.set_candidate_presentation(presentation);
+            self.update_native_shortcuts(shortcuts);
         }
+    }
+
+    pub(super) fn set_candidate_presentation(&self, presentation: CandidatePresentation) {
+        if self.candidate_presentation.replace(presentation) != presentation {
+            let view = self
+                .ui
+                .borrow()
+                .as_ref()
+                .map(CandidateUi::presentation_target);
+            if let Some(view) = view {
+                view(presentation);
+            }
+        }
+    }
+
+    pub(super) fn update_native_shortcuts(
+        &self,
+        settings: cloudleaf_settings::TranslationShortcuts,
+    ) {
+        if self
+            .native_shortcuts
+            .borrow()
+            .as_ref()
+            .is_none_or(|current| current.requested() == settings)
+        {
+            return;
+        }
+        let current = self.native_shortcuts.borrow_mut().take();
+        if let Some(mut keys) = current {
+            let manager = self.manager.borrow().clone();
+            let client = self.client.get();
+            keys.apply(client, settings);
+            if self.manager.borrow().as_ref() == manager.as_ref()
+                && self.client.get() == client
+                && self.native_shortcuts.borrow().is_none()
+            {
+                self.native_shortcuts.replace(Some(keys));
+            }
+        }
+    }
+
+    pub(super) fn native_shortcut_notice(&self) -> Option<&'static str> {
+        self.native_shortcuts
+            .borrow()
+            .as_ref()
+            .filter(|keys| keys.rejected())
+            .map(|_| "部分翻译快捷键未能注册，请检查冲突")
+    }
+
+    pub(super) fn native_resource_notice(&self) -> &'static str {
+        self.native_runtime.borrow().as_ref().map_or(
+            "资源状态不可用，使用当前快照",
+            native_runtime::Runtime::resource_status,
+        )
     }
 
     pub fn stop_platform(&self) {
         self.cancel_native_translation();
+        let shortcuts = self.native_shortcuts.borrow_mut().take();
+        drop(shortcuts);
         self.native_runtime.borrow_mut().take();
+        self.candidate_presentation
+            .set(CandidatePresentation::default());
         if !self.owned.borrow().is_empty() || self.pending_write.borrow().is_some() {
             self.isolate_owned("服务停止，尚未确认的输入保留在模块恢复材料中");
             if self.offer_recovery("服务停止，尚未确认的输入保留在模块恢复材料中")

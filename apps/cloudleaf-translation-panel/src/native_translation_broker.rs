@@ -1,8 +1,11 @@
-//! 使用现有面板控制器执行生产 TSF 的单任务。此入口仅在私有继承管道上运行。
+//! 使用现有面板控制器执行生产原生宿主的单任务。此入口仅在私有继承管道上运行。
+#[cfg(unix)]
+use crate::platform::UnavailableCredentialStore;
+#[cfg(windows)]
+use crate::platform::WindowsCredentialStore;
 use crate::{
     controller::{PanelController, ViewStatus},
-    platform::WindowsCredentialStore,
-    settings::{DirectionChoice, SettingsRepository},
+    settings::{DirectionChoice, ProviderChoice, SettingsRepository},
 };
 use cloudleaf_translation::{TranslationContext, TranslationKind};
 use cloudleaf_translation_ipc::{
@@ -19,7 +22,7 @@ use std::{
 pub fn run() -> i32 {
     let (send, commands) = mpsc::sync_channel(2);
     let reader = thread::Builder::new()
-        .name("cloudleaf-tsf-broker-commands".into())
+        .name("cloudleaf-native-broker-commands".into())
         .spawn(move || {
             let mut input = io::stdin().lock();
             while let Ok(Some(command)) = read_frame::<NativePanelCommand>(&mut input) {
@@ -45,17 +48,47 @@ pub fn run() -> i32 {
         return 2;
     }
     let repository = SettingsRepository::new(directory.clone());
+    let mut output = io::stdout().lock();
+    #[cfg(unix)]
+    let initial = match repository.load_primary() {
+        Ok(settings) if settings.provider == ProviderChoice::OfflineModel => settings,
+        Ok(settings) if settings.provider.uses_network() => {
+            return refuse_unix(
+                &mut output,
+                request,
+                "当前原生平台只启用离线翻译，原文未发送",
+            );
+        }
+        Ok(_) => {
+            return refuse_unix(
+                &mut output,
+                request,
+                "词典提供者不支持整句，可用候选释义或配置离线模型",
+            );
+        }
+        Err(_) => {
+            return refuse_unix(&mut output, request, "翻译主配置缺失或无效，未启动提供者");
+        }
+    };
     let Ok(exe) = std::env::current_exe() else {
         return 2;
     };
-    let Ok(mut panel) = PanelController::for_native_host(
+    #[cfg(windows)]
+    let panel = PanelController::for_native_host(
         directory,
         Arc::new(WindowsCredentialStore::default()),
         exe,
-    ) else {
+    );
+    #[cfg(unix)]
+    let panel = PanelController::for_offline_native_host(
+        directory,
+        Arc::new(UnavailableCredentialStore),
+        exe,
+        initial,
+    );
+    let Ok(mut panel) = panel else {
         return 2;
     };
-    let mut output = io::stdout().lock();
     let mut next_config = Instant::now();
     let mut started = false;
     let mut allow = false;
@@ -189,6 +222,15 @@ pub fn run() -> i32 {
                 };
             }
         }
+        if panel.status != ViewStatus::Preparing {
+            let label = match panel.settings.provider {
+                ProviderChoice::Dictionary => "本地词典",
+                ProviderChoice::Online => "已配置的在线服务",
+                ProviderChoice::OfflineModel => "本地离线模型",
+                ProviderChoice::LocalService => "本机回环服务",
+            };
+            snapshot.message = format!("提供者：{label}\n{}", snapshot.message);
+        }
         if snapshot != last {
             if !publish(&mut output, request, snapshot.clone()) {
                 break;
@@ -203,9 +245,30 @@ pub fn run() -> i32 {
     panel.begin_close();
     while !panel.close_ready() {
         panel.tick();
+        #[cfg(unix)]
+        if panel.close_deadline_reached() {
+            return 2;
+        }
         thread::sleep(Duration::from_millis(25));
     }
     0
+}
+
+#[cfg(unix)]
+fn refuse_unix(output: &mut impl io::Write, request: RequestKey, message: &str) -> i32 {
+    if publish(
+        output,
+        request,
+        NativePanelSnapshot {
+            terminal: true,
+            message: message.into(),
+            ..Default::default()
+        },
+    ) {
+        0
+    } else {
+        2
+    }
 }
 
 fn publish(out: &mut impl io::Write, request: RequestKey, snapshot: NativePanelSnapshot) -> bool {

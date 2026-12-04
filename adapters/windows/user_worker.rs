@@ -146,42 +146,8 @@ fn prepare(
     let reservation = Arc::new(
         budget::reserve_batch(1, estimate).ok_or("用户层构建超过现有128MiB容量，原快照保留")?,
     );
-    let mut tsv = String::from(
-        "# cloudleaf-lexicon-v2\nid\tpinyin\ttext\tfrequency\tfrequency_kind\tannotation\tsource\tsource_record_id\tlicense_id\n",
-    );
-    for entry in dictionary.entries().values().filter(|e| e.enabled) {
-        tsv.push_str(&format!(
-            "{}\t{}\t{}\t\tunknown\t\tuser\t{}\tLicenseRef-User-Private\n",
-            entry.id, entry.pinyin, entry.text, entry.id
-        ));
-    }
-    let mut preferences = std::collections::BTreeMap::new();
-    for ((id, fingerprint), count) in dictionary.preferences() {
-        let actual = if id.starts_with("user:") {
-            dictionary
-                .get(id)
-                .filter(|e| e.enabled)
-                .map(|e| cloudleaf_user::fingerprint(&e.text, &e.pinyin))
-        } else {
-            base.entry_fingerprint(id)
-        };
-        let units = u32::from(cloudleaf_user::choice_units(*count));
-        if units > 0 && actual.as_ref() == Some(fingerprint) {
-            preferences.insert(id.clone(), units);
-        }
-    }
-    let mut snapshot = base
-        .with_user_layer(&tsv, &preferences)
-        .map_err(|_| "用户层组合索引失败")?;
-    snapshot
-        .bind_user_state(&dictionary.to_bytes())
-        .map_err(|_| "用户状态身份失败")?;
-    let snapshot = Arc::new(snapshot);
-    let language = language
-        .as_ref()
-        .map(|l| l.for_user_layer(base, &snapshot).map(Arc::new))
-        .transpose()
-        .map_err(|_| "模型用户层绑定失败")?;
+    let (snapshot, language) =
+        cloudleaf_settings::prepare_user_layer(base, language.as_ref(), dictionary)?;
     let actual = snapshot.incremental_estimated_bytes()
         + dictionary.estimated_bytes() * 2
         + language

@@ -156,6 +156,16 @@ impl Default for LanguageResourceConfig {
 }
 
 impl LanguageResourceConfig {
+    /// 已登记的旧基础词库仍须通过资源管理器的本次读入验证。
+    pub fn previous_verified_base(&self) -> Option<Self> {
+        let base = self.previous_base.clone()?;
+        Some(Self {
+            base: Some(base),
+            supplement_enabled: false,
+            ..self.clone()
+        })
+    }
+
     fn validate(&self) -> Result<(), ResourceError> {
         if self.schema_version != 1
             || self.revision == 0
@@ -193,6 +203,7 @@ pub enum ResourceError {
     Unapproved,
     NoPrevious,
     Io,
+    MissingResource,
     VerifyResource,
     IncompatibleLayers,
     Capacity,
@@ -206,6 +217,7 @@ impl fmt::Display for ResourceError {
             Self::Unapproved => "资源身份与该槽位的已核对来源不匹配",
             Self::NoPrevious => "此槽没有可回退的选择",
             Self::Io => "资源文件或设置无法读写",
+            Self::MissingResource => "找不到选定的词典文件",
             Self::VerifyResource => "资源 SHA-256、TSV 结构或索引校验失败",
             Self::IncompatibleLayers => "基础与补充的稳定词条 ID 或组合格式冲突",
             Self::Capacity => "词典文件或已准备索引超出装载容量",
@@ -430,21 +442,27 @@ impl LanguageResourceIdentity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceState {
+    StartupFallback,
     Preparing,
     Prepared,
     Deferred,
     Applied,
     Rejected,
+    ReloadRequired,
+    Recovered,
 }
 
 impl ResourceState {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::StartupFallback => "正在使用应急词库",
             Self::Preparing => "后台验证与装载",
             Self::Prepared => "后台快照已准备",
             Self::Deferred => "等待组合与提交收尾",
             Self::Applied => "宿主已应用",
             Self::Rejected => "应用失败，保留旧快照",
+            Self::ReloadRequired => "超出热切换预算，需要重载宿主",
+            Self::Recovered => "新资源不可用，旧基础词库已恢复",
         }
     }
 }
@@ -573,14 +591,21 @@ fn verify_dictionary(artifact: &DictionaryArtifact) -> Result<(), ResourceError>
 }
 
 fn read_dictionary(artifact: &DictionaryArtifact) -> Result<Vec<u8>, ResourceError> {
-    let info = fs::metadata(artifact.path()).map_err(|_| ResourceError::Io)?;
+    let io_error = |error: io::Error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            ResourceError::MissingResource
+        } else {
+            ResourceError::Io
+        }
+    };
+    let info = fs::metadata(artifact.path()).map_err(io_error)?;
     if !info.is_file() {
         return Err(ResourceError::VerifyResource);
     }
     if info.len() > RESOURCE_BYTES as u64 {
         return Err(ResourceError::Capacity);
     }
-    let bytes = read_bounded(artifact.path(), RESOURCE_BYTES).map_err(|_| ResourceError::Io)?;
+    let bytes = read_bounded(artifact.path(), RESOURCE_BYTES).map_err(io_error)?;
     if bytes.len() > RESOURCE_BYTES {
         return Err(ResourceError::Capacity);
     }
