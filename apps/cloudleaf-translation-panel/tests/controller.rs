@@ -133,6 +133,8 @@ fn active_dictionary_identity_invalidates_panel_definition_and_translation() {
     let mut receipt = ResourceReceipt {
         host_id: "owned-test".into(),
         process_id: std::process::id(),
+        configuration_directory: None,
+        user_directory: None,
         desired_revision: 1,
         active_revision: 1,
         generation: 1,
@@ -153,6 +155,7 @@ fn active_dictionary_identity_invalidates_panel_definition_and_translation() {
             model_sha256: None,
         },
         user_generation: None,
+        user_error: None,
         state: ResourceState::Applied,
         error: None,
     };

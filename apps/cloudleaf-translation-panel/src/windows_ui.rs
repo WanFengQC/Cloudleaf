@@ -2,7 +2,9 @@
 
 use crate::center::UserAction;
 use crate::controller::PanelController;
-use crate::definitions::DefinitionDirection;
+use crate::definitions::{
+    CandidateDefinitionSource, DefinitionDirection, save_candidate_definition_source,
+};
 use crate::platform::{WindowsCredentialStore, copy_unicode};
 use crate::resources::ResourceSlot;
 use crate::settings::{DirectionChoice, ProviderChoice, Settings, WorkerPriority, WorkerThreads};
@@ -105,6 +107,8 @@ const DEFINITION_HASH: usize = 602;
 const DEFINITION_MODE: usize = 603;
 const DEFINITION_QUERY: usize = 604;
 const DEFINITION_STATUS: usize = 605;
+const DEFINITION_CANDIDATE_ON: usize = 608;
+const DEFINITION_CANDIDATE_OFF: usize = 609;
 const DEFINITION_CONTENT: usize = 606;
 const DEFINITION_COPY: usize = 607;
 
@@ -129,6 +133,7 @@ struct Control {
 }
 struct WindowState {
     controller: PanelController,
+    directory: PathBuf,
     controls: Vec<Control>,
     parent: HWND,
     font: HFONT,
@@ -164,12 +169,16 @@ pub fn show_error(text: &str) {
 
 pub fn run(directory: PathBuf, dictionary: Option<PathBuf>) -> Result<(), String> {
     let controller = PanelController::new(
-        directory,
+        directory.clone(),
         dictionary,
         Arc::new(WindowsCredentialStore::default()),
     )
     .map_err(|_| "无法启动后台设置线程".to_owned())?;
-    let state = Box::new(RefCell::new(WindowState::new(controller, null_mut())));
+    let state = Box::new(RefCell::new(WindowState::new(
+        controller,
+        null_mut(),
+        directory,
+    )));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
@@ -341,9 +350,10 @@ unsafe extern "system" fn window_proc(
 }
 
 impl WindowState {
-    fn new(controller: PanelController, parent: HWND) -> Self {
+    fn new(controller: PanelController, parent: HWND, directory: PathBuf) -> Self {
         Self {
             controller,
+            directory,
             controls: Vec::new(),
             parent,
             font: null_mut(),
@@ -762,13 +772,29 @@ impl WindowState {
                 [306, 148, 94, 30],
                 true,
             );
-            self.add(DEFINITION_STATUS, "STATIC", "", 0, [0, 193, 400, 35], true);
+            self.add(
+                DEFINITION_CANDIDATE_ON,
+                "BUTTON",
+                "在系统候选中启用",
+                BS_PUSHBUTTON as u32,
+                [0, 190, 152, 30],
+                true,
+            );
+            self.add(
+                DEFINITION_CANDIDATE_OFF,
+                "BUTTON",
+                "关闭候选释义",
+                BS_PUSHBUTTON as u32,
+                [162, 190, 120, 30],
+                true,
+            );
+            self.add(DEFINITION_STATUS, "STATIC", "", 0, [0, 234, 400, 35], true);
             self.add(
                 DEFINITION_CONTENT,
                 "EDIT",
                 "",
                 ES_MULTILINE as u32 | ES_READONLY as u32 | WS_VSCROLL | WS_BORDER,
-                [0, 234, 400, 410],
+                [0, 275, 400, 366],
                 true,
             );
             SendMessageW(
@@ -1354,6 +1380,29 @@ impl WindowState {
                         self.controller.definitions.notice =
                             "无法开始查询，请核对原文、绝对路径和 SHA-256".into();
                     }
+                    Ok(())
+                }
+                DEFINITION_CANDIDATE_ON | DEFINITION_CANDIDATE_OFF => {
+                    let applied = if id == DEFINITION_CANDIDATE_ON {
+                        read_text(self.control(DEFINITION_INDEX), 4096)
+                            .and_then(|path| {
+                                read_text(self.control(DEFINITION_HASH), 64).and_then(|sha| {
+                                    CandidateDefinitionSource::new(PathBuf::from(path), sha)
+                                })
+                            })
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                    .and_then(|source| save_candidate_definition_source(&self.directory, source));
+                    self.controller.definitions.notice = match (applied, id) {
+                        (Ok(()), DEFINITION_CANDIDATE_ON) => {
+                            "已保存候选释义来源，查询时核验研究索引"
+                        }
+                        (Ok(()), _) => "已关闭候选释义",
+                        (Err(_), _) => "无法保存，请核对本地绝对路径、SHA-256 与写入权限",
+                    }
+                    .into();
                     Ok(())
                 }
                 DEFINITION_COPY => {
@@ -1972,6 +2021,15 @@ impl WindowState {
                     .map_or_else(|| "未发布用户层".into(), |n| n.to_string()),
                 host.error.as_deref().unwrap_or("")
             );
+            if let Some(directory) = &host.configuration_directory {
+                let _ = writeln!(summary, "配置目录：{}\r", directory.display());
+            }
+            if let Some(directory) = &host.user_directory {
+                let _ = writeln!(summary, "用户词库目录：{}\r", directory.display());
+            }
+            if let Some(error) = &host.user_error {
+                let _ = writeln!(summary, "用户词库：{error}\r");
+            }
             render_dictionary_identity(&mut summary, "基础", &host.active.base);
             if let Some(supplement) = &host.active.supplement {
                 render_dictionary_identity(&mut summary, "补充", supplement);
@@ -2046,6 +2104,9 @@ impl WindowState {
                 receipt.dictionary_version.as_deref().unwrap_or("未报告"),
                 receipt.reason.map_or("", |reason| reason.label())
             );
+            if let Some(directory) = &receipt.configuration_directory {
+                let _ = writeln!(summary, "配置目录：{}\r", directory.display());
+            }
         }
         for (i, role) in ["基础词典", "补充词典"].into_iter().enumerate() {
             let _ = write!(
@@ -2179,9 +2240,12 @@ mod tests {
     fn native_kind_control_uses_capabilities_instead_of_provider_label() {
         let directory =
             std::env::temp_dir().join(format!("cloudleaf-r13-mode-{}", std::process::id()));
-        let mut controller =
-            PanelController::new(directory, None, Arc::new(WindowsCredentialStore::default()))
-                .unwrap();
+        let mut controller = PanelController::new(
+            directory.clone(),
+            None,
+            Arc::new(WindowsCredentialStore::default()),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while controller.settings_serial == 0 {
             controller.tick();
@@ -2220,7 +2284,7 @@ mod tests {
                 null(),
             ));
             assert!(!window.0.is_null());
-            let mut state = WindowState::new(controller, window.0);
+            let mut state = WindowState::new(controller, window.0, directory);
             state.create_controls(window.0);
             state.render();
             assert_eq!(SendMessageW(state.control(KIND), CB_GETCOUNT, 0, 0), 3);
@@ -2239,9 +2303,12 @@ mod tests {
     fn rendering_unavailable_provider_preserves_status_and_error() {
         let directory =
             std::env::temp_dir().join(format!("cloudleaf-r12-unavailable-{}", std::process::id()));
-        let mut controller =
-            PanelController::new(directory, None, Arc::new(WindowsCredentialStore::default()))
-                .unwrap();
+        let mut controller = PanelController::new(
+            directory.clone(),
+            None,
+            Arc::new(WindowsCredentialStore::default()),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while controller.settings_serial == 0 {
             controller.tick();
@@ -2267,7 +2334,7 @@ mod tests {
                 null(),
             ));
             assert!(!window.0.is_null());
-            let mut state = WindowState::new(controller, window.0);
+            let mut state = WindowState::new(controller, window.0, directory);
             state.create_controls(window.0);
             state.render();
             assert_eq!(
@@ -2283,9 +2350,12 @@ mod tests {
     fn cancel_and_delete_clear_unsaved_password_text() {
         let directory =
             std::env::temp_dir().join(format!("cloudleaf-r12-password-{}", std::process::id()));
-        let mut controller =
-            PanelController::new(directory, None, Arc::new(WindowsCredentialStore::default()))
-                .unwrap();
+        let mut controller = PanelController::new(
+            directory.clone(),
+            None,
+            Arc::new(WindowsCredentialStore::default()),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while controller.settings_serial == 0 {
             controller.tick();
@@ -2308,7 +2378,7 @@ mod tests {
                 null(),
             ));
             assert!(!window.0.is_null());
-            let mut state = WindowState::new(controller, window.0);
+            let mut state = WindowState::new(controller, window.0, directory);
             state.create_controls(window.0);
             state.render();
             // endpoint为空，删除仅验证UI清理，不会访问任何生产凭据。
@@ -2332,9 +2402,12 @@ mod tests {
     fn refresh_preserves_native_selection_until_the_change_notification() {
         let directory =
             std::env::temp_dir().join(format!("cloudleaf-r12-native-{}", std::process::id()));
-        let mut controller =
-            PanelController::new(directory, None, Arc::new(WindowsCredentialStore::default()))
-                .unwrap();
+        let mut controller = PanelController::new(
+            directory.clone(),
+            None,
+            Arc::new(WindowsCredentialStore::default()),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while controller.settings_serial == 0 {
             controller.tick();
@@ -2357,7 +2430,7 @@ mod tests {
                 null(),
             ));
             assert!(!window.0.is_null());
-            let mut state = WindowState::new(controller, window.0);
+            let mut state = WindowState::new(controller, window.0, directory);
             state.create_controls(window.0);
             state.render();
             SendMessageW(state.control(DIRECTION), CB_SETCURSEL, 1, 0);

@@ -69,7 +69,11 @@ pub(crate) struct SetupHandle {
 }
 
 impl SetupHandle {
-    pub fn start(directory: PathBuf, store: Arc<dyn CredentialStore>) -> std::io::Result<Self> {
+    pub fn start(
+        directory: PathBuf,
+        store: Arc<dyn CredentialStore>,
+        worker_neighbor: Option<PathBuf>,
+    ) -> std::io::Result<Self> {
         let (sender, commands) = mpsc::sync_channel(8);
         let (events, receiver) = mpsc::sync_channel(8);
         let thread = thread::Builder::new()
@@ -93,10 +97,24 @@ impl SetupHandle {
                             if dictionary.is_some() {
                                 settings.dictionary_path = dictionary;
                             }
-                            SetupEvent::Prepared(Box::new(prepare(settings, store.clone(), notice)))
+                            // 生产 TSF 只创建待授权的传输。控制器的每任务授权仍是发起请求的前置。
+                            if worker_neighbor.is_some() && settings.provider.uses_network() {
+                                settings.network_enabled = true;
+                            }
+                            SetupEvent::Prepared(Box::new(prepare(
+                                settings,
+                                store.clone(),
+                                notice,
+                                worker_neighbor.as_deref(),
+                            )))
                         }
                         SetupCommand::Apply(settings) => {
-                            let prepared = prepare(settings, store.clone(), "设置已应用".into());
+                            let prepared = prepare(
+                                settings,
+                                store.clone(),
+                                "设置已应用".into(),
+                                worker_neighbor.as_deref(),
+                            );
                             match repository.save(&prepared.settings) {
                                 Ok(()) => SetupEvent::Saved(Box::new(prepared)),
                                 Err(error) => SetupEvent::SaveRejected(format!(
@@ -176,7 +194,12 @@ fn unavailable(settings: Settings, reason: &str) -> Prepared {
     }
 }
 
-fn prepare(settings: Settings, store: Arc<dyn CredentialStore>, notice: String) -> Prepared {
+fn prepare(
+    settings: Settings,
+    store: Arc<dyn CredentialStore>,
+    notice: String,
+    worker_neighbor: Option<&Path>,
+) -> Prepared {
     let glossary = match (&settings.provider, &settings.offline_glossary) {
         (ProviderChoice::OfflineModel, Some(path)) => match load_glossary(path) {
             Some(glossary) => glossary,
@@ -216,6 +239,12 @@ fn prepare(settings: Settings, store: Arc<dyn CredentialStore>, notice: String) 
                 let config = settings
                     .worker_config(catalog.clone(), expected_sha256)
                     .map_err(TranslationError::OfflineWorker)?;
+                let config = match worker_neighbor {
+                    Some(path) => config
+                        .for_host_executable(path.to_owned())
+                        .map_err(TranslationError::OfflineWorker)?,
+                    None => config,
+                };
                 let provider = WorkerProvider::new(config);
                 worker = Some(provider.observer());
                 (Arc::new(provider), None)
@@ -242,7 +271,9 @@ fn prepare(settings: Settings, store: Arc<dyn CredentialStore>, notice: String) 
         let service = TranslationService::new(
             registry,
             ServiceLimits {
-                workers: if settings.provider == ProviderChoice::OfflineModel {
+                workers: if settings.provider == ProviderChoice::OfflineModel
+                    || worker_neighbor.is_some()
+                {
                     1
                 } else {
                     2

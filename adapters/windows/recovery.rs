@@ -27,6 +27,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 const CLEANUP: u32 = WM_APP + 0x3a2;
 const REPAIR: u32 = WM_APP + 0x3a3;
+const PRODUCT_TIMER: usize = 40;
 const MATERIAL_LIMIT: usize = 1024 * 1024;
 const CONTEXT_LIMIT: usize = 32;
 const NOTICE_ATTEMPTS: u8 = 4;
@@ -1067,6 +1068,7 @@ fn dispatch(broker: bool, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             Arc::increment_strong_count(ptr); let view = Arc::from_raw(ptr); let _callback=CallbackGuard::new(view.clone());
             match message {
                 WM_CREATE if broker => {
+                    if SetTimer(Some(window), PRODUCT_TIMER, 120, None) == 0 { return Err(Error::from_thread()); }
                     for (id,text,y) in [(3,"重新打开本实例恢复材料",8),(4,"查看本进程其他未解决材料",44),(5,"明确放弃本进程全部恢复材料",80)] {
                         CreateWindowExW(WINDOW_EX_STYLE::default(), windows_core::w!("BUTTON"), PCWSTR(wide(text).as_ptr()), WS_CHILD | WS_VISIBLE, 12, y, 350, 30, Some(window), Some(HMENU(id as *mut _)), None, None)?;
                     }
@@ -1081,6 +1083,7 @@ fn dispatch(broker: bool, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
                     let edit = CreateWindowExW(WS_EX_CLIENTEDGE, windows_core::w!("EDIT"), PCWSTR::null(), WS_CHILD | WS_VISIBLE | WS_VSCROLL | WINDOW_STYLE(ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32), 12, 112, 600, 270, Some(window), None, None, None)?;
                     view.edit.set(edit); Ok(LRESULT(0))
                 }
+                WM_TIMER if broker && w.0 == PRODUCT_TIMER => { if let Some(host) = owner_host(&view) { host.poll_native_runtime(); } Ok(LRESULT(0)) }
                 watchdog::NOTICE => { if let Some(host) = owner_host(&view) { host.watchdog_notice()?; } Ok(LRESULT(0)) }
                 CLEANUP => { view.endpoint.pending.store(false, Ordering::Release); view.endpoint.attempts.store(0, Ordering::Release); super::watchdog::reap(); reap(); Ok(LRESULT(0)) }
                 REPAIR => { if view.store.has_material() { let _ = ShowWindow(view.broker.get(), SW_SHOWNOACTIVATE); } Ok(LRESULT(0)) }

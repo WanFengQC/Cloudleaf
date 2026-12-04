@@ -1,10 +1,11 @@
 //! 进程内 COM 服务与 TSF 生命周期；不在 DllMain 获取锁或初始化 COM。
 use super::{
     SERVICE_ID, boundary, keys,
-    session::{Host, Shared},
+    session::{Shared, native_runtime, native_translation},
+    translation_menu,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::c_void,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -69,10 +70,12 @@ impl IClassFactory_Impl for Factory_Impl {
             if iid.is_null() {
                 return Err(Error::from_hresult(E_POINTER));
             }
-            let host = Host::new()?;
+            let host = native_runtime::new_host()?;
             let service: ITfTextInputProcessor = Service {
                 host,
                 cookie: Cell::new(None),
+                translation_menu: RefCell::new(None),
+                translation_keys: RefCell::new(None),
             }
             .into();
             // 安全：iid/out 是有效 COM 参数，query 增加返回接口引用计数。
@@ -128,6 +131,9 @@ pub unsafe extern "system" fn DllGetClassObject(
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     super::watchdog::reap();
     super::recovery::request_owner_cleanup();
+    native_runtime::reap();
+    native_translation::reap();
+    super::candidate::reap_definition();
     if OBJECTS.load(Ordering::Acquire) == 0 && LOCKS.load(Ordering::Acquire) == 0 {
         S_OK
     } else {
@@ -144,6 +150,8 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 struct Service {
     host: Shared,
     cookie: Cell<Option<u32>>,
+    translation_menu: RefCell<Option<translation_menu::Registration>>,
+    translation_keys: RefCell<Option<translation_menu::Shortcuts>>,
 }
 impl ITfTextInputProcessor_Impl for Service_Impl {
     fn Activate(&self, manager: Ref<ITfThreadMgr>, client: u32) -> Result<()> {
@@ -205,12 +213,21 @@ impl ITfTextInputProcessor_Impl for Service_Impl {
                     .handle(cloudleaf_types::InputEvent::Deactivate);
                 return Err(error);
             }
+            self.host.start_native_runtime();
+            self.translation_menu
+                .replace(translation_menu::Registration::attach(&manager, &self.host).ok());
+            self.translation_keys
+                .replace(translation_menu::Shortcuts::attach(&manager, client).ok());
             Ok(())
         })
     }
     fn Deactivate(&self) -> Result<()> {
         boundary(|| {
             self.host.check()?;
+            let menu = self.translation_menu.borrow_mut().take();
+            let shortcuts = self.translation_keys.borrow_mut().take();
+            drop(menu);
+            drop(shortcuts);
             let mut cleanup = self.host.invalidate();
             let manager = self.host.manager.borrow_mut().take();
             if let Some(manager) = manager {
@@ -289,10 +306,24 @@ impl ITfKeyEventSink_Impl for Service_Impl {
             Ok(false.into())
         })
     }
-    fn OnPreservedKey(&self, _context: Ref<ITfContext>, _guid: *const GUID) -> Result<BOOL> {
+    fn OnPreservedKey(&self, context: Ref<ITfContext>, guid: *const GUID) -> Result<BOOL> {
         boundary(|| {
             self.host.check()?;
-            Ok(false.into())
+            let Some(context) = context.as_ref() else {
+                return Ok(false.into());
+            };
+            if guid.is_null() || self.host.context.borrow().as_ref() != Some(context) {
+                return Ok(false.into());
+            }
+            // 安全：TSF 按契约传入本次调用有效的 GUID；只有成功登记的快捷键才可接管。
+            let command = self
+                .translation_keys
+                .borrow()
+                .as_ref()
+                .and_then(|keys| keys.command(unsafe { guid.read() }));
+            Ok(command
+                .is_some_and(|command| self.host.translation_command(command, true).is_ok())
+                .into())
         })
     }
 }

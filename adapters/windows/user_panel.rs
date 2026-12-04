@@ -16,7 +16,7 @@ const EXPORT: usize = 111;
 const IMPORT: usize = 112;
 const RECOVER: usize = 113;
 
-pub(super) enum Command {
+pub(in crate::native::session) enum Command {
     Add {
         text: String,
         pinyin: String,

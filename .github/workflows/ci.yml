@@ -35,6 +35,13 @@ jobs:
         run: cargo test --workspace --doc --locked --offline
       - name: Release workspace build
         run: cargo build --workspace --release --locked --offline
+      - name: Windows TSF isolated broker and COM writeback
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CLOUDLEAF_ROUND40_BROKER = (Resolve-Path 'target/release/cloudleaf-translation-panel.exe').Path
+          cargo test -p cloudleaf-windows-ime --lib --locked --offline round40_tsf_translates -- --ignored --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Dependency, license and fixture audit
         run: python scripts/check_workspace.py
       - name: Install pinned development vulnerability auditor
@@ -59,7 +66,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round39-windows
+          name: integration-round40-windows
           path: |
             target/release/cloudleaf-cli.exe
             target/release/cloudleaf-ime.exe
@@ -134,13 +141,14 @@ jobs:
             docs/reports/round-37/integration-round37-design.md
             docs/reports/round-38/integration-round38-design.md
             docs/reports/round-39/design.md
+            docs/reports/round-40/design.md
             docs/reports/round-22/testing/round22-native-translation-manual.md
           if-no-files-found: error
       - name: Upload Linux headless integration tools
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round39-linux
+          name: integration-round40-linux
           path: |
             target/release/cloudleaf-cli
             target/release/cloudleaf-bridge-headless
@@ -200,6 +208,7 @@ jobs:
             docs/reports/round-37/integration-round37-design.md
             docs/reports/round-38/integration-round38-design.md
             docs/reports/round-39/design.md
+            docs/reports/round-40/design.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

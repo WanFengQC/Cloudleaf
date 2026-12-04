@@ -6,6 +6,7 @@ use super::{
     recovery::RecoveryWindow,
     watchdog::{Detection, Watchdog},
 };
+#[cfg(test)]
 use cloudleaf_dictionary::{Dictionary, PROTOTYPE_TSV};
 use cloudleaf_input::{
     ExperimentalStrategy, InputConfig, InputEngine, LanguageSnapshot, SearchCapacityBounds,
@@ -33,6 +34,21 @@ use windows::Win32::{
     UI::TextServices::*,
 };
 use windows_core::{Error, Interface, Result, implement};
+#[path = "native_mode.rs"]
+mod native_mode;
+#[path = "native_runtime.rs"]
+pub(super) mod native_runtime;
+#[path = "native_translation.rs"]
+pub(super) mod native_translation;
+
+pub(crate) fn candidate_panel_executable() -> windows_core::Result<std::path::PathBuf> {
+    native_translation::panel_executable()
+}
+
+pub(crate) fn candidate_settings_directory() -> windows_core::Result<std::path::PathBuf> {
+    native_runtime::settings_directory()
+}
+
 pub(crate) const QUEUE_LIMIT: usize = 32;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) type Shared = Rc<Host>;
@@ -50,10 +66,16 @@ pub(crate) struct Host {
     epoch_cost: (usize, usize),
     epoch_budget: RefCell<Option<(u64, Arc<budget::Reservation>)>>,
     pending_write: RefCell<Option<PendingWrite>>,
+    native_runtime: RefCell<Option<native_runtime::Runtime>>,
+    native_translation: RefCell<Option<native_translation::NativeTranslation>>,
+    #[cfg(test)]
+    translation_fixture: RefCell<Option<(std::path::PathBuf, Option<std::path::PathBuf>)>>,
     pub owner: u32,
     pub epoch: Cell<u64>,
     pub engine: RefCell<InputEngine>,
     projection: RefCell<InputEngine>,
+    // 即使服务停用，外部 COM 引用仍可保留 Host 和实际索引。
+    native_snapshot_reservation: RefCell<[Option<Arc<budget::Reservation>>; 2]>,
     instance: u64,
     native_sequence: Cell<u64>,
     owned: RefCell<Ledger>,
@@ -135,6 +157,7 @@ fn same_semantics(actual: &EventResult, planned: &EventResult) -> bool {
     actual == &planned
 }
 /// 从固定的已加载原型字段推导保守容量；所有输入/候选上界均来自现有核心约定。
+#[cfg(test)]
 fn recovery_cost() -> (usize, usize) {
     static COST: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
     *COST.get_or_init(|| {
@@ -215,6 +238,7 @@ fn search_recovery_cost(bounds: SearchCapacityBounds) -> Result<((usize, usize),
 }
 
 impl Host {
+    #[cfg(test)]
     pub fn new() -> Result<Shared> {
         let dictionary =
             Dictionary::from_tsv(PROTOTYPE_TSV).map_err(|_| Error::from_hresult(E_FAIL))?;
@@ -361,11 +385,16 @@ impl Host {
             epoch_cost,
             epoch_budget: RefCell::new(None),
             pending_write: RefCell::new(None),
+            native_runtime: RefCell::new(None),
+            native_translation: RefCell::new(None),
+            #[cfg(test)]
+            translation_fixture: RefCell::new(None),
             // 安全：只读取线程标识，没有外部资源。
             owner: unsafe { GetCurrentThreadId() },
             epoch: Cell::new(1),
             engine: RefCell::new(engine),
             projection: RefCell::new(projection),
+            native_snapshot_reservation: RefCell::new([None, None]),
             instance: NEXT_INSTANCE
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                     value.checked_add(1)
@@ -484,7 +513,26 @@ impl Host {
         *self.watchdog.borrow_mut() = Some(monitor);
         Ok(())
     }
+    #[cfg(not(test))]
+    pub(super) fn start_native_runtime(&self) {
+        let runtime = native_runtime::Runtime::start(self).ok();
+        self.native_runtime.replace(runtime);
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_native_runtime(&self) {}
+
+    pub(super) fn poll_native_runtime(self: &Shared) {
+        self.poll_native_translation();
+        let translation_busy = self.native_translation_busy();
+        if let Some(runtime) = self.native_runtime.borrow_mut().as_mut() {
+            runtime.tick(self, translation_busy);
+        }
+    }
+
     pub fn stop_platform(&self) {
+        self.cancel_native_translation();
+        self.native_runtime.borrow_mut().take();
         if !self.owned.borrow().is_empty() || self.pending_write.borrow().is_some() {
             self.isolate_owned("服务停止，尚未确认的输入保留在模块恢复材料中");
             if self.offer_recovery("服务停止，尚未确认的输入保留在模块恢复材料中")
@@ -967,6 +1015,10 @@ impl Host {
     }
     fn invalidate_mode(self: &Shared, synchronous_cleanup: bool) -> Result<()> {
         self.check()?;
+        self.cancel_native_translation();
+        if let Some(runtime) = self.native_runtime.borrow().as_ref() {
+            runtime.invalidate_learning();
+        }
         self.epoch.set(
             self.epoch
                 .get()
@@ -1528,9 +1580,19 @@ impl Host {
                 match outcome {
                     Ok(()) => {
                         self.unknown_text.set(false);
+                        let selection = self.engine.borrow().pending_selection().cloned();
                         self.engine
                             .borrow_mut()
                             .handle(InputEvent::CommitSucceeded { id: commit.id });
+                        if self.native_runtime.borrow().is_some()
+                            && let Some(selection) =
+                                selection.filter(|chosen| chosen.commit_id == commit.id)
+                            && let Ok(true) = scope_allows(context, ec, true)
+                            && self.epoch.get() == epoch
+                            && let Some(runtime) = self.native_runtime.borrow().as_ref()
+                        {
+                            runtime.record_selection(&selection);
+                        }
                     }
                     Err((CommitOutcome::NotApplied, e)) => {
                         self.engine
@@ -1585,6 +1647,17 @@ impl Host {
         ec: u32,
         result: &EventResult,
     ) -> std::result::Result<(), (CommitOutcome, Error)> {
+        self.render_with_proof(context, ec, result, || true)
+    }
+
+    fn render_with_proof(
+        self: &Shared,
+        context: &ITfContext,
+        ec: u32,
+        result: &EventResult,
+        before_write: impl FnOnce() -> bool,
+    ) -> std::result::Result<(), (CommitOutcome, Error)> {
+        let mut before_write = Some(before_write);
         let mut attempted = false;
         let epoch = self.epoch.get();
         let current = || -> Result<()> {
@@ -1606,6 +1679,9 @@ impl Host {
             // 空文本删除与普通写入共用不确定性边界，失败后旧 range 绝不自动擦除。
             if attempted {
                 return Ok(());
+            }
+            if before_write.take().is_none_or(|validate| !validate()) {
+                return Err(Error::from_hresult(windows::Win32::Foundation::E_ABORT));
             }
             attempted = true;
             self.unknown_text.set(true);
@@ -2063,6 +2139,9 @@ impl Drop for OwnedVariant {
     }
 }
 fn scope_allows_input(context: &ITfContext, ec: u32) -> Result<bool> {
+    scope_allows(context, ec, false)
+}
+fn scope_allows(context: &ITfContext, ec: u32, sensitive: bool) -> Result<bool> {
     // 安全：当前 context 的同步编辑锁有效；只读取选择范围的输入范围属性，不读取文本。
     unsafe {
         let property = context.GetAppProperty(&GUID_PROP_INPUTSCOPE)?;
@@ -2093,7 +2172,20 @@ fn scope_allows_input(context: &ITfContext, ec: u32) -> Result<bool> {
             && count <= 1024
             && (count == 0 || !buffer.is_null())
             && (count == 0
-                || !std::slice::from_raw_parts(buffer, count as usize).contains(&IS_PASSWORD));
+                || !std::slice::from_raw_parts(buffer, count as usize)
+                    .iter()
+                    .any(|scope| {
+                        *scope == IS_PASSWORD
+                            || sensitive
+                                && [
+                                    IS_PRIVATE,
+                                    IS_NUMERIC_PASSWORD,
+                                    IS_NUMERIC_PIN,
+                                    IS_ALPHANUMERIC_PIN,
+                                    IS_ALPHANUMERIC_PIN_SET,
+                                ]
+                                .contains(scope)
+                    }));
         CoTaskMemFree(Some(buffer.cast()));
         result?;
         Ok(allowed)

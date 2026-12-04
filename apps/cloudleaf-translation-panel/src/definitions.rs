@@ -1,6 +1,8 @@
+use cloudleaf_settings::{read_bounded, write_atomic};
 use cloudleaf_translation::{ReadPolicy, SemanticDictionary, TranslationError};
+use serde::{Deserialize, Serialize};
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DefinitionDirection {
@@ -31,9 +33,106 @@ pub(crate) struct DefinitionRequest {
     pub direction: DefinitionDirection,
 }
 
-pub(crate) struct DefinitionLookup {
+pub struct DefinitionLookup {
     pub total: usize,
     pub text: String,
+}
+
+const CANDIDATE_SOURCE: &str = "candidate-definitions.json";
+const MAX_SOURCE_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateDefinitionSource {
+    path: PathBuf,
+    sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CandidateDefinitionConfig {
+    version: u32,
+    source: Option<CandidateDefinitionSource>,
+}
+
+impl CandidateDefinitionSource {
+    pub fn new(path: PathBuf, sha256: String) -> Result<Self, TranslationError> {
+        #[cfg(windows)]
+        let local = matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(prefix)) if matches!(
+                prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+            )
+        );
+        #[cfg(not(windows))]
+        let local = true;
+        if !local
+            || !path.is_absolute()
+            || sha256.len() != 64
+            || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(TranslationError::InvalidConfig);
+        }
+        Ok(Self {
+            path,
+            sha256: sha256.to_ascii_lowercase(),
+        })
+    }
+}
+
+pub fn save_candidate_definition_source(
+    directory: &Path,
+    source: Option<CandidateDefinitionSource>,
+) -> Result<(), TranslationError> {
+    let object = CandidateDefinitionConfig { version: 1, source };
+    let bytes = serde_json::to_vec(&object).map_err(|_| TranslationError::InvalidConfig)?;
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(TranslationError::InvalidConfig);
+    }
+    std::fs::create_dir_all(directory).map_err(|_| TranslationError::ProviderUnavailable)?;
+    write_atomic(&directory.join(CANDIDATE_SOURCE), &bytes)
+        .map_err(|_| TranslationError::ProviderUnavailable)
+}
+
+fn load_candidate_definition_source(
+    directory: &Path,
+) -> Result<Option<CandidateDefinitionSource>, TranslationError> {
+    let bytes = match read_bounded(&directory.join(CANDIDATE_SOURCE), MAX_SOURCE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(TranslationError::InvalidConfig),
+    };
+    let config: CandidateDefinitionConfig =
+        serde_json::from_slice(&bytes).map_err(|_| TranslationError::InvalidConfig)?;
+    if config.version != 1 {
+        return Err(TranslationError::InvalidConfig);
+    }
+    config
+        .source
+        .map(|source| CandidateDefinitionSource::new(source.path, source.sha256))
+        .transpose()
+}
+
+/// 供用户显式触发的后台查询，沿用研究索引的来源和格式。
+pub fn lookup_candidate_definition(
+    directory: &Path,
+    text: &str,
+) -> Result<Option<DefinitionLookup>, TranslationError> {
+    let Some(source) = load_candidate_definition_source(directory)? else {
+        return Ok(None);
+    };
+    let mut cache = DictionaryCache::default();
+    let result = cache.lookup_at(
+        source.path.clone(),
+        source.sha256.clone(),
+        text,
+        DefinitionDirection::ChineseHeadword,
+    )?;
+    if load_candidate_definition_source(directory)?.as_ref() != Some(&source) {
+        return Ok(None);
+    }
+    Ok(Some(result))
 }
 
 #[derive(Default)]
@@ -46,19 +145,33 @@ impl DictionaryCache {
         &mut self,
         request: DefinitionRequest,
     ) -> Result<DefinitionLookup, TranslationError> {
+        self.lookup_at(
+            request.path,
+            request.sha256,
+            &request.text,
+            request.direction,
+        )
+    }
+
+    fn lookup_at(
+        &mut self,
+        path: PathBuf,
+        sha256: String,
+        text: &str,
+        direction: DefinitionDirection,
+    ) -> Result<DefinitionLookup, TranslationError> {
         if self
             .current
             .as_ref()
-            .is_none_or(|(path, sha, _)| path != &request.path || sha != &request.sha256)
+            .is_none_or(|(current_path, sha, _)| current_path != &path || sha != &sha256)
         {
-            let dictionary =
-                SemanticDictionary::load(&request.path, &request.sha256, ReadPolicy::Research)?;
-            self.current = Some((request.path, request.sha256, dictionary));
+            let dictionary = SemanticDictionary::load(&path, &sha256, ReadPolicy::Research)?;
+            self.current = Some((path, sha256, dictionary));
         }
         let (_, _, dictionary) = self.current.as_ref().unwrap();
-        let hits = match request.direction {
-            DefinitionDirection::ChineseHeadword => dictionary.headword("zh", &request.text),
-            DefinitionDirection::EnglishGloss => dictionary.english_gloss_exact(&request.text),
+        let hits = match direction {
+            DefinitionDirection::ChineseHeadword => dictionary.headword("zh", text),
+            DefinitionDirection::EnglishGloss => dictionary.english_gloss_exact(text),
         };
         let mut text = format!(
             "ResearchOnly · {} 条义项\n语义索引 SHA-256：{}\n",

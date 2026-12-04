@@ -16,6 +16,16 @@ use windows::Win32::{
 };
 use windows_core::{BSTR, Error, GUID, Interface, PCWSTR, Result, implement};
 
+#[path = "candidate_accessibility.rs"]
+mod accessibility;
+#[path = "candidate_definition.rs"]
+mod definition;
+
+pub(super) use definition::reap_definition;
+
+const DEFINITION_TIMER: usize = 1;
+const DEFINITION_ROWS: usize = 6;
+
 type IsolatedSelection = Rc<dyn Fn(u64, String) -> Result<()>>;
 
 #[derive(Clone, Copy)]
@@ -104,8 +114,188 @@ struct View {
     shown: Cell<bool>,
     window: Cell<HWND>,
     geometry: Cell<Geometry>,
+    accessible: accessibility::State,
+    anchor: Cell<Option<RECT>>,
+    details: RefCell<Option<Details>>,
 }
+struct Details {
+    revision: u64,
+    source: cloudleaf_input::TranslationSourceIdentity,
+    task: Option<definition::Task>,
+    text: String,
+    scroll: i32,
+}
+
 impl View {
+    fn has_definition_action(&self) -> bool {
+        self.context.is_some() && !self.frame.borrow().candidates.is_empty()
+    }
+
+    fn definition_row(&self) -> usize {
+        footer_row(&self.frame.borrow()) + usize::from(self.literal.borrow().is_some())
+    }
+
+    fn place(&self) -> Result<()> {
+        let Some(anchor) = self.anchor.get() else {
+            return Ok(());
+        };
+        let window = self.window.get();
+        if window.is_invalid() {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        let rows = self.definition_row()
+            + usize::from(self.has_definition_action())
+            + if self.details.borrow().is_some() {
+                DEFINITION_ROWS
+            } else {
+                0
+            };
+        // 安全：只调整当前候选 HWND 的大小，继续拒绝激活。
+        unsafe {
+            let monitor = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let work = GetMonitorInfoW(monitor, &mut info)
+                .as_bool()
+                .then_some(info.rcWork);
+            let rect = self.geometry.get().place(anchor, rows, work);
+            SetWindowPos(
+                window,
+                Some(HWND_TOPMOST),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOACTIVATE,
+            )?;
+            let _ = InvalidateRect(Some(window), None, true);
+        }
+        Ok(())
+    }
+
+    fn close_details(&self) {
+        if self.details.borrow_mut().take().is_some() && !self.window.get().is_invalid() {
+            // 安全：定时器属于此候选窗口，没有后台线程调用 HWND。
+            unsafe {
+                let _ = KillTimer(Some(self.window.get()), DEFINITION_TIMER);
+            }
+        }
+    }
+
+    fn toggle_details(&self) -> Result<()> {
+        self.toggle_details_from(
+            super::session::candidate_settings_directory,
+            super::session::candidate_panel_executable,
+        )
+    }
+
+    fn toggle_details_from(
+        &self,
+        directory: impl FnOnce() -> Result<std::path::PathBuf>,
+        executable: impl FnOnce() -> Result<std::path::PathBuf>,
+    ) -> Result<()> {
+        use cloudleaf_translation_ipc::IpcError;
+        let host = self.valid()?;
+        if self.application_drawn.get() || !self.shown.get() {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        if self.details.borrow().is_some() {
+            self.close_details();
+            return self.place();
+        }
+        let (revision, candidate, text) = {
+            let frame = self.frame.borrow();
+            let selected = frame
+                .candidates
+                .get(self.selected.get())
+                .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+            (frame.revision, selected.id.clone(), selected.text.clone())
+        };
+        let source = {
+            let engine = host.engine.borrow();
+            if engine.revision() != revision {
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            engine.translation_source_identity(Some(candidate))
+        };
+        let started = directory()
+            .and_then(|directory| executable().map(|executable| (executable, directory)))
+            .map_err(|_| IpcError::WorkerStartFailed)
+            .and_then(|(executable, directory)| {
+                definition::Task::start(executable, directory, text)
+            });
+        let (mut task, mut text) = match started {
+            Ok(task) => (Some(task), "正在核验研究索引并查询释义…".into()),
+            Err(IpcError::Busy) => (None, "上一条释义正在结束，请稍后重试".into()),
+            Err(_) => (None, "无法打开候选释义资源".into()),
+        };
+        // 安全：只为实际发起的单项任务建立本窗口的有界轮询。
+        if task.is_some()
+            && unsafe { SetTimer(Some(self.window.get()), DEFINITION_TIMER, 100, None) } == 0
+        {
+            task = None;
+            text = "无法启动候选释义更新".into();
+        }
+        *self.details.borrow_mut() = Some(Details {
+            revision,
+            source,
+            task,
+            text,
+            scroll: 0,
+        });
+        self.place()
+    }
+
+    fn poll_details(&self) -> Result<()> {
+        use cloudleaf_translation_ipc::{CandidateDefinitionOutcome, IpcError};
+        let host = self.valid()?;
+        let mut details = self.details.borrow_mut();
+        let Some(detail) = details.as_mut() else {
+            return Ok(());
+        };
+        let result = {
+            let engine = host.engine.borrow();
+            if engine.revision() != detail.revision
+                || engine.translation_source_identity(detail.source.candidate_id.clone())
+                    != detail.source
+            {
+                drop(engine);
+                drop(details);
+                self.close_details();
+                return self.place();
+            }
+            detail.task.as_ref().and_then(definition::Task::result)
+        };
+        let Some(result) = result else {
+            return Ok(());
+        };
+        detail.task.take();
+        detail.text = match result {
+            Ok(CandidateDefinitionOutcome::Ready { contents }) => contents,
+            Ok(CandidateDefinitionOutcome::Empty) => "研究索引中没有对应释义".into(),
+            Ok(CandidateDefinitionOutcome::Disabled) => {
+                "候选释义未启用。可在设置中心的词语释义页设置研究索引。".into()
+            }
+            Ok(CandidateDefinitionOutcome::Unavailable) => {
+                "无法读取语义索引。请检查资源路径及访问权限。".into()
+            }
+            Ok(CandidateDefinitionOutcome::InvalidResource) => "语义索引格式或哈希不符。".into(),
+            Err(IpcError::Timeout) => "释义查询超时，候选仍可正常选择。".into(),
+            Err(_) => "候选释义进程不可用。".into(),
+        };
+        let window = self.window.get();
+        drop(details);
+        // 安全：消息处理仍在当前窗口所有者线程。
+        unsafe {
+            let _ = KillTimer(Some(window), DEFINITION_TIMER);
+            let _ = InvalidateRect(Some(window), None, true);
+        }
+        self.accessible.description_changed(self);
+        Ok(())
+    }
+
     fn valid(&self) -> Result<Shared> {
         if self.closed.get() {
             return Err(Error::from_hresult(E_FAIL));
@@ -121,12 +311,12 @@ impl View {
         Ok(h)
     }
     fn finalize_literal(&self) -> Result<()> {
-        let host = self.valid()?;
         let action = self
             .literal
             .borrow()
             .clone()
             .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+        let host = self.valid()?;
         let context = self
             .context
             .as_ref()
@@ -157,7 +347,6 @@ impl View {
     }
 
     fn finalize(&self, selected: usize) -> Result<()> {
-        let h = self.valid()?;
         let frame = self.frame.borrow();
         let id = frame
             .candidates
@@ -167,6 +356,7 @@ impl View {
             .clone();
         let revision = frame.revision;
         drop(frame);
+        let h = self.valid()?;
         if let Some(select) = &self.local_select {
             select(revision, id)
         } else {
@@ -217,6 +407,9 @@ impl CandidateUi {
             shown: Cell::new(true),
             window: Cell::new(HWND::default()),
             geometry: Cell::new(Geometry::new(Geometry::DEFAULT_DPI)),
+            accessible: accessibility::State::default(),
+            anchor: Cell::new(None),
+            details: RefCell::new(None),
         });
         let behavior: ITfCandidateListUIElementBehavior = Element { view: view.clone() }.into();
         let element: ITfUIElement = behavior.into();
@@ -276,6 +469,9 @@ impl CandidateUi {
             shown: Cell::new(true),
             window: Cell::new(HWND::default()),
             geometry: Cell::new(Geometry::new(Geometry::DEFAULT_DPI)),
+            accessible: accessibility::State::default(),
+            anchor: Cell::new(None),
+            details: RefCell::new(None),
         });
         let (class, instance) = create_window(&view, host.owner, 0)?;
         Ok(Self {
@@ -305,7 +501,12 @@ impl CandidateUi {
         } else {
             None
         };
-        let rows = footer_row(&frame) + usize::from(literal.is_some());
+        let changed = *self.view.frame.borrow() != frame
+            || self.view.literal.borrow().is_some() != literal.is_some();
+        if changed {
+            self.view.accessible.invalidate();
+            self.view.close_details();
+        }
         *self.view.literal.borrow_mut() = literal;
         self.view.selected.set(
             self.view
@@ -332,26 +533,8 @@ impl CandidateUi {
             }
             let geometry = Geometry::new(if dpi == 0 { Geometry::DEFAULT_DPI } else { dpi });
             self.view.geometry.set(geometry);
-            // 工作区来自输入锚点所在显示器，负坐标属于左侧或上侧屏幕。
-            let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let work = GetMonitorInfoW(monitor, &mut info)
-                .as_bool()
-                .then_some(info.rcWork);
-            let placement = geometry.place(rect, rows, work);
-            let _ = SetWindowPos(
-                window,
-                Some(HWND_TOPMOST),
-                placement.left,
-                placement.top,
-                placement.right - placement.left,
-                placement.bottom - placement.top,
-                SWP_NOACTIVATE,
-            );
-            let _ = InvalidateRect(Some(window), None, true);
+            self.view.anchor.set(Some(rect));
+            self.view.place()?;
             let _ = ShowWindow(
                 window,
                 if self.view.shown.get() {
@@ -360,6 +543,11 @@ impl CandidateUi {
                     SW_HIDE
                 },
             );
+            if changed {
+                self.view
+                    .accessible
+                    .refresh(window, accessibility::selection(&self.view));
+            }
         }
         Ok(())
     }
@@ -367,6 +555,8 @@ impl CandidateUi {
         if self.view.closed.replace(true) {
             return;
         }
+        self.view.accessible.show(false);
+        self.view.close_details();
         // 安全：先销毁窗口释放 userdata，再注销独占 class，最后结束 UI element。
         unsafe {
             if !self.view.window.get().is_invalid() {
@@ -597,6 +787,64 @@ impl ITfCandidateListUIElementBehavior_Impl for Element_Impl {
     }
 }
 
+fn draw_details(dc: HDC, head: RECT, bottom: i32, line: i32, details: &mut Details) {
+    if bottom <= head.bottom + line {
+        return;
+    }
+    let mut nav = RECT {
+        top: head.bottom,
+        bottom: (head.bottom + line).min(bottom),
+        ..head
+    };
+    let mut view = RECT {
+        top: nav.bottom,
+        bottom: (bottom - 4).max(nav.bottom),
+        ..nav
+    };
+    let mut text: Vec<u16> = details.text.encode_utf16().collect();
+    // 安全：只绘制候选窗口当前绘画区，剪裁后还原现有 GDI 状态。
+    unsafe {
+        let saved = SaveDC(dc);
+        if saved == 0 {
+            return;
+        }
+        let mut measure = view;
+        DrawTextW(
+            dc,
+            &mut text,
+            &mut measure,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        let extent = (measure.bottom - view.bottom).max(0);
+        let page = (view.bottom - view.top).max(1);
+        details.scroll = details.scroll.clamp(0, extent);
+        if extent > 0 {
+            let total = (extent + page - 1) / page + 1;
+            let current = if details.scroll == extent {
+                total
+            } else {
+                details.scroll / page + 1
+            };
+            let mut nav_text: Vec<u16> = format!("‹ 上页      {current} / {total}      下页 ›")
+                .encode_utf16()
+                .collect();
+            DrawTextW(
+                dc,
+                &mut nav_text,
+                &mut nav,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+            );
+        } else {
+            view.top = nav.top;
+        }
+        IntersectClipRect(dc, view.left, view.top, view.right, view.bottom);
+        view.top -= details.scroll;
+        view.bottom = view.top + (measure.bottom - measure.top).max(page);
+        DrawTextW(dc, &mut text, &mut view, DT_WORDBREAK | DT_NOPREFIX);
+        let _ = RestoreDC(dc, saved);
+    }
+}
+
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     boundary(|| {
         // 安全：创建消息携带 View 的借用指针，CandidateUi 保证销毁窗口后才释放 Rc。
@@ -608,6 +856,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
             let ptr = GetWindowLongPtrW(window, GWLP_USERDATA) as *const View;
             if message == WM_NCDESTROY {
                 if !ptr.is_null() {
+                    (&*ptr).accessible.show(false);
+                    (&*ptr).close_details();
                     (&*ptr).window.set(HWND::default());
                 }
                 SetWindowLongPtrW(window, GWLP_USERDATA, 0);
@@ -617,8 +867,36 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                 // 安全：窗口存活时 CandidateUi 保有 Rc；额外强引用保护同步 COM 重入销毁窗口的路径。
                 Rc::increment_strong_count(ptr);
                 let view = Rc::from_raw(ptr);
+                if message == WM_SHOWWINDOW {
+                    let visible = w.0 != 0 && view.shown.get() && !view.application_drawn.get();
+                    view.accessible.show(visible);
+                    if !visible {
+                        view.close_details();
+                    }
+                }
+                if message == WM_TIMER && w.0 == DEFINITION_TIMER {
+                    if let Err(error) = view.poll_details() {
+                        view.close_details();
+                        return Err(error);
+                    }
+                    return Ok(LRESULT(0));
+                }
+                if message == WM_GETOBJECT && l.0 as i32 == OBJID_CLIENT.0 {
+                    return view.accessible.client(&view, w);
+                }
                 if message == WM_MOUSEACTIVATE {
                     return Ok(LRESULT(MA_NOACTIVATE as isize));
+                }
+                if message == WM_MOUSEWHEEL
+                    && let Some(details) = view.details.borrow_mut().as_mut()
+                {
+                    let delta = (w.0 >> 16) as i16;
+                    let line = view.geometry.get().row;
+                    details.scroll = details
+                        .scroll
+                        .saturating_sub(i32::from(delta.signum()) * line);
+                    let _ = InvalidateRect(Some(window), None, true);
+                    return Ok(LRESULT(0));
                 }
                 if message == WM_LBUTTONUP {
                     let x = (l.0 & 0xffff) as i16 as i32;
@@ -632,6 +910,26 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                         || y < first.top
                         || y >= client.bottom
                     {
+                        return Ok(LRESULT(0));
+                    }
+                    let definition = geometry.row_bounds(view.definition_row(), client.right);
+                    if view.has_definition_action()
+                        && !view.application_drawn.get()
+                        && (definition.top..definition.bottom).contains(&y)
+                    {
+                        view.toggle_details()?;
+                        return Ok(LRESULT(0));
+                    }
+                    if y >= definition.bottom
+                        && let Some(details) = view.details.borrow_mut().as_mut()
+                    {
+                        let page = (client.bottom - definition.bottom - geometry.row - 4).max(1);
+                        details.scroll = if x >= client.right / 2 {
+                            details.scroll.saturating_add(page)
+                        } else {
+                            details.scroll.saturating_sub(page)
+                        };
+                        let _ = InvalidateRect(Some(window), None, true);
                         return Ok(LRESULT(0));
                     }
                     let f = view.frame.borrow();
@@ -670,13 +968,14 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                     {
                         let index = frame.page_start + n;
                         let text = format!(
-                            "{}  {}{}",
+                            "{}  {}{}  [{}]",
                             n + 1,
                             c.text,
                             c.annotation
                                 .as_ref()
                                 .map(|a| format!("  {a}"))
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
+                            c.source,
                         );
                         let mut text: Vec<u16> = text.encode_utf16().collect();
                         let mut rect = geometry.row_bounds(n, client.right);
@@ -704,6 +1003,29 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                             &mut rect,
                             DT_LEFT | DT_SINGLELINE | DT_VCENTER,
                         );
+                    }
+                    drop(frame);
+                    if view.has_definition_action() && !view.application_drawn.get() {
+                        let mut detail_row =
+                            geometry.row_bounds(view.definition_row(), client.right);
+                        let open = view.details.borrow().is_some();
+                        let label = if open {
+                            "关闭释义"
+                        } else {
+                            "查看高亮候选释义"
+                        };
+                        let mut label: Vec<u16> = label.encode_utf16().collect();
+                        FillRect(dc, &detail_row, GetSysColorBrush(COLOR_BTNFACE));
+                        SetTextColor(dc, COLORREF(GetSysColor(COLOR_BTNTEXT)));
+                        DrawTextW(
+                            dc,
+                            &mut label,
+                            &mut detail_row,
+                            DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+                        );
+                        if let Some(details) = view.details.borrow_mut().as_mut() {
+                            draw_details(dc, detail_row, client.bottom, geometry.row, details);
+                        }
                     }
                     let _ = EndPaint(window, &paint);
                     return Ok(LRESULT(0));
@@ -768,12 +1090,283 @@ mod tests {
         assert!(host.context.borrow().is_none() && host.manager.borrow().is_none());
     }
 
+    #[test]
+    fn round40_native_accessibility_exposes_actionable_candidate_and_retires_old_objects() {
+        use windows::Win32::{
+            System::{
+                Com::{
+                    COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize, DISPATCH_PROPERTYGET,
+                    DISPPARAMS, IDispatch,
+                },
+                Variant::VARIANT,
+            },
+            UI::Accessibility::{IAccessible, ObjectFromLresult, ROLE_SYSTEM_LIST},
+        };
+
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }.unwrap();
+        let _apartment = Apartment;
+        let state = Rc::new(UiState::default());
+        let (host, _, frame) = candidate_fixture(&state);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let selected = calls.clone();
+        let select = Rc::new(move |revision, id| {
+            selected.borrow_mut().push((revision, id));
+            Ok(())
+        });
+        let mut ui = CandidateUi::isolated(host.clone(), frame.clone(), select).unwrap();
+        let window = ui.view.window.get();
+        let client_object = LPARAM(OBJID_CLIENT.0 as isize);
+        let object = || {
+            // 只向自身隐藏的窗口发送生产消息；不显示或激活真实桌面窗口。
+            let value =
+                unsafe { SendMessageW(window, WM_GETOBJECT, Some(WPARAM(0)), Some(client_object)) };
+            assert_ne!(value.0, 0, "候选窗口必须向 MSAA 提供原生客户对象");
+            let mut raw = std::ptr::null_mut();
+            unsafe {
+                ObjectFromLresult(value, &IAccessible::IID, WPARAM(0), &mut raw).unwrap();
+                IAccessible::from_raw(raw)
+            }
+        };
+        unsafe { SendMessageW(window, WM_SHOWWINDOW, Some(WPARAM(1)), Some(LPARAM(0))) };
+        assert!(!unsafe { IsWindowVisible(window) }.as_bool());
+        let access = object();
+        let root = VARIANT::from(0_i32);
+        let first = VARIANT::from(1_i32);
+        assert_eq!(
+            i32::try_from(&unsafe { access.get_accRole(&root) }.unwrap()).unwrap(),
+            ROLE_SYSTEM_LIST as i32,
+        );
+        assert_eq!(
+            unsafe { access.get_accName(&first) }.unwrap().to_string(),
+            frame.candidates[0].text
+        );
+        assert_eq!(
+            unsafe { access.accChildCount() }.unwrap(),
+            frame.candidates.len().min(frame.page_size) as i32
+        );
+        let dispatch: IDispatch = access.cast().unwrap();
+        let name: Vec<u16> = "accChildCount".encode_utf16().chain([0]).collect();
+        let mut member = 0;
+        let mut value = VARIANT::default();
+        unsafe {
+            dispatch
+                .GetIDsOfNames(&GUID::zeroed(), &PCWSTR(name.as_ptr()), 1, 0, &mut member)
+                .unwrap();
+            dispatch
+                .Invoke(
+                    member,
+                    &GUID::zeroed(),
+                    0,
+                    DISPATCH_PROPERTYGET,
+                    &DISPPARAMS::default(),
+                    Some(&mut value),
+                    None,
+                    None,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            i32::try_from(&value).unwrap(),
+            frame.candidates.len().min(frame.page_size) as i32
+        );
+        assert!(unsafe { access.get_accName(&VARIANT::from(i32::MIN)) }.is_err());
+        unsafe { access.accDoDefaultAction(&first) }.unwrap();
+        assert_eq!(
+            &*calls.borrow(),
+            &[(frame.revision, frame.candidates[0].id.clone())]
+        );
+
+        let changed = host
+            .engine
+            .borrow_mut()
+            .handle(InputEvent::Key(Key::Char('i')))
+            .frame;
+        ui.view.shown.set(false);
+        ui.update(changed.clone(), RECT::default()).unwrap();
+        ui.view.shown.set(true);
+        assert!(unsafe { access.accDoDefaultAction(&first) }.is_err());
+        unsafe { SendMessageW(window, WM_SHOWWINDOW, Some(WPARAM(1)), Some(LPARAM(0))) };
+        let next = object();
+        assert_eq!(
+            unsafe { next.get_accName(&first) }.unwrap().to_string(),
+            changed.candidates[0].text
+        );
+        unsafe { SendMessageW(window, WM_SHOWWINDOW, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert!(unsafe { next.accDoDefaultAction(&first) }.is_err());
+        unsafe { SendMessageW(window, WM_SHOWWINDOW, Some(WPARAM(1)), Some(LPARAM(0))) };
+        let reopened = object();
+        ui.close();
+        assert!(unsafe { reopened.accChildCount() }.is_err());
+        assert_eq!(calls.borrow().len(), 1);
+
+        let state = Rc::new(UiState::default());
+        let (host, context, frame) = candidate_fixture(&state);
+        let mut drawn = CandidateUi::new(host.clone(), context, frame.clone()).unwrap();
+        drawn.update(frame, RECT::default()).unwrap();
+        let window = drawn.view.window.get();
+        unsafe {
+            SendMessageW(window, WM_SHOWWINDOW, Some(WPARAM(1)), Some(LPARAM(0)));
+            let result = SendMessageW(window, WM_GETOBJECT, Some(WPARAM(0)), Some(client_object));
+            assert_eq!(result.0, 0, "应用代绘使用自己的可访问性树");
+        }
+    }
+
+    struct DefinitionTemp(std::path::PathBuf);
+
+    impl DefinitionTemp {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "cloudleaf-r40-definition-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id(),
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn enable(&self, path: &std::path::Path, sha256: &str) {
+            let path = path.to_str().unwrap().replace('\\', "\\\\");
+            let settings =
+                format!(r#"{{"version":1,"source":{{"path":"{path}","sha256":"{sha256}"}}}}"#);
+            std::fs::write(self.0.join("candidate-definitions.json"), settings).unwrap();
+        }
+
+        fn show(&self, ui: &CandidateUi) {
+            ui.view
+                .toggle_details_from(
+                    || Ok(self.0.clone()),
+                    || {
+                        Ok(std::env::var_os("CLOUDLEAF_ROUND40_DEFINITION_PANEL")
+                            .unwrap()
+                            .into())
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    impl Drop for DefinitionTemp {
+        fn drop(&mut self) {
+            // 仅清理本用例创建的固定文件和空目录。
+            let _ = std::fs::remove_file(self.0.join("candidate-definitions.json"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    fn observe_definition(ui: &CandidateUi) -> String {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let window = ui.view.window.get();
+        loop {
+            // 安全：消息指向本用例创建但从未展示的候选 HWND。
+            unsafe {
+                SendMessageW(
+                    window,
+                    WM_TIMER,
+                    Some(WPARAM(DEFINITION_TIMER)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let details = ui.view.details.borrow();
+            let current = details.as_ref().unwrap();
+            if current.task.is_none() {
+                return current.text.clone();
+            }
+            drop(details);
+            assert!(std::time::Instant::now() < limit);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "需要同轮构建的独立翻译面板进程"]
+    fn round40_candidate_definition_is_opt_in_and_corruption_fails_closed() {
+        let temp = DefinitionTemp::new();
+        let state = Rc::new(UiState {
+            self_drawn: true,
+            ..UiState::default()
+        });
+        let (host, context, frame) = candidate_fixture(&state);
+        let ui = CandidateUi::new(host.clone(), context, frame).unwrap();
+        assert!(!unsafe { IsWindowVisible(ui.view.window.get()) }.as_bool());
+        temp.show(&ui);
+        assert!(observe_definition(&ui).contains("候选释义未启用"));
+        ui.view.toggle_details().unwrap();
+        assert!(ui.view.details.borrow().is_none());
+
+        // 不提供原件时绝不汇报空词典或成功的研究释义。
+        temp.enable(&temp.0.join("missing.json"), &"0".repeat(64));
+        temp.show(&ui);
+        assert!(observe_definition(&ui).contains("无法读取语义索引"));
+        assert!(host.engine.borrow().frame().preedit.starts_with('n'));
+        assert!(host.engine.borrow().failed_commit().is_none());
+
+        std::fs::remove_file(temp.0.join("candidate-definitions.json")).unwrap();
+        ui.view.toggle_details().unwrap();
+        temp.show(&ui);
+        assert!(observe_definition(&ui).contains("候选释义未启用"));
+        std::fs::write(
+            temp.0.join("candidate-definitions.json"),
+            br#"{"version":2,"source":null}"#,
+        )
+        .unwrap();
+        ui.view.toggle_details().unwrap();
+        temp.show(&ui);
+        assert!(observe_definition(&ui).contains("语义索引格式或哈希不符"));
+    }
+
+    #[test]
+    #[ignore = "需要本地固定 ResearchOnly 语义索引"]
+    fn round40_candidate_definition_uses_fixed_semantic_index_in_hidden_window() {
+        let source: std::path::PathBuf = std::env::var_os("CLOUDLEAF_DEFINITION_INDEX")
+            .unwrap()
+            .into();
+        let sha256 = std::env::var("CLOUDLEAF_DEFINITION_SHA256").unwrap();
+        let temp = DefinitionTemp::new();
+        temp.enable(&source, &sha256);
+        let state = Rc::new(UiState {
+            self_drawn: true,
+            ..UiState::default()
+        });
+        let (host, context, _) = candidate_fixture(&state);
+        let chosen = host
+            .engine
+            .borrow_mut()
+            .handle(InputEvent::Key(Key::Char('i')))
+            .frame;
+        assert_eq!(chosen.candidates[0].text, "你");
+        let mut ui = CandidateUi::new(host.clone(), context, chosen.clone()).unwrap();
+        temp.show(&ui);
+        let result = observe_definition(&ui);
+        assert!(
+            result.contains("ResearchOnly") && result.contains("词性") && result.contains("来源")
+        );
+        assert_eq!(host.engine.borrow().frame(), chosen);
+        ui.view.toggle_details().unwrap();
+        temp.show(&ui);
+        let changed = host
+            .engine
+            .borrow_mut()
+            .handle(InputEvent::Key(Key::Char('h')))
+            .frame;
+        ui.view.shown.set(false);
+        ui.update(changed, RECT::default()).unwrap();
+        assert!(ui.view.details.borrow().is_none());
+    }
+
     #[derive(Default)]
     struct UiState {
         begun: Cell<u32>,
         ended: Cell<u32>,
         fail_begin: Cell<bool>,
         fail_end: Cell<bool>,
+        self_drawn: bool,
         element: RefCell<Option<ITfUIElement>>,
     }
     #[implement(ITfThreadMgr, ITfUIElementMgr, Agile = false)]
@@ -833,7 +1426,7 @@ mod tests {
             *self.state.element.borrow_mut() = Some(element.as_ref().unwrap().clone());
             // 安全：生产构造函数提供有效的输出地址，测试不显示或激活窗口。
             unsafe {
-                *show = false.into();
+                *show = self.state.self_drawn.into();
                 *id = 91;
             }
             Ok(())
@@ -1020,6 +1613,9 @@ mod tests {
             shown: Cell::new(false),
             window: Cell::new(HWND::default()),
             geometry: Cell::new(Geometry::new(Geometry::DEFAULT_DPI)),
+            accessible: accessibility::State::default(),
+            anchor: Cell::new(None),
+            details: RefCell::new(None),
         });
         let element: ITfCandidateListUIElementBehavior = Element { view }.into();
         let mut count = 0;

@@ -19,6 +19,7 @@ const ACTIVE_FOR_MS: u64 = 10_000;
 static NEXT_HOST: AtomicU64 = AtomicU64::new(1);
 
 type SettingsUpdate = Result<LoadedInputPreferences, InputSettingsError>;
+type OwnerExited = Box<dyn Fn() -> bool + Send>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +66,8 @@ impl RuntimeSettingsReason {
 pub struct RuntimeSettingsReceipt {
     pub host_id: String,
     pub process_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration_directory: Option<PathBuf>,
     pub generation: u64,
     pub active: InputPreferences,
     pub dictionary_version: Option<String>,
@@ -83,27 +86,58 @@ struct Mailboxes {
 
 pub struct RuntimeSettingsWatch {
     mailboxes: Arc<Mailboxes>,
-    worker: thread::Thread,
+    worker: Option<thread::JoinHandle<()>>,
+    configuration_directory: Option<PathBuf>,
     host_id: String,
 }
 
 impl RuntimeSettingsWatch {
     pub fn start(directory: PathBuf) -> io::Result<Self> {
-        let mailboxes = Arc::new(Mailboxes::default());
         let host_id = format!(
             "{}-{}-{}",
             std::process::id(),
             now_ms(),
             NEXT_HOST.fetch_add(1, Ordering::Relaxed)
         );
+        Self::spawn(directory, host_id, None)
+    }
+
+    pub fn start_for_host(
+        directory: PathBuf,
+        host_id: String,
+        owner_exited: impl Fn() -> bool + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn(directory, host_id, Some(Box::new(owner_exited)))
+    }
+
+    fn spawn(
+        directory: PathBuf,
+        host_id: String,
+        owner_exited: Option<OwnerExited>,
+    ) -> io::Result<Self> {
+        if host_id.is_empty()
+            || host_id.len() > 96
+            || !host_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "宿主回执身份无效",
+            ));
+        }
+        let mailboxes = Arc::new(Mailboxes::default());
         let state = Arc::clone(&mailboxes);
         let worker_host = host_id.clone();
+        let configuration_directory = owner_exited.is_some().then(|| directory.clone());
         let worker = thread::Builder::new()
             .name("cloudleaf-input-settings".into())
-            .spawn(move || watch(directory, &worker_host, state))?;
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || watch(directory, &worker_host, state, owner_exited))?;
         Ok(Self {
             mailboxes,
-            worker: worker.thread().clone(),
+            worker: Some(worker),
+            configuration_directory,
             host_id,
         })
     }
@@ -128,6 +162,7 @@ impl RuntimeSettingsWatch {
         *slot = Some(RuntimeSettingsReceipt {
             host_id: self.host_id.clone(),
             process_id: std::process::id(),
+            configuration_directory: self.configuration_directory.clone(),
             generation,
             active: active.clone(),
             dictionary_version: dictionary_version.map(str::to_owned),
@@ -136,15 +171,24 @@ impl RuntimeSettingsWatch {
             reason,
             updated_at_ms: 0,
         });
-        self.worker.unpark();
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
         true
+    }
+    pub fn stop(&mut self) -> Option<thread::JoinHandle<()>> {
+        self.mailboxes.stop.store(true, Ordering::Release);
+        let worker = self.worker.take();
+        if let Some(worker) = &worker {
+            worker.thread().unpark();
+        }
+        worker
     }
 }
 
 impl Drop for RuntimeSettingsWatch {
     fn drop(&mut self) {
-        self.mailboxes.stop.store(true, Ordering::Relaxed);
-        self.worker.unpark();
+        let _ = self.stop();
     }
 }
 
@@ -155,29 +199,43 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn watch(directory: PathBuf, host_id: &str, mailboxes: Arc<Mailboxes>) {
+fn watch(
+    directory: PathBuf,
+    host_id: &str,
+    mailboxes: Arc<Mailboxes>,
+    owner_exited: Option<OwnerExited>,
+) {
+    let owner_driven = owner_exited.is_some();
+    let stopped = || {
+        mailboxes.stop.load(Ordering::Acquire) || owner_exited.as_ref().is_some_and(|check| check())
+    };
     let path = directory.join(RECEIPTS).join(format!("{host_id}.json"));
     let repository = InputPreferencesRepository::new(directory);
     let mut last_seen = None;
     let mut receipt = None::<RuntimeSettingsReceipt>;
     let mut last_written = None::<Instant>;
-    while !mailboxes.stop.load(Ordering::Relaxed) {
+    while !stopped() {
         let current = repository.load();
         if last_seen.as_ref() != Some(&current) {
             *mailboxes.incoming.lock().expect("输入设置邮箱被污染") = Some(current.clone());
             last_seen = Some(current);
+        }
+        if stopped() {
+            break;
         }
         let newer = mailboxes
             .outgoing
             .lock()
             .expect("输入设置回执被污染")
             .take();
+        let updated = newer.is_some();
         if let Some(newer) = newer {
             receipt = Some(newer);
             last_written = None;
         }
         if let Some(current) = receipt.as_mut()
-            && last_written.is_none_or(|last| last.elapsed() >= HEARTBEAT)
+            && (updated
+                || !owner_driven && last_written.is_none_or(|last| last.elapsed() >= HEARTBEAT))
         {
             current.updated_at_ms = now_ms();
             if let Ok(bytes) = serde_json::to_vec(current)

@@ -79,7 +79,24 @@ impl PanelController {
         dictionary: Option<PathBuf>,
         store: Arc<dyn CredentialStore>,
     ) -> std::io::Result<Self> {
-        let setup = SetupHandle::start(directory, store)?;
+        Self::with_host(directory, dictionary, store, None)
+    }
+
+    pub fn for_native_host(
+        directory: PathBuf,
+        store: Arc<dyn CredentialStore>,
+        worker_neighbor: PathBuf,
+    ) -> std::io::Result<Self> {
+        Self::with_host(directory, None, store, Some(worker_neighbor))
+    }
+
+    fn with_host(
+        directory: PathBuf,
+        dictionary: Option<PathBuf>,
+        store: Arc<dyn CredentialStore>,
+        worker_neighbor: Option<PathBuf>,
+    ) -> std::io::Result<Self> {
+        let setup = SetupHandle::start(directory, store, worker_neighbor)?;
         let sender = setup.sender.as_ref().expect("新建通道");
         sender
             .try_send(SetupCommand::Load(dictionary))
@@ -388,6 +405,11 @@ impl PanelController {
         self.identity.as_ref()
     }
 
+    /// 将原生文档事务绑定为调用方身份，独立面板仍使用自己的修订。
+    pub fn start_native(&mut self, context: TranslationContext) -> Result<(), TranslationError> {
+        self.start_request_with_context(false, Some(context))
+    }
+
     pub fn start(&mut self) -> Result<(), TranslationError> {
         self.start_request(false)
     }
@@ -404,6 +426,14 @@ impl PanelController {
     }
 
     fn start_request(&mut self, connection_check: bool) -> Result<(), TranslationError> {
+        self.start_request_with_context(connection_check, None)
+    }
+
+    fn start_request_with_context(
+        &mut self,
+        connection_check: bool,
+        native: Option<TranslationContext>,
+    ) -> Result<(), TranslationError> {
         if self.preparing || self.pending.is_some() || self.dirty || self.closing.is_some() {
             return Err(TranslationError::Busy);
         }
@@ -415,7 +445,11 @@ impl PanelController {
         }
         self.cancel_active();
         self.panel.cancel();
-        self.context.input_revision += 1;
+        if let Some(context) = native {
+            self.context = context;
+        } else {
+            self.context.input_revision += 1;
+        }
         self.panel.focus(self.context);
         self.error = None;
         self.elapsed = None;

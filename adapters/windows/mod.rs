@@ -9,6 +9,7 @@ mod recovery;
 mod registration;
 mod service;
 mod session;
+mod translation_menu;
 mod watchdog;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use windows::Win32::Foundation::E_UNEXPECTED;

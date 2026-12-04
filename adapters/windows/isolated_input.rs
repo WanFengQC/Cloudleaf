@@ -23,9 +23,9 @@ use windows_core::{PCWSTR, w};
 #[path = "isolated_deep.rs"]
 mod deep;
 #[path = "isolated_resources.rs"]
-mod resources;
+pub(super) mod resources;
 #[path = "isolated_settings.rs"]
-mod settings;
+pub(super) mod settings;
 #[path = "isolated_translation.rs"]
 mod translation;
 use translation::{Captured, Controller as TranslationController};
@@ -35,7 +35,7 @@ mod resource_tests;
 #[path = "user_panel.rs"]
 mod user_panel;
 #[path = "user_worker.rs"]
-mod user_worker;
+pub(super) mod user_worker;
 
 #[derive(Default, Debug)]
 pub(crate) struct Sample {

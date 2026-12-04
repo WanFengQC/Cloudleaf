@@ -289,6 +289,13 @@ impl SettingsRepository {
         })
     }
 
+    pub(crate) fn load_primary(&self) -> Result<Settings, SettingsError> {
+        let bytes = read_bounded(&self.directory.join("settings.json"), MAX_SETTINGS_BYTES)
+            .map_err(|_| SettingsError::Io)?;
+        let (settings, migrated) = parse(&bytes)?;
+        Ok(prepare_loaded(settings, migrated, None).settings)
+    }
+
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
         settings.validate()?;
         let mut bytes =
@@ -338,7 +345,7 @@ fn parse(bytes: &[u8]) -> Result<(Settings, bool), SettingsError> {
         object.insert("allow_loopback_http".into(), false.into());
         serde_json::from_value(defaults).map_err(|_| SettingsError::InvalidData)?
     } else if version == 3 {
-        serde_json::from_value(value).map_err(|_| SettingsError::InvalidData)?
+        serde_json::from_slice(bytes).map_err(|_| SettingsError::InvalidData)?
     } else {
         return Err(SettingsError::UnsupportedVersion);
     };

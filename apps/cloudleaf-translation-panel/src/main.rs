@@ -3,7 +3,28 @@
 #[cfg(windows)]
 fn main() {
     use std::path::PathBuf;
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--tsf-broker") {
+        std::process::exit(cloudleaf_translation_panel::native_translation_broker::run());
+    }
+    if args
+        .next_if_eq(std::ffi::OsStr::new("--tsf-definition"))
+        .is_some()
+    {
+        let Some(directory) = args
+            .next()
+            .map(PathBuf::from)
+            .filter(|_| args.next().is_none())
+        else {
+            std::process::exit(2);
+        };
+        let result = cloudleaf_translation_panel::native_definition_broker::run(
+            &directory,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        );
+        std::process::exit(if result.is_ok() { 0 } else { 2 });
+    }
     let mut directory = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|p| p.join("Cloudleaf/TranslationPanel"));

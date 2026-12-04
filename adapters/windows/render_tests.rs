@@ -6,7 +6,7 @@ use super::*;
 use windows::Win32::Foundation::{E_NOTIMPL, S_OK};
 
 #[derive(Default)]
-struct Data {
+pub(super) struct Data {
     // UTF-16 文本只属于测试文档；从不读取系统应用或用户输入。
     text: RefCell<Vec<u16>>,
     writes: Cell<usize>,
@@ -476,7 +476,7 @@ const ROUND39_HIDDEN_LAYOUT: u8 = 39;
 struct Layout {
     data: Rc<Data>,
 }
-fn fixture() -> (Shared, Rc<Data>, ITfContext) {
+pub(super) fn fixture() -> (Shared, Rc<Data>, ITfContext) {
     let host = Host::new().unwrap();
     let data = Rc::new(Data::default());
     *data.host.borrow_mut() = Rc::downgrade(&host);
@@ -1458,7 +1458,17 @@ impl ITfRange_Impl for Range_Impl {
         cchmax: u32,
         pcch: *mut u32,
     ) -> windows_core::Result<()> {
-        Err(Error::from_hresult(E_NOTIMPL))
+        let text = self.data.text.borrow();
+        let text = &text[self.start.get().min(text.len())..self.end.get().min(text.len())];
+        let count = text.len().min(cchmax as usize);
+        // 安全：测试实现只填合法的 COM 输出范围。
+        unsafe {
+            if count != 0 {
+                std::ptr::copy_nonoverlapping(text.as_ptr(), pchtext.0, count);
+            }
+            pcch.write(count as u32);
+        }
+        Ok(())
     }
     fn SetText(
         &self,
@@ -1622,7 +1632,16 @@ impl ITfRange_Impl for Range_Impl {
         pwith: windows_core::Ref<ITfRange>,
         apos: TfAnchor,
     ) -> windows_core::Result<i32> {
-        Err(Error::from_hresult(E_NOTIMPL))
+        let other = pwith
+            .as_ref()
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?
+            .cast_object::<Range>()?;
+        let anchor = if apos == TF_ANCHOR_START {
+            other.start.get()
+        } else {
+            other.end.get()
+        };
+        Ok(self.start.get().cmp(&anchor) as i32)
     }
     fn CompareEnd(
         &self,
@@ -1630,7 +1649,16 @@ impl ITfRange_Impl for Range_Impl {
         pwith: windows_core::Ref<ITfRange>,
         apos: TfAnchor,
     ) -> windows_core::Result<i32> {
-        Err(Error::from_hresult(E_NOTIMPL))
+        let other = pwith
+            .as_ref()
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?
+            .cast_object::<Range>()?;
+        let anchor = if apos == TF_ANCHOR_START {
+            other.start.get()
+        } else {
+            other.end.get()
+        };
+        Ok(self.end.get().cmp(&anchor) as i32)
     }
     fn AdjustForInsert(&self, ec: u32, cchinsert: u32) -> windows_core::Result<windows_core::BOOL> {
         Err(Error::from_hresult(E_NOTIMPL))
@@ -1827,6 +1855,15 @@ const ROUND33_FAIL_BEFORE_TEXT: u8 = 11;
 impl ITfComposition_Impl for Composition_Impl {
     fn GetRange(&self) -> windows_core::Result<ITfRange> {
         self.data.calls.borrow_mut().push("GetRange");
+        if self.data.mode.get() == 45 {
+            self.data.mode.set(0);
+            self.data
+                .host
+                .borrow()
+                .upgrade()
+                .unwrap()
+                .cancel_native_translation();
+        }
         if self.data.mode.get() == ROUND33_FAIL_BEFORE_TEXT {
             return Err(Error::from_hresult(E_FAIL));
         }
@@ -2585,4 +2622,436 @@ fn language_host_confirms_once_and_isolates_unknown(make_host: fn() -> Shared) {
         }
         assert_eq!(data.writes.get(), writes + 1);
     }
+}
+
+static NATIVE_TRANSLATION_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct NativeTranslationFixture(std::path::PathBuf);
+
+impl NativeTranslationFixture {
+    fn configuration(&self, revision: u64, endpoint: &str, catalog: Option<&std::path::Path>) {
+        let (provider, path) = catalog.map_or_else(
+            || ("local_service", "null".to_owned()),
+            |path| ("offline_model", format!("{:?}", path.to_str().unwrap())),
+        );
+        let json = format!(
+            r#"{{"schema_version":3,"revision":{revision},"provider":"{provider}","dictionary_path":null,
+                "offline_catalog":{path},"endpoint":"{endpoint}","model":"native-tsf-fixture",
+                "worker_threads":"auto","direction":"chinese_english","connect_timeout_secs":5,
+                "total_timeout_secs":35,"cache_enabled":false,"network_enabled":false,"allow_loopback_http":false}}"#
+        );
+        cloudleaf_settings::write_atomic(&self.0.join("settings.json"), json.as_bytes()).unwrap();
+    }
+
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "cloudleaf-tsf-translation-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn host(&self, broker: Option<std::path::PathBuf>) -> (Shared, Rc<Data>, ITfContext) {
+        let (host, data, context) = fixture();
+        host.start_platform().unwrap();
+        // 模拟文档已订阅文本通知，具体事件复用生产 TextObserver。
+        host.text_cookie.set(Some(7));
+        host.translation_fixture
+            .replace(Some((self.0.clone(), broker)));
+        (host, data, context)
+    }
+}
+
+impl Drop for NativeTranslationFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn native_result(host: &Shared, consent: bool) {
+    let deadline = Instant::now() + Duration::from_secs(50);
+    loop {
+        host.poll_native_translation();
+        let (_, needs_consent, ready, _) = host.translation_review();
+        if if consent { needs_consent } else { ready } {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "原生翻译状态未达到预期 {}",
+            host.translation_review_status()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn confirm_round40(host: &Shared) {
+    host.translation_command(native_translation::Command::Confirm, false)
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        host.poll_native_translation();
+        if host.translation_review().3.is_some() {
+            return;
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn finish_native_translation(host: &Host) {
+    host.cancel_native_translation();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !native_translation::idle_for_review() {
+        assert!(Instant::now() < until, "旧翻译后台未退出");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "需要已构建的独立翻译 Broker 二进制"]
+fn round40_tsf_translates_in_both_directions_and_commits_only_current_document() {
+    use native_translation::Command;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let _serial = NATIVE_TRANSLATION_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _apartment = ReviewApartment::new();
+    let files = NativeTranslationFixture::new();
+
+    for (command, mode, select_other, input, output) in [
+        (Command::Candidate, 8, false, "ni", "You"),
+        (Command::Candidate, 45, false, "ni", "You"),
+        (
+            Command::Selection,
+            0,
+            true,
+            "test [Good morning.] then [Good morning.]",
+            "早上好",
+        ),
+        (
+            Command::Selection,
+            2,
+            false,
+            "test [Good morning.] then [Good morning.]",
+            "早上好",
+        ),
+        (
+            Command::Selection,
+            43,
+            false,
+            "test [Good morning.] then [Good morning.]",
+            "早上好",
+        ),
+        (
+            Command::Selection,
+            44,
+            false,
+            "test [Good morning.] then [Good morning.]",
+            "早上好",
+        ),
+    ] {
+        let broker = std::env::var_os("CLOUDLEAF_ROUND40_BROKER").map(Into::into);
+        assert!(broker.is_some());
+        let (host, document, _) = files.host(broker);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        files.configuration(1, &endpoint, None);
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("本机测试服务未接收: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut packet = [0u8; 1024];
+            let body = loop {
+                let n = socket.read(&mut packet).unwrap();
+                assert!(n != 0 && raw.len() < 16384);
+                raw.extend_from_slice(&packet[..n]);
+                if let Some(head) = raw.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let header = String::from_utf8_lossy(&raw[..head]).to_ascii_lowercase();
+                    assert!(!header.contains("authorization:"));
+                    let bytes = header
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap();
+                    if raw.len() >= head + 4 + bytes {
+                        break String::from_utf8(raw[head + 4..].to_vec()).unwrap();
+                    }
+                }
+            };
+            let json = format!(
+                r#"{{"choices":[{{"finish_reason":"stop","message":{{"role":"assistant","content":"{output}"}}}}]}}"#
+            );
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len()).unwrap();
+            body
+        });
+        if matches!(command, Command::Candidate) {
+            seed_composition(&host, &document);
+        } else {
+            *document.text.borrow_mut() = input.encode_utf16().collect();
+            *document.selection.borrow_mut() = Some(
+                Range {
+                    data: document.clone(),
+                    start: Cell::new(6),
+                    end: Cell::new(19),
+                }
+                .into(),
+            );
+        }
+        let menu = crate::native::translation_menu::menu_for_review(&host);
+        let id = if matches!(command, Command::Candidate) {
+            1
+        } else {
+            2
+        };
+        // 安全：测试调用实际语言栏 COM vtable；预览保持隐藏。
+        unsafe {
+            menu.OnMenuSelect(id).unwrap();
+        }
+        native_result(&host, true);
+        let (source, _, ready, _) = host.translation_review();
+        assert!(!ready && !server.is_finished());
+        assert_eq!(document.writes.get(), 0);
+        assert_eq!(text(&document), input);
+        if matches!(command, Command::Candidate) {
+            assert_eq!(source, "你");
+        } else {
+            assert_eq!(source, "Good morning.");
+        }
+        host.translation_command(Command::Send, false).unwrap();
+        native_result(&host, false);
+        assert!(server.join().unwrap().contains(&source));
+
+        if mode == 43 || mode == 44 {
+            if mode == 43 {
+                files.configuration(2, &endpoint, None);
+            } else {
+                let primary = files.0.join("settings.json");
+                std::fs::copy(&primary, files.0.join("settings.json.bak")).unwrap();
+                cloudleaf_settings::write_atomic(&primary, b"{broken-primary").unwrap();
+            }
+            confirm_round40(&host);
+            assert_eq!(host.translation_review().3, Some(CommitOutcome::NotApplied));
+            assert_eq!(document.writes.get(), 0);
+            assert_eq!(text(&document), input);
+            finish_native_translation(&host);
+            document.selection.borrow_mut().take();
+            let _ = host.invalidate();
+            host.stop_platform();
+            continue;
+        }
+        if select_other {
+            *document.selection.borrow_mut() = Some(
+                Range {
+                    data: document.clone(),
+                    start: Cell::new(27),
+                    end: Cell::new(40),
+                }
+                .into(),
+            );
+            confirm_round40(&host);
+            assert_eq!(host.translation_review().3, Some(CommitOutcome::NotApplied));
+            assert_eq!(text(&document), input);
+            *document.selection.borrow_mut() = Some(
+                Range {
+                    data: document.clone(),
+                    start: Cell::new(6),
+                    end: Cell::new(19),
+                }
+                .into(),
+            );
+        }
+        document.mode.set(mode);
+        if mode == 45 {
+            host.translation_command(Command::Confirm, false).unwrap();
+            let end = Instant::now() + Duration::from_secs(5);
+            while !host.translation_review_status().is_empty() {
+                host.poll_native_translation();
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(document.writes.get(), 0);
+            assert_eq!(text(&document), "ni");
+            assert!(!host.quarantined.get());
+            finish_native_translation(&host);
+            let _ = host.invalidate();
+            host.stop_platform();
+            continue;
+        }
+        confirm_round40(&host);
+        if mode == 8 {
+            assert_eq!(host.translation_review().3, Some(CommitOutcome::NotApplied));
+            assert_eq!(document.writes.get(), 0);
+            document.mode.set(0);
+            drain(&document);
+            assert_eq!(document.writes.get(), 0);
+            confirm_round40(&host);
+        }
+        assert_eq!(
+            host.translation_review().3,
+            Some(if mode == 2 {
+                CommitOutcome::Unknown
+            } else {
+                CommitOutcome::Applied
+            })
+        );
+        assert_eq!(document.writes.get(), 1);
+        assert_eq!(host.quarantined.get(), mode == 2);
+        assert_eq!(
+            text(&document),
+            if matches!(command, Command::Candidate) {
+                "You"
+            } else {
+                "test [早上好] then [Good morning.]"
+            }
+        );
+        assert!(host.engine.borrow().pending_selection().is_none());
+        assert!(host.translation_command(Command::Confirm, false).is_err());
+        assert_eq!(document.writes.get(), 1);
+        finish_native_translation(&host);
+        *document.selection.borrow_mut() = None;
+        let _ = host.invalidate();
+        host.stop_platform();
+    }
+}
+
+#[test]
+#[ignore = "需要固定本地 OPUS 研发权重和 release Worker"]
+fn round40_tsf_native_edit_uses_a_real_offline_worker_in_both_directions() {
+    use native_translation::Command;
+    let _serial = NATIVE_TRANSLATION_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _apartment = ReviewApartment::new();
+    let files = NativeTranslationFixture::new();
+    let catalog = std::env::var_os("CLOUDLEAF_ROUND40_CATALOG")
+        .map(std::path::PathBuf::from)
+        .unwrap();
+    let neighbor = std::env::var_os("CLOUDLEAF_ROUND40_BROKER").map(Into::into);
+    assert!(neighbor.is_some());
+    files.configuration(1, "", Some(&catalog));
+    for command in [Command::Candidate, Command::Selection] {
+        let (host, document, _) = files.host(neighbor.clone());
+        if matches!(command, Command::Candidate) {
+            seed_composition(&host, &document);
+        } else {
+            *document.text.borrow_mut() = "Good afternoon!".encode_utf16().collect();
+        }
+        let original = text(&document);
+        host.translation_command(command, false).unwrap();
+        native_result(&host, false);
+        assert_eq!(text(&document), original);
+        host.translation_command(Command::Acknowledge, false)
+            .unwrap();
+        confirm_round40(&host);
+        assert_eq!(host.translation_review().3, Some(CommitOutcome::Applied));
+        assert_ne!(text(&document), original);
+        assert_eq!(document.writes.get(), 1);
+        assert!(host.translation_command(Command::Confirm, false).is_err());
+        finish_native_translation(&host);
+        let _ = host.invalidate();
+        host.stop_platform();
+    }
+}
+
+#[test]
+#[ignore = "需要已构建的独立翻译 Broker 二进制"]
+fn round40_tsf_quarantines_external_edit_and_retires_process_slot() {
+    use native_translation::Command;
+    let _serial = NATIVE_TRANSLATION_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _apartment = ReviewApartment::new();
+    let files = NativeTranslationFixture::new();
+    let broker = std::env::var_os("CLOUDLEAF_ROUND40_BROKER").map(Into::into);
+    assert!(broker.is_some());
+    let (host, document, context) = files.host(broker.clone());
+    let (other, next_document, _) = files.host(broker);
+    *document.text.borrow_mut() = "Read only this.".encode_utf16().collect();
+    *next_document.text.borrow_mut() = "Other application.".encode_utf16().collect();
+    host.translation_command(Command::Selection, false).unwrap();
+    assert!(
+        other
+            .translation_command(Command::Selection, false)
+            .is_err()
+    );
+
+    // 同一文档的实际编辑观察者使旧返回失去写资格，即使当前范围文字相同。
+    let observer: ITfTextEditSink = TextObserver {
+        host: Rc::downgrade(&host),
+        epoch: host.epoch.get(),
+        _lease: crate::native::service::Lease::new(),
+    }
+    .into();
+    // 测试已绑定通知入口但未实际 AdviseSink，避免清理不存在的原生订阅。
+    host.text_cookie.take();
+    unsafe {
+        observer
+            .OnEndEdit(&context, 7, None::<&ITfEditRecord>)
+            .unwrap();
+    }
+    assert!(host.translation_command(Command::Confirm, false).is_err());
+    finish_native_translation(&host);
+    assert_eq!(document.writes.get(), 0);
+    assert_eq!(text(&document), "Read only this.");
+    assert_eq!(next_document.writes.get(), 0);
+
+    *next_document.text.borrow_mut() = vec![0xd800];
+    assert!(
+        other
+            .translation_command(Command::Selection, false)
+            .is_err()
+    );
+    *next_document.text.borrow_mut() = "Other application.".encode_utf16().collect();
+    other
+        .translation_command(Command::Selection, false)
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        other.poll_native_translation();
+        if other
+            .translation_review_status()
+            .contains("本地研究词典未配置")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "{}",
+            other.translation_review_status()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(other.translation_command(Command::Send, false).is_err());
+    assert!(other.translation_command(Command::Confirm, false).is_err());
+    other.translation_command(Command::Cancel, false).unwrap();
+    finish_native_translation(&other);
+    assert_eq!(text(&next_document), "Other application.");
+    host.stop_platform();
+    other.stop_platform();
 }

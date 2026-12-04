@@ -351,6 +351,16 @@ impl LanguageResourceRepository {
             .map_err(|_| ResourceError::Io)
     }
 
+    pub fn remove_receipt(&self, host_id: &str) {
+        if valid_host(host_id) {
+            let _ = fs::remove_file(
+                self.directory
+                    .join(RECEIPTS)
+                    .join(format!("{host_id}.json")),
+            );
+        }
+    }
+
     pub fn receipts(&self) -> Result<Vec<ResourceReceipt>, ResourceError> {
         let entries = match fs::read_dir(self.directory.join(RECEIPTS)) {
             Ok(entries) => entries,
@@ -444,11 +454,17 @@ impl ResourceState {
 pub struct ResourceReceipt {
     pub host_id: String,
     pub process_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration_directory: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_directory: Option<PathBuf>,
     pub desired_revision: u64,
     pub active_revision: u64,
     pub generation: u64,
     pub active: LanguageResourceIdentity,
     pub user_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_error: Option<String>,
     pub state: ResourceState,
     pub error: Option<String>,
 }
@@ -471,6 +487,26 @@ pub struct PreparedLanguageResources {
 pub struct LanguageResourceManager;
 
 impl LanguageResourceManager {
+    /// 复用已索引快照时仍核对本次选择的原始文件，而不是信任上次打开的路径。
+    pub fn verify_configured_sources(
+        &self,
+        config: &LanguageResourceConfig,
+    ) -> Result<(), ResourceError> {
+        if let Some(base) = &config.base {
+            approved(ResourceSlot::Base, base)?;
+            verify_dictionary(base)?;
+        }
+        if config.supplement_enabled {
+            let supplement = config
+                .supplement
+                .as_ref()
+                .ok_or(ResourceError::InvalidSettings)?;
+            approved(ResourceSlot::Supplement, supplement)?;
+            verify_dictionary(supplement)?;
+        }
+        Ok(())
+    }
+
     /// 必须由宿主的后台资源服务调用；实例内没有按键路径可变状态。
     pub fn prepare(
         &self,

@@ -128,11 +128,14 @@ fn signed_off_identity_does_not_admit_wrong_bytes_and_receipts_keep_two_live_hos
     let mut receipt = ResourceReceipt {
         host_id: "host-1".into(),
         process_id: 1,
+        configuration_directory: None,
+        user_directory: None,
         desired_revision: config.revision,
         active_revision: 1,
         generation: 1,
         active: LanguageResourceIdentity::startup(&startup, None),
         user_generation: Some(7),
+        user_error: None,
         state: ResourceState::Rejected,
         error: Some(ResourceError::VerifyResource.to_string()),
     };

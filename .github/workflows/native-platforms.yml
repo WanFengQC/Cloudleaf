@@ -1,0 +1,112 @@
+name: Native adapter builds
+
+on:
+  push:
+    branches: [codex/integration-round21]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fcitx5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Fetch locked Rust crates
+        run: cargo fetch --locked
+      - name: Install Ubuntu Fcitx5 development package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfcitx5core-dev=5.1.7-1build3
+      - name: Link actual Fcitx5 addon and check framework export
+        run: |
+          set -euo pipefail
+          mkdir -p native-artifacts
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            uname -a
+            rustc --version
+            c++ --version
+            cmake --version
+            pkg-config --version
+            apt-cache policy libfcitx5core-dev
+            dpkg-query -W 'libfcitx5*'
+            cargo test -p cloudleaf-native-core --locked --offline
+            cargo build -p cloudleaf-native-core --release --locked --offline
+            cmake -S adapters/linux -B target/fcitx5 -DCMAKE_BUILD_TYPE=Release \
+              "-DCLOUDLEAF_NATIVE_STATIC=$PWD/target/release/libcloudleaf_native_core.a"
+            cmake --build target/fcitx5 --verbose
+            nm -D --defined-only target/fcitx5/cloudleaf-fcitx5.so | grep ' T fcitx_addon_factory_instance$'
+            ldd -r target/fcitx5/cloudleaf-fcitx5.so
+          } 2>&1 | tee native-artifacts/build.log
+          mkdir -p native-artifacts/addon native-artifacts/inputmethod
+          cp target/fcitx5/cloudleaf-fcitx5.so native-artifacts/
+          cp adapters/linux/addon/cloudleaf.conf native-artifacts/addon/
+          cp adapters/linux/inputmethod/cloudleaf.conf native-artifacts/inputmethod/
+          cp LICENSE native-artifacts/LICENSE-Cloudleaf
+          cp /usr/share/doc/libfcitx5core-dev/copyright native-artifacts/COPYRIGHT-Fcitx5
+          printf 'platform=Fcitx5\ncommit=%s\nsignature_status=unsigned\n' "$GITHUB_SHA" > native-artifacts/identity.txt
+          (cd native-artifacts && find . -type f -print0 | sort -z | xargs -0 sha256sum > ../native-fcitx5-checksums.txt)
+          mv native-fcitx5-checksums.txt native-artifacts/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-fcitx5-ubuntu24
+          path: native-artifacts
+
+  inputmethodkit:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Fetch locked Rust crates
+        run: cargo fetch --locked
+      - name: Link actual InputMethodKit executable without registration
+        run: |
+          set -euo pipefail
+          app=native-artifacts/Cloudleaf.app/Contents
+          mkdir -p "$app/MacOS"
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            uname -a
+            sw_vers
+            rustc --version
+            xcodebuild -version
+            sdk=$(xcrun --sdk macosx --show-sdk-version)
+            printf 'macOS SDK %s\n' "$sdk"
+            test "$sdk" = "15.5"
+            cargo test -p cloudleaf-native-core --locked --offline
+            cargo build -p cloudleaf-native-core --release --locked --offline
+            cp adapters/macos/Info.plist "$app/Info.plist"
+            plutil -lint "$app/Info.plist"
+            xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra \
+              -Werror=objc-method-access -Werror=incompatible-pointer-types -Werror=return-type \
+              -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -I adapters/native-core/include \
+              -Wl,-no_adhoc_codesign adapters/macos/main.m target/release/libcloudleaf_native_core.a \
+              -framework AppKit -framework Carbon -framework InputMethodKit -framework Security \
+              -o "$app/MacOS/Cloudleaf"
+            otool -L "$app/MacOS/Cloudleaf"
+            xcrun dwarfdump --uuid "$app/MacOS/Cloudleaf"
+            if codesign -dv "$app/MacOS/Cloudleaf"; then
+              echo 'unexpected code signature'
+              exit 1
+            fi
+          } 2>&1 | tee native-artifacts/build.log
+          cp LICENSE native-artifacts/LICENSE-Cloudleaf
+          printf 'platform=InputMethodKit\ncommit=%s\nsignature_status=unsigned\n' "$GITHUB_SHA" > native-artifacts/identity.txt
+          (cd native-artifacts && find . -type f -print0 | xargs -0 shasum -a 256 > ../native-imk-checksums.txt)
+          mv native-imk-checksums.txt native-artifacts/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-inputmethodkit-macos15
+          path: native-artifacts

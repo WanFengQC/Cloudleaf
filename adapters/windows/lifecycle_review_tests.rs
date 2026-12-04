@@ -1,5 +1,6 @@
 //! 调用生产 COM 服务的独立审查；空焦点宿主不是 Windows 应用验收。
 #![allow(unused_variables)]
+use super::super::session::Host;
 use super::*;
 use cloudleaf_types::InputState;
 use std::process::{Command, Stdio};
@@ -211,6 +212,8 @@ fn processor() -> (ITfTextInputProcessor, std::rc::Weak<Host>) {
         Service {
             host,
             cookie: Cell::new(None),
+            translation_menu: RefCell::new(None),
+            translation_keys: RefCell::new(None),
         }
         .into(),
         weak,

@@ -1,5 +1,6 @@
 //! 一个有界后台任务拥有私有文件锁；UI只派发命令和接收不可变快照。
 use super::*;
+use crate::native::owner_cleanup::OwnerThreadProof;
 use cloudleaf_input::{LanguageSnapshot, SearchSnapshot, SelectionEvidence};
 use cloudleaf_user::{ErrorKind, SelectionEvent, SelectionOrigin, Store, UserDictionary};
 use std::{
@@ -11,7 +12,7 @@ use std::{
     thread::JoinHandle,
 };
 
-pub(super) enum Work {
+pub(in crate::native::session) enum Work {
     Manage(user_panel::Command),
     Refresh,
     PrepareRebase {
@@ -28,7 +29,7 @@ pub(super) enum Work {
         generation: u64,
     },
 }
-pub(super) struct Prepared {
+pub(in crate::native::session) struct Prepared {
     pub snapshot: Arc<SearchSnapshot>,
     pub language: Option<Arc<LanguageSnapshot>>,
     pub listing: String,
@@ -38,15 +39,15 @@ pub(super) struct Prepared {
     pub learning: bool,
     pub _reservation: Arc<budget::Reservation>,
 }
-pub(super) enum Reply {
+pub(in crate::native::session) enum Reply {
     Ready(Prepared),
     Refreshed(std::result::Result<Option<Prepared>, String>),
     Rebased(u64, std::result::Result<Prepared, String>),
     Error(String),
 }
-pub(super) struct Worker {
+pub(in crate::native::session) struct Worker {
     tx: Option<SyncSender<(Work, u64)>>,
-    rx: Receiver<Reply>,
+    rx: Option<Receiver<Reply>>,
     join: Option<JoinHandle<()>>,
     epoch: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -56,17 +57,29 @@ impl Worker {
         language: Option<Arc<LanguageSnapshot>>,
         path: PathBuf,
     ) -> Self {
+        Self::try_start(base, language, path, None).expect("无法启动隔离用户词库线程")
+    }
+
+    pub fn try_start(
+        base: Arc<SearchSnapshot>,
+        language: Option<Arc<LanguageSnapshot>>,
+        path: PathBuf,
+        owner: Option<Arc<OwnerThreadProof>>,
+    ) -> std::io::Result<Self> {
         let (tx, commands) = mpsc::sync_channel(8);
         let (results, rx) = mpsc::sync_channel(2);
         let epoch = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let live = epoch.clone();
-        let join = std::thread::spawn(move || run(base, language, path, commands, results, live));
-        Self {
+        let join = std::thread::Builder::new()
+            .name("cloudleaf-user-dictionary".into())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || run(base, language, path, commands, results, live, owner))?;
+        Ok(Self {
             tx: Some(tx),
-            rx,
+            rx: Some(rx),
             join: Some(join),
             epoch,
-        }
+        })
     }
     pub fn send(&self, work: Work) -> std::result::Result<(), &'static str> {
         self.tx
@@ -76,24 +89,32 @@ impl Worker {
             .map_err(|_| "用户词库任务队列已满或工作线程退出；输入提交不会重试")
     }
     pub fn poll(&self) -> Option<Reply> {
-        self.rx.try_recv().ok()
+        self.rx.as_ref()?.try_recv().ok()
     }
     pub fn shutdown(&mut self) {
         self.cancel_learning();
         self.tx.take();
         if let Some(join) = self.join.take() {
             while !join.is_finished() {
-                let _ = self.rx.recv_timeout(std::time::Duration::from_millis(20));
+                if let Some(rx) = &self.rx {
+                    let _ = rx.recv_timeout(std::time::Duration::from_millis(20));
+                }
             }
             let _ = join.join();
         }
+    }
+    pub fn stop_background(&mut self) -> Option<JoinHandle<()>> {
+        self.cancel_learning();
+        self.tx.take();
+        self.rx.take();
+        self.join.take()
     }
     pub fn cancel_learning(&self) {
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
-pub(super) fn learning_event(
+pub(in crate::native::session) fn learning_event(
     evidence: &SelectionEvidence,
     session: &str,
     epoch: u64,
@@ -214,7 +235,26 @@ fn run(
     commands: Receiver<(Work, u64)>,
     results: SyncSender<Reply>,
     live: Arc<std::sync::atomic::AtomicU64>,
+    owner: Option<Arc<OwnerThreadProof>>,
 ) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let owner_exited = || owner.as_ref().is_some_and(|owner| owner.exited());
+    let send = |mut reply| {
+        if owner.is_none() {
+            return results.send(reply).is_ok();
+        }
+        while !owner_exited() {
+            match results.try_send(reply) {
+                Ok(()) => return true,
+                Err(mpsc::TrySendError::Disconnected(_)) => return false,
+                Err(mpsc::TrySendError::Full(pending)) => reply = pending,
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    };
     let mut state_reservation = None;
     let mut dictionary = None;
     let initial = (|| {
@@ -230,16 +270,23 @@ fn run(
         dictionary = Some(loaded);
         Ok(prepared)
     })();
-    if results
-        .send(match initial {
-            Ok(prepared) => Reply::Ready(prepared),
-            Err(error) => Reply::Error(error),
-        })
-        .is_err()
-    {
+    if !send(match initial {
+        Ok(prepared) => Reply::Ready(prepared),
+        Err(error) => Reply::Error(error),
+    }) {
         return;
     }
-    while let Ok((work, epoch)) = commands.recv() {
+    while !owner_exited() {
+        let (work, epoch) = if owner.is_none() {
+            let Ok(command) = commands.recv() else { break };
+            command
+        } else {
+            match commands.recv_timeout(Duration::from_millis(250)) {
+                Ok(command) if !owner_exited() => command,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => break,
+            }
+        };
         let work = match work {
             Work::Refresh => {
                 let refreshed = (|| {
@@ -270,7 +317,7 @@ fn run(
                     state_reservation = Some(reservation);
                     Ok(Some(prepared))
                 })();
-                if results.send(Reply::Refreshed(refreshed)).is_err() {
+                if !send(Reply::Refreshed(refreshed)) {
                     break;
                 }
                 continue;
@@ -291,7 +338,7 @@ fn run(
                             "用户词库已随基础资源生效".into(),
                         )
                     });
-                if results.send(Reply::Rebased(revision, staged)).is_err() {
+                if !send(Reply::Rebased(revision, staged)) {
                     break;
                 }
                 continue;
@@ -316,7 +363,7 @@ fn run(
             let mut store = Store::open(path.clone()).map_err(|e| e.to_string())?;
             let working = reserve_state(&path, import)?;
             if let Work::Learn { event, generation } = work {
-                if live.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                if owner_exited() || live.load(Ordering::Acquire) != epoch {
                     return Err("学习会话已失效，未记录".into());
                 }
                 let current = dictionary.as_ref().ok_or("损坏词库不接受学习")?;
@@ -330,7 +377,7 @@ fn run(
                     return Err("学习关闭、重复或过期事件，未记录".into());
                 }
                 let preview = prepare(&base, &language, &next, "选择学习已保存".into())?;
-                if live.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                if owner_exited() || live.load(Ordering::Acquire) != epoch {
                     return Err("学习会话已失效，未保存".into());
                 }
                 let saved = store
@@ -410,13 +457,10 @@ fn run(
             state_reservation = Some(working);
             Ok(preview)
         })();
-        if results
-            .send(match result {
-                Ok(p) => Reply::Ready(p),
-                Err(e) => Reply::Error(e),
-            })
-            .is_err()
-        {
+        if !send(match result {
+            Ok(p) => Reply::Ready(p),
+            Err(e) => Reply::Error(e),
+        }) {
             break;
         }
         let _ = &state_reservation;
