@@ -3,17 +3,17 @@
   "round": 41,
   "branch": "codex/integration-round21",
   "baseline": "6f46f30fe100d70ca312d59c1b84e5a241b694d7",
-  "implementation": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
+  "implementation": "147d2eb189891cd28b9c629d0267ec2d437b454b",
   "standard": [
     {
-      "label": "round41-secure-checked-01",
+      "label": "round41-native-fixed-checked-01",
       "command": [
         "C:\\Program Files\\Git\\cmd\\git.EXE",
         "diff",
         "--check"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:29:33.842585+00:00",
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:51:30.585134+00:00",
       "seconds": 0.14100000000325963,
       "returncode": 0,
       "stdout": {
@@ -26,16 +26,16 @@
       }
     },
     {
-      "label": "round41-secure-checked-02",
+      "label": "round41-native-fixed-checked-02",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "fmt",
         "--all",
         "--check"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:29:37.898771+00:00",
-      "seconds": 2.64000000001397,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:51:33.953413+00:00",
+      "seconds": 1.937000000034459,
       "returncode": 0,
       "stdout": {
         "bytes": 0,
@@ -47,7 +47,7 @@
       }
     },
     {
-      "label": "round41-secure-checked-03",
+      "label": "round41-native-fixed-checked-03",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "clippy",
@@ -59,21 +59,21 @@
         "-D",
         "warnings"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:30:04.659176+00:00",
-      "seconds": 25.34399999998277,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:51:36.672234+00:00",
+      "seconds": 1.3130000000237487,
       "returncode": 0,
       "stdout": {
         "bytes": 0,
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
-        "bytes": 1613,
-        "sha256": "d5c633da09c1e7a95cf4ef4b386174347ddbb8d7f089454b164d4b6aaf0e2003"
+        "bytes": 60,
+        "sha256": "6d9b89463b85b72166c0b1e50db343d5b6f07c1df85bbadcdf91bb38803e8701"
       }
     },
     {
-      "label": "round41-secure-checked-04",
+      "label": "round41-native-fixed-checked-04",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "test",
@@ -82,21 +82,21 @@
         "--locked",
         "--offline"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:31:22.144553+00:00",
-      "seconds": 76.06199999997625,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:06.496445+00:00",
+      "seconds": 28.5,
       "returncode": 0,
       "stdout": {
         "bytes": 66224,
-        "sha256": "93f6c8a02560d626a7457eddd4b83b469cffa7f413d9956d91352ef7e1bcfb82"
+        "sha256": "bf9afc1eb0529478578d9bbb14fe50383178a71c7e9cd87f10dc38a6e310f9a8"
       },
       "stderr": {
-        "bytes": 12069,
-        "sha256": "68f8136ea495986028c0bcca145bded0b523804f4d84a85a2280c8730af2e5b7"
+        "bytes": 10659,
+        "sha256": "4bb0f049ddf608da66955cf0255476e74359b67fb0e9f1ebffc82d733f7a21b5"
       }
     },
     {
-      "label": "round41-secure-checked-05",
+      "label": "round41-native-fixed-checked-05",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "test",
@@ -105,21 +105,21 @@
         "--locked",
         "--offline"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:31:28.794939+00:00",
-      "seconds": 5.14100000000326,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:12.283909+00:00",
+      "seconds": 4.452999999979511,
       "returncode": 0,
       "stdout": {
         "bytes": 1808,
         "sha256": "e7acf1207247d6e096349cf67ee85ce71aec73df4f62d86fd2c7ca1c719188dd"
       },
       "stderr": {
-        "bytes": 722,
-        "sha256": "522834a30158a77dc9f5bc38d04c2dbe0b4b26c16dbb9db0ac96eda777863c5d"
+        "bytes": 597,
+        "sha256": "ebb4ba4fb9780a2f5611ac12e94be4250618c04363286db33942fa08250c5cfd"
       }
     },
     {
-      "label": "round41-secure-checked-06",
+      "label": "round41-native-fixed-checked-06",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "build",
@@ -128,28 +128,28 @@
         "--locked",
         "--offline"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:34:22.883377+00:00",
-      "seconds": 172.73499999998603,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:25.212377+00:00",
+      "seconds": 11.672000000020489,
       "returncode": 0,
       "stdout": {
         "bytes": 0,
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
-        "bytes": 1615,
-        "sha256": "ef38d3bc4ee280605b89d9e5e4cc86e8df234811dbe5eda3658caff32db6fb8a"
+        "bytes": 178,
+        "sha256": "98286a0f8fafc705a031f9b6a5fbf84306c14caafa00249a5cb885a1add7148e"
       }
     },
     {
-      "label": "round41-secure-checked-07",
+      "label": "round41-native-fixed-checked-07",
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
         "scripts/check_workspace.py"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:34:25.536276+00:00",
-      "seconds": 1.2810000000172295,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:27.653925+00:00",
+      "seconds": 1.172000000020489,
       "returncode": 0,
       "stdout": {
         "bytes": 647,
@@ -161,7 +161,7 @@
       }
     },
     {
-      "label": "round41-secure-checked-08",
+      "label": "round41-native-fixed-checked-08",
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
         "-m",
@@ -173,9 +173,9 @@
         "test_*.py",
         "-v"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:35:18.518535+00:00",
-      "seconds": 51.48399999999674,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:22.533185+00:00",
+      "seconds": 53.64100000000326,
       "returncode": 0,
       "stdout": {
         "bytes": 44,
@@ -183,22 +183,22 @@
       },
       "stderr": {
         "bytes": 42384,
-        "sha256": "38f84beaf08f5aab1c9cc3c879ed9ee231b5b13af58c5a79b37facf021186407"
+        "sha256": "705d53915c90c5c97962ed3a46ccbd4f7331c625ef64e39a322f37d90b3ff639"
       }
     },
     {
-      "label": "round41-secure-checked-09",
+      "label": "round41-native-fixed-checked-09",
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
         "scripts/audit_windows_dependencies.py",
         "--audit-binary",
         "C:/Users/EDY/WebstormProjects/Cloudleaf/.local/audit-tool/bin/cargo-audit.exe",
         "--output",
-        ".local/round41-secure-checked-windows-audit.json"
+        ".local/round41-native-fixed-checked-windows-audit.json"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:35:25.349718+00:00",
-      "seconds": 5.452999999979511,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:30.546254+00:00",
+      "seconds": 6.6560000000172295,
       "returncode": 0,
       "stdout": {
         "bytes": 266,
@@ -210,22 +210,22 @@
       }
     },
     {
-      "label": "round41-secure-checked-10",
+      "label": "round41-native-fixed-checked-10",
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
         "scripts/benchmark.py",
         "--iterations",
         "100",
         "--output",
-        ".local/round41-secure-checked-input-performance.json"
+        ".local/round41-native-fixed-checked-input-performance.json"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:35:46.256322+00:00",
-      "seconds": 19.34399999998277,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:43.367484+00:00",
+      "seconds": 11.51600000000326,
       "returncode": 0,
       "stdout": {
-        "bytes": 1369,
-        "sha256": "df50ba256d07580e63074edd78114fc4452751b5956eb4e7c3cb56aed93b9953"
+        "bytes": 1367,
+        "sha256": "3a87cc2cb5fccf6d1f7faa36553c54502db5e41551b442650aba4a7e1a09b011"
       },
       "stderr": {
         "bytes": 0,
@@ -233,20 +233,20 @@
       }
     },
     {
-      "label": "round41-secure-checked-11",
+      "label": "round41-native-fixed-checked-11",
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
         "scripts/evaluate_algorithms.py",
         "--output-dir",
-        ".local/round41-secure-checked-algorithm-v1"
+        ".local/round41-native-fixed-checked-algorithm-v1"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:35:51.803735+00:00",
-      "seconds": 4.125,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:48.834421+00:00",
+      "seconds": 4.172000000020489,
       "returncode": 0,
       "stdout": {
-        "bytes": 2665,
-        "sha256": "b062ba17a27496b6cc1ad5be7e0753719e49962e2789184c3bc89d9b64de196b"
+        "bytes": 2666,
+        "sha256": "a5ac84c439f99d68cb97300642edb04a43880bed394c5e4ebcfd58b5e8481386"
       },
       "stderr": {
         "bytes": 0,
@@ -254,7 +254,7 @@
       }
     },
     {
-      "label": "round41-secure-checked-12",
+      "label": "round41-native-fixed-checked-12",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "build",
@@ -265,9 +265,9 @@
         "--locked",
         "--offline"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:35:53.569244+00:00",
-      "seconds": 0.3440000000409782,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:50.468703+00:00",
+      "seconds": 0.32800000003771856,
       "returncode": 0,
       "stdout": {
         "bytes": 0,
@@ -279,7 +279,7 @@
       }
     },
     {
-      "label": "round41-secure-checked-13",
+      "label": "round41-native-fixed-checked-13",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "build",
@@ -290,9 +290,9 @@
         "--locked",
         "--offline"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:35:55.232869+00:00",
-      "seconds": 0.3119999999762513,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:52.096295+00:00",
+      "seconds": 0.3279999999795109,
       "returncode": 0,
       "stdout": {
         "bytes": 0,
@@ -300,11 +300,11 @@
       },
       "stderr": {
         "bytes": 62,
-        "sha256": "b65d97c967cb13bb2fd061b2f5b86011ef366acea387375a92a9808f93395384"
+        "sha256": "a70da5408e7a6da7efe97b23011504833b16a7875bda14543f2504b5b8c7d97a"
       }
     },
     {
-      "label": "round41-secure-checked-14",
+      "label": "round41-native-fixed-checked-14",
       "command": [
         "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
         "build",
@@ -315,29 +315,29 @@
         "--locked",
         "--offline"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:38:26.999385+00:00",
-      "seconds": 150.35899999999674,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:53.951804+00:00",
+      "seconds": 0.6089999999967404,
       "returncode": 0,
       "stdout": {
         "bytes": 0,
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
-        "bytes": 718,
-        "sha256": "159d20739af568b54ae9531d328511c4852a86de4a083040b90d035302f13369"
+        "bytes": 62,
+        "sha256": "9a37812c135c5e82e96a6c59a266592728a1efd091d11994a459bbcc3d1dfd5f"
       }
     },
     {
-      "label": "round41-secure-checked-15",
+      "label": "round41-native-fixed-checked-15",
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
         "scripts/check_offline_vendor.py",
         "."
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:38:28.768424+00:00",
-      "seconds": 0.39000000001396984,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:55.603951+00:00",
+      "seconds": 0.35899999999674037,
       "returncode": 0,
       "stdout": {
         "bytes": 125,
@@ -349,18 +349,18 @@
       }
     },
     {
-      "label": "round41-secure-checked-16",
+      "label": "round41-native-fixed-checked-16",
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
         "scripts/audit_translation_dependencies.py",
         "--audit-binary",
         "C:/Users/EDY/WebstormProjects/Cloudleaf/.local/audit-tool/bin/cargo-audit.exe",
         "--output",
-        ".local/round41-secure-checked-translation-audit.json"
+        ".local/round41-native-fixed-checked-translation-audit.json"
       ],
-      "head": "9b7f3859ce06c5d89becbc45e68c9e5951e5eb41",
-      "at_utc": "2026-12-07T09:38:37.807772+00:00",
-      "seconds": 6.907000000006519,
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:02.257108+00:00",
+      "seconds": 5.35999999998603,
       "returncode": 0,
       "stdout": {
         "bytes": 262,
@@ -2090,6 +2090,60 @@
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
+    "round41-fcitx-recheck-native": {
+      "command": [
+        "C:\\Users\\EDY\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        ".local/r40_fcitx_pinned_syntax.ps1"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:50:51.462549+00:00",
+      "seconds": 4.01600000000326,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-fcitx-recheck-native/result.json",
+        "bytes": 62741,
+        "sha256": "9d01fe405acb5428897054fc9665563a35cd87d498110820d0efba7032253a64"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-fcitx-recheck-native/stdout.txt",
+        "bytes": 395,
+        "sha256": "ed7c1115824ce479ebc44912e992883e4d0589d374e10d6f3181793b48442cb0"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-fcitx-recheck-native/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-fcitx-recheck-replay": {
+      "command": [
+        "C:\\Users\\EDY\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        ".local/r41_fcitx_replay_syntax.ps1"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:50:51.244502+00:00",
+      "seconds": 3.7969999999622814,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-fcitx-recheck-replay/result.json",
+        "bytes": 62743,
+        "sha256": "2653a378117c70e5ab111f4c51560a07fce0cb136be3285c8ae4749a5d4136a3"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-fcitx-recheck-replay/stdout.txt",
+        "bytes": 392,
+        "sha256": "d37d633d33b167e34698b4d714aafa3834a0cd7e6cd265bc11dd42d1ec4da9ce"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-fcitx-recheck-replay/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
     "round41-fcitx-replay-final-typecheck": {
       "command": [
         "C:\\Users\\EDY\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
@@ -2169,6 +2223,801 @@
         "path": ".local/round21-runs/round41-fcitx-task-typecheck/stderr.txt",
         "bytes": 0,
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-final-push": {
+      "command": [
+        "C:\\Program Files\\Git\\cmd\\git.EXE",
+        "-c",
+        "http.version=HTTP/1.1",
+        "push",
+        "origin",
+        "HEAD:refs/heads/codex/integration-round21"
+      ],
+      "head": "c49902f81b738ee140fecf0d7631024cb427dc66",
+      "at_utc": "2026-12-07T09:43:33.604017+00:00",
+      "seconds": 5.092999999993481,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-final-push/result.json",
+        "bytes": 62716,
+        "sha256": "d6832fa6d3294e897d1805ebf84d1c8f0c9542e9a0cde52be59239586246456a"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-final-push/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-final-push/stderr.txt",
+        "bytes": 101,
+        "sha256": "7aa4068b7aabf89e9b7e5d6cff07c2c0bb1f83d4e434d6716cd5b0daf35e36c4"
+      }
+    },
+    "round41-final-remote-preflight": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "-X",
+        "utf8",
+        ".local/r41_remote.py",
+        "before-push"
+      ],
+      "head": "c49902f81b738ee140fecf0d7631024cb427dc66",
+      "at_utc": "2026-12-07T09:43:20.445731+00:00",
+      "seconds": 5.73399999999674,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-final-remote-preflight/result.json",
+        "bytes": 62705,
+        "sha256": "8de024b912f5405f2488b693ad72859b1188e5209deaecb0aa2dbc7d25c994c2"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-final-remote-preflight/stdout.txt",
+        "bytes": 1026,
+        "sha256": "a6740b2861bf68462d4dd58f00aa555bf3ed510bc9970ce72d8370ea6d8de959"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-final-remote-preflight/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-01": {
+      "command": [
+        "C:\\Program Files\\Git\\cmd\\git.EXE",
+        "diff",
+        "--check"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:45:41.956010+00:00",
+      "seconds": 0.14100000000325963,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-01/result.json",
+        "bytes": 62626,
+        "sha256": "354bc87d7a32c770682381a20b06cf72cf9bb7fc29560ebfc59cb4b72e967885"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-01/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-01/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-02": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "fmt",
+        "--all",
+        "--check"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:45:45.049250+00:00",
+      "seconds": 1.797000000020489,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-02/result.json",
+        "bytes": 62639,
+        "sha256": "4a316d8ef31113390dfc559c1230c04f55d7254ebd8b6250d94fc59b5a7c50a8"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-02/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-02/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-03": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:45:47.691215+00:00",
+      "seconds": 1.2810000000172295,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-03/result.json",
+        "bytes": 62730,
+        "sha256": "effddc5ce3d6a6fa77143f7eab1a0d23fcbf77a546d99c1283078c517ccb74dc"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-03/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-03/stderr.txt",
+        "bytes": 60,
+        "sha256": "beb5656adba6e2c2d8bc02d18d8ee0b952df3ce5f50ae79a594613c67a769b18"
+      }
+    },
+    "round41-lint-fixed-checked-04": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:46:16.349237+00:00",
+      "seconds": 27.375,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-04/result.json",
+        "bytes": 62684,
+        "sha256": "cc278e2142b02b4056cfb9a4ee511be1e5c6b3214da72cb660c53d65c3b3c7de"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-04/stdout.txt",
+        "bytes": 66224,
+        "sha256": "1a9935a21cca7f9625c02dd7bcbbe788e4bf9b05e96fdd915f23e8776b20e523"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-04/stderr.txt",
+        "bytes": 10659,
+        "sha256": "102d99156d98df0728c32c4fe04b7fd5a4988571b98573fa9661a3b8e5a0d475"
+      }
+    },
+    "round41-lint-fixed-checked-05": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "--workspace",
+        "--doc",
+        "--locked",
+        "--offline"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:46:22.158013+00:00",
+      "seconds": 4.438000000023749,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-05/result.json",
+        "bytes": 62684,
+        "sha256": "fcdfeac2848e4c594b8dfa8082e48783143e141a775f3f37c4249bbc62b8f018"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-05/stdout.txt",
+        "bytes": 1808,
+        "sha256": "e7acf1207247d6e096349cf67ee85ce71aec73df4f62d86fd2c7ca1c719188dd"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-05/stderr.txt",
+        "bytes": 597,
+        "sha256": "e2afa2440a06121c55137f32f73d9b09d979a9b0d4ddce883f36d42d106979dc"
+      }
+    },
+    "round41-lint-fixed-checked-06": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "--workspace",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:46:35.232568+00:00",
+      "seconds": 11.780999999959022,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-06/result.json",
+        "bytes": 62687,
+        "sha256": "04b153a2638728042ed5317f307d9f4594b5c87f86fe0d342f50d78f7680e227"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-06/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-06/stderr.txt",
+        "bytes": 178,
+        "sha256": "7d3301d3e294af74520fa09eae48dfa6112747cd0b74de05c59e46f1f4db2c64"
+      }
+    },
+    "round41-lint-fixed-checked-07": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/check_workspace.py"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:46:37.898235+00:00",
+      "seconds": 1.3119999999762513,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-07/result.json",
+        "bytes": 62668,
+        "sha256": "1e4301a505709153ea34a825746a6800db670cdc7d1bcd14c9df58fb97583aea"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-07/stdout.txt",
+        "bytes": 647,
+        "sha256": "c16da4ddbc40d55778f1a9557f2d6f9c91d2074653e3a4bf0e2da7d5694709ed"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-07/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-08": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:47:33.901125+00:00",
+      "seconds": 54.75,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-08/result.json",
+        "bytes": 62733,
+        "sha256": "a392cde7dd24d94e7f001581d77ed61f8bf9c39750350c29a95bcb0e764c353a"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-08/stdout.txt",
+        "bytes": 44,
+        "sha256": "48be988b8690832fbca5f54416fb88c67689df1d115b004b069ab54531c44f66"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-08/stderr.txt",
+        "bytes": 42384,
+        "sha256": "cfe4823c3f854c806e8524066e3b6b8e44dc57b5b965bfe934b8da213ae89731"
+      }
+    },
+    "round41-lint-fixed-checked-09": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/audit_windows_dependencies.py",
+        "--audit-binary",
+        "C:/Users/EDY/WebstormProjects/Cloudleaf/.local/audit-tool/bin/cargo-audit.exe",
+        "--output",
+        ".local/round41-lint-fixed-checked-windows-audit.json"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:47:42.158884+00:00",
+      "seconds": 6.952999999979511,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-09/result.json",
+        "bytes": 62865,
+        "sha256": "f2af2693b9076d1a9f9c3901ba449c806ef68dc507cceb0250d4613813d63fcb"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-09/stdout.txt",
+        "bytes": 266,
+        "sha256": "2bfb45e6af6173a462c67d1886555d8d95e95119d58d1839f4646f385e4b88c8"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-09/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-10": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/benchmark.py",
+        "--iterations",
+        "100",
+        "--output",
+        ".local/round41-lint-fixed-checked-input-performance.json"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:47:55.026216+00:00",
+      "seconds": 11.577999999979511,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-10/result.json",
+        "bytes": 62778,
+        "sha256": "8cef8f4996213e653d4aa1847c19d1a1371ed4c79d4cc05307bca12bcd14959b"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-10/stdout.txt",
+        "bytes": 1369,
+        "sha256": "56204a2b2968762d96508184ca2c4556883c2f726db99178b86d1bc36c0a937c"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-10/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-11": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/evaluate_algorithms.py",
+        "--output-dir",
+        ".local/round41-lint-fixed-checked-algorithm-v1"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:00.562307+00:00",
+      "seconds": 4.188000000023749,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-11/result.json",
+        "bytes": 62748,
+        "sha256": "65bb0f21971eba4e50643160117002e35eb85dd870de64199572ebbec5dd9436"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-11/stdout.txt",
+        "bytes": 2669,
+        "sha256": "69240faea2c118c8cda08d674af7b88b032963642a15868ae9c330d6d2f43af4"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-11/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-12": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "-p",
+        "cloudleaf-input",
+        "--examples",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:02.264908+00:00",
+      "seconds": 0.34399999998277053,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-12/result.json",
+        "bytes": 62721,
+        "sha256": "c4690b709f59b4c3359e77537bb638c86d20855fb82176b1e50f4399114aeabf"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-12/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-12/stderr.txt",
+        "bytes": 62,
+        "sha256": "09f2b93c4bce5bfb43dca18ca8d9c1dca2831c7d2ffb73b00b96f8f73a607f86"
+      }
+    },
+    "round41-lint-fixed-checked-13": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "-p",
+        "cloudleaf-search",
+        "--examples",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:03.874058+00:00",
+      "seconds": 0.3279999999795109,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-13/result.json",
+        "bytes": 62721,
+        "sha256": "a80036296f45c839c2d7fc700e327d381b759eb3a11aba15830d7f952887a5dd"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-13/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-13/stderr.txt",
+        "bytes": 62,
+        "sha256": "c663462ee6e8bd687c13f4f43386d516f3f0bb8fc1cb3522d98b83bf3664d8fd"
+      }
+    },
+    "round41-lint-fixed-checked-14": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "-p",
+        "cloudleaf-offline",
+        "--examples",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:05.840873+00:00",
+      "seconds": 0.625,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-14/result.json",
+        "bytes": 62709,
+        "sha256": "fa9f27f4e8ebb7210237ee79747a42716f0f6322206e47a62350fbd4280892c4"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-14/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-14/stderr.txt",
+        "bytes": 62,
+        "sha256": "dd5cbfd46cbc7d90e44f766619e1dd80f5375b42ec46bf848bf1736968f1969b"
+      }
+    },
+    "round41-lint-fixed-checked-15": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/check_offline_vendor.py",
+        "."
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:07.630187+00:00",
+      "seconds": 0.39100000000325963,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-15/result.json",
+        "bytes": 62684,
+        "sha256": "7a2ec6b9d20571a1690f20a990653d44ad177915fe70ab9887fc8ef5b68efd8f"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-15/stdout.txt",
+        "bytes": 125,
+        "sha256": "c9a19367fb58e46223ff8062e331b5c5e6518e019df9f558750b24602eb5bda5"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-15/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-checked-16": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/audit_translation_dependencies.py",
+        "--audit-binary",
+        "C:/Users/EDY/WebstormProjects/Cloudleaf/.local/audit-tool/bin/cargo-audit.exe",
+        "--output",
+        ".local/round41-lint-fixed-checked-translation-audit.json"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:15.454680+00:00",
+      "seconds": 6.547000000020489,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-16/result.json",
+        "bytes": 62873,
+        "sha256": "3367a6d62bcf80e20cd23a0565fb2ee8f34c2c06bdb8b2d61b8dd43b40572128"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-16/stdout.txt",
+        "bytes": 262,
+        "sha256": "8d8f6b2de9c147cffda5b47783c5ae2a1a53ba2a00c179d45603ae09138ee046"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-checked-16/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "round41-lint-fixed-exact-english-definition": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-translation-panel",
+        "--test",
+        "controller",
+        "--locked",
+        "--offline",
+        "definitions_replay_fixed_research_index",
+        "--",
+        "--ignored",
+        "--exact"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:24.761315+00:00",
+      "seconds": 1.9689999999827705,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-english-definition/result.json",
+        "bytes": 62824,
+        "sha256": "2d04b22621d5102f43df89d867bd8b2ce1daf6f32199902a463781e93f0ac52d"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-english-definition/stdout.txt",
+        "bytes": 165,
+        "sha256": "b13ea1bdf182c09716c01f17057ed27deee1e726051a073ff43501afd658ac9d"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-english-definition/stderr.txt",
+        "bytes": 296,
+        "sha256": "a3e2e1efcaab4596f5d33417389b4502c0b92d509142f95b7ac47d1ebc319b56"
+      }
+    },
+    "round41-lint-fixed-exact-shared-production": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-native-core",
+        "--locked",
+        "--offline",
+        "product_tests::production_dictionary_is_live_and_cold_reload_preserves_fallback",
+        "--",
+        "--ignored",
+        "--exact",
+        "--nocapture"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:21.457280+00:00",
+      "seconds": 4.625,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-shared-production/result.json",
+        "bytes": 62831,
+        "sha256": "682fceeff4ae49673548d58ddb376a83a977473bbcc5de00ec15a60b94df2de7"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-shared-production/stdout.txt",
+        "bytes": 204,
+        "sha256": "26f2964cb5c73c220879bfafdf8a1fce726e49948bcb2b66313fc2a403dd7f9b"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-shared-production/stderr.txt",
+        "bytes": 165,
+        "sha256": "d6360f5208edb711433d656220e2e64888ef4cf385be800e3e6a43ee3585d342"
+      }
+    },
+    "round41-lint-fixed-exact-windows-candidate-broker": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_candidate_definition",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:36.927244+00:00",
+      "seconds": 0.7970000000204891,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-candidate-broker/result.json",
+        "bytes": 62816,
+        "sha256": "dbfba96ff9e12e658d3fbd00dd0a44978209b45f84ba5dcaadac820beed74671"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-candidate-broker/stdout.txt",
+        "bytes": 330,
+        "sha256": "8428d765913f82eac82d3d508cb026af13e65690197d36cc9792dde989ac3374"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-candidate-broker/stderr.txt",
+        "bytes": 165,
+        "sha256": "364a9ff117572e895a3ea8b3d89973e62587910916b3ec4c46abc67852d4b14a"
+      }
+    },
+    "round41-lint-fixed-exact-windows-cold-fallback": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round41_native_recovers_verified_previous_base_after_damaged_cold_start",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:29.156536+00:00",
+      "seconds": 2.3589999999967404,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-cold-fallback/result.json",
+        "bytes": 62859,
+        "sha256": "67cde114e4eb85f42e5d13515b174b0aea6c21e437815ea69d2d7bc5f0da61af"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-cold-fallback/stdout.txt",
+        "bytes": 238,
+        "sha256": "208df77db126e4ad55b1487f73f7cbe657cfa430d7abee3b797e58694f427793"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-cold-fallback/stderr.txt",
+        "bytes": 165,
+        "sha256": "07676f52c0465815332767aae1373869308ed1e595a2a33ccfc750bf6d0f9ccf"
+      }
+    },
+    "round41-lint-fixed-exact-windows-native-com-loop": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_tsf_",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:34.846041+00:00",
+      "seconds": 4.405999999959022,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-native-com-loop/result.json",
+        "bytes": 62799,
+        "sha256": "b9e2da4ea279925201bf6a076351814ad7b04897b51b3d53979a20e93addd021"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-native-com-loop/stdout.txt",
+        "bytes": 453,
+        "sha256": "e0698274b3e0fadca3620fbbd57a091c6b44fe95e45b0236e460dbecd9e2eda2"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-native-com-loop/stderr.txt",
+        "bytes": 165,
+        "sha256": "259afc5730813a72f7e8514c46f165e9e91bd71929c26976740dbc913758f8ca"
+      }
+    },
+    "round41-lint-fixed-exact-windows-resource-two-processes": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "real_dictionary_lifecycle_two_owned_processes",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:49:02.133358+00:00",
+      "seconds": 11.35999999998603,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-resource-two-processes/result.json",
+        "bytes": 62808,
+        "sha256": "da6e5027b5cdcf899c8d4e611f7874615b8e2a9f04e692421477759f57645e42"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-resource-two-processes/stdout.txt",
+        "bytes": 2700,
+        "sha256": "828e6ad2067926321de1cbdbae7ca207dbe0e340fa5ec3619f3bca2baad98d39"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-resource-two-processes/stderr.txt",
+        "bytes": 165,
+        "sha256": "48c595ba27ed54b8717a377dce6378837ffc5f860f493e3db9f68ff6718e1597"
+      }
+    },
+    "round41-lint-fixed-exact-windows-windows-approved-resource": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_native_fixed_dictionary_changes",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:39.510054+00:00",
+      "seconds": 1.2820000000065193,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-windows-approved-resource/result.json",
+        "bytes": 62802,
+        "sha256": "ff107b2f244ee29aeff58329a7fea9f298e2d9f93a7555b995f6c4e921239ce8"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-windows-approved-resource/stdout.txt",
+        "bytes": 241,
+        "sha256": "dc7cd3b29531f1bcb370fdb88edca7922c071f2b7d6e5fc447109ca612078b62"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-windows-approved-resource/stderr.txt",
+        "bytes": 165,
+        "sha256": "cf7cbb9bf236754f6378f82be9ca3934bd042ba8e09faa85191f53f384a2ebe0"
+      }
+    },
+    "round41-lint-fixed-exact-windows-windows-layered-resource": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_native_approved_dictionary_and_opt_in",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ],
+      "head": "9a8bd52ffa8ae982329a41d9c0d3b12421a77c68",
+      "at_utc": "2026-12-07T09:48:49.510132+00:00",
+      "seconds": 8.73499999998603,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-windows-layered-resource/result.json",
+        "bytes": 62806,
+        "sha256": "708f1ce815674ba70281a8e21fb8454a3a33ba068b72d34c1cc6c409b88df1d2"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-windows-layered-resource/stdout.txt",
+        "bytes": 242,
+        "sha256": "87e27980a0ef200915f10b9a38da9a3c1b4d4dd5781aa06e30fe7659057cece2"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-lint-fixed-exact-windows-windows-layered-resource/stderr.txt",
+        "bytes": 433,
+        "sha256": "cdcac288749f07284e8778758a75a0e6bebabc3ef60645740ae323e0866fb2fb"
       }
     },
     "round41-linux-target": {
@@ -2391,6 +3240,1058 @@
           "path": "docs/reports/round-41/evidence/runs/round41-native-first-compile/stderr.txt.gz",
           "bytes": 430,
           "sha256": "5cfbf723f101d1d475dd47db8a2cffd6539b8253f256f0efc8ce0cf125654399"
+        }
+      }
+    },
+    "round41-native-fixed-checked-01": {
+      "command": [
+        "C:\\Program Files\\Git\\cmd\\git.EXE",
+        "diff",
+        "--check"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:51:30.585134+00:00",
+      "seconds": 0.14100000000325963,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-01/result.json",
+        "bytes": 62626,
+        "sha256": "052760e3b577d9b17768289c113a68f638ad6e5076225183f1ec35db6b7cb5a3"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-01/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-01/stdout.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-01/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-01/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-checked-02": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "fmt",
+        "--all",
+        "--check"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:51:33.953413+00:00",
+      "seconds": 1.937000000034459,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-02/result.json",
+        "bytes": 62639,
+        "sha256": "0f43a737945e0f77dc3c37291342a501eb7276e924d3e4083d7abd92a5fe0d57"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-02/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-02/stdout.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-02/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-02/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-checked-03": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:51:36.672234+00:00",
+      "seconds": 1.3130000000237487,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-03/result.json",
+        "bytes": 62730,
+        "sha256": "93062243a09dce8da8dae3e79101dfd162f8039ecad06f31ca685c3f74599649"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-03/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-03/stdout.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-03/stderr.txt",
+        "bytes": 60,
+        "sha256": "6d9b89463b85b72166c0b1e50db343d5b6f07c1df85bbadcdf91bb38803e8701",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-03/stderr.txt.gz",
+          "bytes": 80,
+          "sha256": "ec982eb0aca477f9e245316d7ce3fee177e17779bfcf123fbdffb7abd5158bfe"
+        }
+      }
+    },
+    "round41-native-fixed-checked-04": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:06.496445+00:00",
+      "seconds": 28.5,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-04/result.json",
+        "bytes": 62682,
+        "sha256": "6b7eb6512ff601bfc7a50f94326457d557d200d3eda84a235bd9e168877a47ea"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-04/stdout.txt",
+        "bytes": 66224,
+        "sha256": "bf9afc1eb0529478578d9bbb14fe50383178a71c7e9cd87f10dc38a6e310f9a8",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-04/stdout.txt.gz",
+          "bytes": 16269,
+          "sha256": "eea3587abed791cd453e9f87feb319781d235a511975b56e9e359ba6655538ef"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-04/stderr.txt",
+        "bytes": 10659,
+        "sha256": "4bb0f049ddf608da66955cf0255476e74359b67fb0e9f1ebffc82d733f7a21b5",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-04/stderr.txt.gz",
+          "bytes": 2427,
+          "sha256": "f3c33580a979a6455eaa098f99be9a8d38bc8067328449d3eb7b32296416caad"
+        }
+      }
+    },
+    "round41-native-fixed-checked-05": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "--workspace",
+        "--doc",
+        "--locked",
+        "--offline"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:12.283909+00:00",
+      "seconds": 4.452999999979511,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-05/result.json",
+        "bytes": 62684,
+        "sha256": "37c2252271c1aec0fec73b249955344fcdf362440da32a44b294143ca0b34fbf"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-05/stdout.txt",
+        "bytes": 1808,
+        "sha256": "e7acf1207247d6e096349cf67ee85ce71aec73df4f62d86fd2c7ca1c719188dd",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-05/stdout.txt.gz",
+          "bytes": 117,
+          "sha256": "892c10d62270b778c1a2470915c7328c0d27bf697d830ee09629c0a95e01816c"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-05/stderr.txt",
+        "bytes": 597,
+        "sha256": "ebb4ba4fb9780a2f5611ac12e94be4250618c04363286db33942fa08250c5cfd",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-05/stderr.txt.gz",
+          "bytes": 200,
+          "sha256": "6913cabc3498bb3ff0cf9d2e9409644a1227a1c0ec856205a1aa639e76ecbe8b"
+        }
+      }
+    },
+    "round41-native-fixed-checked-06": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "--workspace",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:25.212377+00:00",
+      "seconds": 11.672000000020489,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-06/result.json",
+        "bytes": 62687,
+        "sha256": "8b4e6bbe43fb40625418636ff7aa4b344f871526013aaf047adeb690f28c1c67"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-06/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-06/stdout.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-06/stderr.txt",
+        "bytes": 178,
+        "sha256": "98286a0f8fafc705a031f9b6a5fbf84306c14caafa00249a5cb885a1add7148e",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-06/stderr.txt.gz",
+          "bytes": 162,
+          "sha256": "bad288bf88813de8dea7d7802b13cb98dba36f4cde65936ceedc663fa9f27dd7"
+        }
+      }
+    },
+    "round41-native-fixed-checked-07": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/check_workspace.py"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:27.653925+00:00",
+      "seconds": 1.172000000020489,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-07/result.json",
+        "bytes": 62667,
+        "sha256": "c7fae5975250b8e1247a912cd921d17b13ece794bed2e88ae24b267db318b597"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-07/stdout.txt",
+        "bytes": 647,
+        "sha256": "c16da4ddbc40d55778f1a9557f2d6f9c91d2074653e3a4bf0e2da7d5694709ed",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-07/stdout.txt.gz",
+          "bytes": 310,
+          "sha256": "f6fa8a14b1a2d88fcc9ad7918848854f07ccb312b1c91d44203156f504312db8"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-07/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-07/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-checked-08": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:22.533185+00:00",
+      "seconds": 53.64100000000326,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-08/result.json",
+        "bytes": 62745,
+        "sha256": "bc0df20714c5e632d519db5d713f504bfe8d9b1a540402859d0690e1d6803668"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-08/stdout.txt",
+        "bytes": 44,
+        "sha256": "48be988b8690832fbca5f54416fb88c67689df1d115b004b069ab54531c44f66",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-08/stdout.txt.gz",
+          "bytes": 67,
+          "sha256": "1e05ccbabd2a2e2fa781d17c953f313acb7d9a18942c20d0e876eac25608de52"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-08/stderr.txt",
+        "bytes": 42384,
+        "sha256": "705d53915c90c5c97962ed3a46ccbd4f7331c625ef64e39a322f37d90b3ff639",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-08/stderr.txt.gz",
+          "bytes": 7497,
+          "sha256": "ec50646dbb3940e388fd0450b68544c8f50201b95d97291b97a2d31da444d4c9"
+        }
+      }
+    },
+    "round41-native-fixed-checked-09": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/audit_windows_dependencies.py",
+        "--audit-binary",
+        "C:/Users/EDY/WebstormProjects/Cloudleaf/.local/audit-tool/bin/cargo-audit.exe",
+        "--output",
+        ".local/round41-native-fixed-checked-windows-audit.json"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:30.546254+00:00",
+      "seconds": 6.6560000000172295,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-09/result.json",
+        "bytes": 62868,
+        "sha256": "ddead6a9f2c8c5b64d46399b76653ea7a25d8e315a40012d3e13cdc55c2d364a"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-09/stdout.txt",
+        "bytes": 266,
+        "sha256": "2bfb45e6af6173a462c67d1886555d8d95e95119d58d1839f4646f385e4b88c8",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-09/stdout.txt.gz",
+          "bytes": 216,
+          "sha256": "259a3307f6937659b8082fdc44577de693ce380b674778880e93c9b99e118350"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-09/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-09/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-checked-10": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/benchmark.py",
+        "--iterations",
+        "100",
+        "--output",
+        ".local/round41-native-fixed-checked-input-performance.json"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:43.367484+00:00",
+      "seconds": 11.51600000000326,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-10/result.json",
+        "bytes": 62779,
+        "sha256": "a5709ca209bec853e84b8e8deadc54cde21d8c3d20f1fb3b42eb36f765a26fa3"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-10/stdout.txt",
+        "bytes": 1367,
+        "sha256": "3a87cc2cb5fccf6d1f7faa36553c54502db5e41551b442650aba4a7e1a09b011",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-10/stdout.txt.gz",
+          "bytes": 843,
+          "sha256": "6c30bd6bb36c6c18e9b0e8d268b69533a94ef3c671e66dc46cd6c2ccad2580f8"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-10/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-10/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-checked-11": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/evaluate_algorithms.py",
+        "--output-dir",
+        ".local/round41-native-fixed-checked-algorithm-v1"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:48.834421+00:00",
+      "seconds": 4.172000000020489,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-11/result.json",
+        "bytes": 62750,
+        "sha256": "1b29386990076885d8b698dde85ba9f22c397db59b352e10e941d1ab2dc31089"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-11/stdout.txt",
+        "bytes": 2666,
+        "sha256": "a5ac84c439f99d68cb97300642edb04a43880bed394c5e4ebcfd58b5e8481386",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-11/stdout.txt.gz",
+          "bytes": 546,
+          "sha256": "7cb7102c1a45055a27be3394fe7f2cd2e3b81a9589259c5d83f221f9a30be7bd"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-11/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-11/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-checked-12": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "-p",
+        "cloudleaf-input",
+        "--examples",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:50.468703+00:00",
+      "seconds": 0.32800000003771856,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-12/result.json",
+        "bytes": 62721,
+        "sha256": "e9f381c47df5dee3e84b22726c6de5b700fbfe7748938e7dcf9f308dad64c907"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-12/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-12/stdout.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-12/stderr.txt",
+        "bytes": 62,
+        "sha256": "c663462ee6e8bd687c13f4f43386d516f3f0bb8fc1cb3522d98b83bf3664d8fd",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-12/stderr.txt.gz",
+          "bytes": 82,
+          "sha256": "576fb67b852c85ade730996d2749b6cd718b5412dd109950459f565eeb18388f"
+        }
+      }
+    },
+    "round41-native-fixed-checked-13": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "-p",
+        "cloudleaf-search",
+        "--examples",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:52.096295+00:00",
+      "seconds": 0.3279999999795109,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-13/result.json",
+        "bytes": 62721,
+        "sha256": "1afe83097e09c6f095a60c13bbcf13b8099cc1c5488a91a631df24cd666ca782"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-13/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-13/stdout.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-13/stderr.txt",
+        "bytes": 62,
+        "sha256": "a70da5408e7a6da7efe97b23011504833b16a7875bda14543f2504b5b8c7d97a",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-13/stderr.txt.gz",
+          "bytes": 82,
+          "sha256": "b7325d263f72c5ce581d6187d539a837c667a55136a55a6380cb9362e2853cbd"
+        }
+      }
+    },
+    "round41-native-fixed-checked-14": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "build",
+        "-p",
+        "cloudleaf-offline",
+        "--examples",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:53.951804+00:00",
+      "seconds": 0.6089999999967404,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-14/result.json",
+        "bytes": 62722,
+        "sha256": "d31f78e64d372b9a3382ff02affe4089b86a5385c112d5a7ae05c947e63d3c43"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-14/stdout.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-14/stdout.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-14/stderr.txt",
+        "bytes": 62,
+        "sha256": "9a37812c135c5e82e96a6c59a266592728a1efd091d11994a459bbcc3d1dfd5f",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-14/stderr.txt.gz",
+          "bytes": 82,
+          "sha256": "58fc965856be997c68d10327be42ab37ad1e8413d2190d6aedfff6552d0fd2b6"
+        }
+      }
+    },
+    "round41-native-fixed-checked-15": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/check_offline_vendor.py",
+        "."
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:53:55.603951+00:00",
+      "seconds": 0.35899999999674037,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-15/result.json",
+        "bytes": 62684,
+        "sha256": "34e32c20d408e61802425e1e9ce8748f63185fe60410bf4517ea0e26986e0a79"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-15/stdout.txt",
+        "bytes": 125,
+        "sha256": "c9a19367fb58e46223ff8062e331b5c5e6518e019df9f558750b24602eb5bda5",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-15/stdout.txt.gz",
+          "bytes": 128,
+          "sha256": "3a6a3d3887bf8e9788d4605524591083dfaded20e25aabeb6b1f181b1d83703e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-15/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-15/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-checked-16": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/audit_translation_dependencies.py",
+        "--audit-binary",
+        "C:/Users/EDY/WebstormProjects/Cloudleaf/.local/audit-tool/bin/cargo-audit.exe",
+        "--output",
+        ".local/round41-native-fixed-checked-translation-audit.json"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:02.257108+00:00",
+      "seconds": 5.35999999998603,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-16/result.json",
+        "bytes": 62874,
+        "sha256": "70afb3964f0f5ab2e097c54c7c003874d45c0b2d9837592f4cdf058b2b8993a1"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-16/stdout.txt",
+        "bytes": 262,
+        "sha256": "8d8f6b2de9c147cffda5b47783c5ae2a1a53ba2a00c179d45603ae09138ee046",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-16/stdout.txt.gz",
+          "bytes": 217,
+          "sha256": "f1561a9867ce70b640c41b9d4e23c7efb6c83d68bc942f2a05bbb100629dba35"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-checked-16/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-checked-16/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-exact-english-definition": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-translation-panel",
+        "--test",
+        "controller",
+        "--locked",
+        "--offline",
+        "definitions_replay_fixed_research_index",
+        "--",
+        "--ignored",
+        "--exact"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:10.757538+00:00",
+      "seconds": 1.827999999979511,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-english-definition/result.json",
+        "bytes": 62823,
+        "sha256": "e8bb8e3a8cca095a4c7b68e884defc52318335c488cbadf3c16e5359c7e59941"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-english-definition/stdout.txt",
+        "bytes": 165,
+        "sha256": "c06ae6efad54bcd1f613a3cd1158796921215b1033d5030fcaa9fb55efb57ce0",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-english-definition/stdout.txt.gz",
+          "bytes": 140,
+          "sha256": "e55b632b7cb533751907fb3893c8a36d65e834f19cd60c930e4241a1cce8f87d"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-english-definition/stderr.txt",
+        "bytes": 296,
+        "sha256": "720a512042757c7fd9c6a2c7ad6b5ad75f7f13d68047454c4462ec386f487463",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-english-definition/stderr.txt.gz",
+          "bytes": 226,
+          "sha256": "7ff2ca55b74ea049ba3c896e8d5063b27cc23f65f61d2f2ab86536863869a7cd"
+        }
+      }
+    },
+    "round41-native-fixed-exact-fcitx-replay-syntax": {
+      "command": [
+        "C:\\Users\\EDY\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        ".local/r41_fcitx_replay_syntax.ps1"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:06.124034+00:00",
+      "seconds": 1.7189999999827705,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-fcitx-replay-syntax/result.json",
+        "bytes": 62743,
+        "sha256": "502a1e3fb397fe85090f9b8d4dc3752457f44f947ec6902582b3aa39ddd1ee52"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-fcitx-replay-syntax/stdout.txt",
+        "bytes": 392,
+        "sha256": "d37d633d33b167e34698b4d714aafa3834a0cd7e6cd265bc11dd42d1ec4da9ce",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-fcitx-replay-syntax/stdout.txt.gz",
+          "bytes": 272,
+          "sha256": "3cc2272697ae78895f99d84ef59f3684ba15103da619d2684c71b0637b712fa9"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-fcitx-replay-syntax/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-fcitx-replay-syntax/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-exact-fcitx-syntax": {
+      "command": [
+        "C:\\Users\\EDY\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        ".local/r40_fcitx_pinned_syntax.ps1"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:52:06.266293+00:00",
+      "seconds": 1.8599999999860302,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-fcitx-syntax/result.json",
+        "bytes": 62743,
+        "sha256": "031a620c3a8495704f357e7d705e90406f8f5a6e854033706d703fa8c50926b5"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-fcitx-syntax/stdout.txt",
+        "bytes": 395,
+        "sha256": "ed7c1115824ce479ebc44912e992883e4d0589d374e10d6f3181793b48442cb0",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-fcitx-syntax/stdout.txt.gz",
+          "bytes": 273,
+          "sha256": "439c3a0360318e51feecd96c67e558bf3699ae276e4b9abb868df34c69eaa130"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-fcitx-syntax/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-fcitx-syntax/stderr.txt.gz",
+          "bytes": 20,
+          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
+        }
+      }
+    },
+    "round41-native-fixed-exact-shared-production": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-native-core",
+        "--locked",
+        "--offline",
+        "product_tests::production_dictionary_is_live_and_cold_reload_preserves_fallback",
+        "--",
+        "--ignored",
+        "--exact",
+        "--nocapture"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:07.694592+00:00",
+      "seconds": 4.1560000000172295,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-shared-production/result.json",
+        "bytes": 62844,
+        "sha256": "25dff0344c37709dca04f6a165379714fbff90f49d972ebcff3ba45444b401b4"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-shared-production/stdout.txt",
+        "bytes": 204,
+        "sha256": "0d6dbb7f121906f186ebaaebeb154c57f6c18e2e4b79c46cfe25c8c3b7546d7d",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-shared-production/stdout.txt.gz",
+          "bytes": 160,
+          "sha256": "76c704e0b3779891cafcb575246c931f9f79dfe213f2d50383a0383e91a2cf37"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-shared-production/stderr.txt",
+        "bytes": 165,
+        "sha256": "7587f1f76b984d130a962f0c07d160dc26df518dda36662f909f8563d04e405d",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-shared-production/stderr.txt.gz",
+          "bytes": 155,
+          "sha256": "870d376a910de19e80e86bdf374cce955c33cd756fce6f8f1dee2f0a2df3a464"
+        }
+      }
+    },
+    "round41-native-fixed-exact-windows-candidate-broker": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_candidate_definition",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:22.217487+00:00",
+      "seconds": 0.7350000000442378,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-candidate-broker/result.json",
+        "bytes": 62816,
+        "sha256": "2b33af900a419d0049fdadbda15b8ba70eeba53f40b142642d71c79cab439c9a"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-candidate-broker/stdout.txt",
+        "bytes": 330,
+        "sha256": "4e5e01ae1a1b5f41188e1d298be33f7deb04a6969f3e20d4a6b6548a0c180c34",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-candidate-broker/stdout.txt.gz",
+          "bytes": 200,
+          "sha256": "1812b801b48782657a39f376de72b5900fc8f2ed1c59bd0092c7a324719fc87e"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-candidate-broker/stderr.txt",
+        "bytes": 165,
+        "sha256": "48c595ba27ed54b8717a377dce6378837ffc5f860f493e3db9f68ff6718e1597",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-candidate-broker/stderr.txt.gz",
+          "bytes": 157,
+          "sha256": "be506e348596815fd3d145021650437bf98dbd7ccc58fc16dc50fe55577210db"
+        }
+      }
+    },
+    "round41-native-fixed-exact-windows-cold-fallback": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round41_native_recovers_verified_previous_base_after_damaged_cold_start",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:14.917242+00:00",
+      "seconds": 2.1410000000032596,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-cold-fallback/result.json",
+        "bytes": 62859,
+        "sha256": "193941c114ad0e494ff343b706cb7adccc975211464a8f8da782ba8cf1441f8d"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-cold-fallback/stdout.txt",
+        "bytes": 238,
+        "sha256": "cb83ea93cf63e507e725eea051287cc14cbaf93ff4b9c8ef4b464981b6c9bc7c",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-cold-fallback/stdout.txt.gz",
+          "bytes": 177,
+          "sha256": "baee7338ef6b9049f39569996c10f8ea034a732e49fbcb917420b100e67d2a9c"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-cold-fallback/stderr.txt",
+        "bytes": 165,
+        "sha256": "259afc5730813a72f7e8514c46f165e9e91bd71929c26976740dbc913758f8ca",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-cold-fallback/stderr.txt.gz",
+          "bytes": 157,
+          "sha256": "903b8408d19cd0f13fe0ee75ce355eca4b7bea106e6b167369074270b239b257"
+        }
+      }
+    },
+    "round41-native-fixed-exact-windows-native-com-loop": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_tsf_",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:20.139893+00:00",
+      "seconds": 3.9070000000065193,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-native-com-loop/result.json",
+        "bytes": 62800,
+        "sha256": "2dd424e71c7814ac57224fff12e6a41da912cc6767eee7727e87be367580094e"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-native-com-loop/stdout.txt",
+        "bytes": 453,
+        "sha256": "1665ad59de0ecf1834f35bbef66b2d492f9cede073353ab223d62c1feadbce6a",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-native-com-loop/stdout.txt.gz",
+          "bytes": 242,
+          "sha256": "8cb020ec3ed7cd4e663cff2a08fffa2b2c549388fd1fe4194cad986afef16f23"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-native-com-loop/stderr.txt",
+        "bytes": 165,
+        "sha256": "48c595ba27ed54b8717a377dce6378837ffc5f860f493e3db9f68ff6718e1597",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-native-com-loop/stderr.txt.gz",
+          "bytes": 157,
+          "sha256": "be506e348596815fd3d145021650437bf98dbd7ccc58fc16dc50fe55577210db"
+        }
+      }
+    },
+    "round41-native-fixed-exact-windows-resource-two-processes": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "real_dictionary_lifecycle_two_owned_processes",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:47.118325+00:00",
+      "seconds": 11.09399999998277,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-resource-two-processes/result.json",
+        "bytes": 62808,
+        "sha256": "6c0f097183917ec8420867ed7acab0167df3ca77459eb746fa0a462520d757e1"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-resource-two-processes/stdout.txt",
+        "bytes": 2700,
+        "sha256": "89eec8b9118c96e39756bf4e01b42e497083f24bc67c767ee6c99cd619a8f38b",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-resource-two-processes/stdout.txt.gz",
+          "bytes": 792,
+          "sha256": "359c7ad4abef4e922f79504fd34ff9c87edd293183c9af9c3dc064af4645ee77"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-resource-two-processes/stderr.txt",
+        "bytes": 165,
+        "sha256": "48c595ba27ed54b8717a377dce6378837ffc5f860f493e3db9f68ff6718e1597",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-resource-two-processes/stderr.txt.gz",
+          "bytes": 157,
+          "sha256": "be506e348596815fd3d145021650437bf98dbd7ccc58fc16dc50fe55577210db"
+        }
+      }
+    },
+    "round41-native-fixed-exact-windows-windows-approved-resource": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_native_fixed_dictionary_changes",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:24.788191+00:00",
+      "seconds": 1.2660000000032596,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-windows-approved-resource/result.json",
+        "bytes": 62802,
+        "sha256": "2a1b623441f91e57699a3df82a9b89ea1ea157d7417193e15e561d41e3a608a2"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-windows-approved-resource/stdout.txt",
+        "bytes": 241,
+        "sha256": "55a0be5656d6799a5eb396fb9640d16cf208b0dd0c4c351ae90d9841007adade",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-windows-approved-resource/stdout.txt.gz",
+          "bytes": 183,
+          "sha256": "b321f1fe3ff172c14b05a0a93f6a0f315bb80e99445f3ee720c0dc027b5130b3"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-windows-approved-resource/stderr.txt",
+        "bytes": 165,
+        "sha256": "cf7cbb9bf236754f6378f82be9ca3934bd042ba8e09faa85191f53f384a2ebe0",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-windows-approved-resource/stderr.txt.gz",
+          "bytes": 157,
+          "sha256": "215bff4f99068649688f6a001c1c49d30fc7f6b75a6d48eba721d3b6922081f2"
+        }
+      }
+    },
+    "round41-native-fixed-exact-windows-windows-layered-resource": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--lib",
+        "--locked",
+        "--offline",
+        "round40_native_approved_dictionary_and_opt_in",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ],
+      "head": "147d2eb189891cd28b9c629d0267ec2d437b454b",
+      "at_utc": "2026-12-07T09:54:34.653679+00:00",
+      "seconds": 8.59299999999348,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-windows-layered-resource/result.json",
+        "bytes": 62806,
+        "sha256": "ab79777bb4450140b8f6b28224d1daa8c7a31986fc82c0f6a8f7f893ff254869"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-windows-layered-resource/stdout.txt",
+        "bytes": 242,
+        "sha256": "c249e2d422439bac930f04ffc54a3b13cd1fb2fee9fa2d39beba8c636afd7b33",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-windows-layered-resource/stdout.txt.gz",
+          "bytes": 180,
+          "sha256": "72161b83e85214007ddfa436a58ccc8e71734e4b220c55ba347f1c3b9bdc4931"
+        }
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-native-fixed-exact-windows-windows-layered-resource/stderr.txt",
+        "bytes": 433,
+        "sha256": "f92a732f3f15ff63811c7dada1c6f89cf50c536eadd84b0bc3121d46dd6b4545",
+        "tracked_gzip": {
+          "path": "docs/reports/round-41/evidence/runs/round41-native-fixed-exact-windows-windows-layered-resource/stderr.txt.gz",
+          "bytes": 399,
+          "sha256": "f0edbd8b3d102b7fa3429589b40c365e4b90fe1873776720da0c1927717313aa"
         }
       }
     },
@@ -3300,6 +5201,34 @@
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
+    "round41-release-archive-c49902f81b73": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "-X",
+        "utf8",
+        "scripts/check_report_archive.py",
+        "--check-baseline"
+      ],
+      "head": "c49902f81b738ee140fecf0d7631024cb427dc66",
+      "at_utc": "2026-12-07T09:43:21.571276+00:00",
+      "seconds": 6.76500000001397,
+      "returncode": 0,
+      "result": {
+        "path": ".local/round21-runs/round41-release-archive-c49902f81b73/result.json",
+        "bytes": 62720,
+        "sha256": "b93766c0b2e90c9494e74d1f98e53d190f161b47a1417b8ca6a68ac01d17dcf6"
+      },
+      "stdout": {
+        "path": ".local/round21-runs/round41-release-archive-c49902f81b73/stdout.txt",
+        "bytes": 102,
+        "sha256": "61329c413c7b59fc992e90c38179abe784f3c10460742b506b7d54a6bda48257"
+      },
+      "stderr": {
+        "path": ".local/round21-runs/round41-release-archive-c49902f81b73/stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
     "round41-release-native-pair-replay": {
       "command": [
         "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
@@ -3599,22 +5528,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-01/stdout.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-01/stdout.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-01/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-01/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-checked-02": {
@@ -3636,22 +5555,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-02/stdout.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-02/stdout.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-02/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-02/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-checked-03": {
@@ -3678,22 +5587,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-03/stdout.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-03/stdout.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-03/stderr.txt",
         "bytes": 1613,
-        "sha256": "d5c633da09c1e7a95cf4ef4b386174347ddbb8d7f089454b164d4b6aaf0e2003",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-03/stderr.txt.gz",
-          "bytes": 358,
-          "sha256": "ab0f79b5d747645d41d1283603a47b5d5d36cba359ed79957325147c3b7531b7"
-        }
+        "sha256": "d5c633da09c1e7a95cf4ef4b386174347ddbb8d7f089454b164d4b6aaf0e2003"
       }
     },
     "round41-secure-checked-04": {
@@ -3717,22 +5616,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-04/stdout.txt",
         "bytes": 66224,
-        "sha256": "93f6c8a02560d626a7457eddd4b83b469cffa7f413d9956d91352ef7e1bcfb82",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-04/stdout.txt.gz",
-          "bytes": 16272,
-          "sha256": "af41a87836c887c84d3d39ed477249a3e620847622db66f8c6c2026760fd7828"
-        }
+        "sha256": "93f6c8a02560d626a7457eddd4b83b469cffa7f413d9956d91352ef7e1bcfb82"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-04/stderr.txt",
         "bytes": 12069,
-        "sha256": "68f8136ea495986028c0bcca145bded0b523804f4d84a85a2280c8730af2e5b7",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-04/stderr.txt.gz",
-          "bytes": 2604,
-          "sha256": "e9dc97d71eb9ad821e14216606f2e7258e09d790b35dc1aa1116f91b685c3bc2"
-        }
+        "sha256": "68f8136ea495986028c0bcca145bded0b523804f4d84a85a2280c8730af2e5b7"
       }
     },
     "round41-secure-checked-05": {
@@ -3756,22 +5645,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-05/stdout.txt",
         "bytes": 1808,
-        "sha256": "e7acf1207247d6e096349cf67ee85ce71aec73df4f62d86fd2c7ca1c719188dd",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-05/stdout.txt.gz",
-          "bytes": 117,
-          "sha256": "892c10d62270b778c1a2470915c7328c0d27bf697d830ee09629c0a95e01816c"
-        }
+        "sha256": "e7acf1207247d6e096349cf67ee85ce71aec73df4f62d86fd2c7ca1c719188dd"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-05/stderr.txt",
         "bytes": 722,
-        "sha256": "522834a30158a77dc9f5bc38d04c2dbe0b4b26c16dbb9db0ac96eda777863c5d",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-05/stderr.txt.gz",
-          "bytes": 276,
-          "sha256": "5ecbc44f3c2322949d6d090a8e37fd4dc84204028b32f97177731d9165f4ff36"
-        }
+        "sha256": "522834a30158a77dc9f5bc38d04c2dbe0b4b26c16dbb9db0ac96eda777863c5d"
       }
     },
     "round41-secure-checked-06": {
@@ -3795,22 +5674,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-06/stdout.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-06/stdout.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-06/stderr.txt",
         "bytes": 1615,
-        "sha256": "ef38d3bc4ee280605b89d9e5e4cc86e8df234811dbe5eda3658caff32db6fb8a",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-06/stderr.txt.gz",
-          "bytes": 352,
-          "sha256": "0582230373bfa8286f305852eb9ec14a6463290c663615ea5030be4de50c713f"
-        }
+        "sha256": "ef38d3bc4ee280605b89d9e5e4cc86e8df234811dbe5eda3658caff32db6fb8a"
       }
     },
     "round41-secure-checked-07": {
@@ -3830,22 +5699,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-07/stdout.txt",
         "bytes": 647,
-        "sha256": "c16da4ddbc40d55778f1a9557f2d6f9c91d2074653e3a4bf0e2da7d5694709ed",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-07/stdout.txt.gz",
-          "bytes": 310,
-          "sha256": "f6fa8a14b1a2d88fcc9ad7918848854f07ccb312b1c91d44203156f504312db8"
-        }
+        "sha256": "c16da4ddbc40d55778f1a9557f2d6f9c91d2074653e3a4bf0e2da7d5694709ed"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-07/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-07/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-checked-08": {
@@ -3872,22 +5731,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-08/stdout.txt",
         "bytes": 44,
-        "sha256": "48be988b8690832fbca5f54416fb88c67689df1d115b004b069ab54531c44f66",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-08/stdout.txt.gz",
-          "bytes": 67,
-          "sha256": "1e05ccbabd2a2e2fa781d17c953f313acb7d9a18942c20d0e876eac25608de52"
-        }
+        "sha256": "48be988b8690832fbca5f54416fb88c67689df1d115b004b069ab54531c44f66"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-08/stderr.txt",
         "bytes": 42384,
-        "sha256": "38f84beaf08f5aab1c9cc3c879ed9ee231b5b13af58c5a79b37facf021186407",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-08/stderr.txt.gz",
-          "bytes": 7497,
-          "sha256": "229ee8c83249308fb9ff5fcafc01447fc9355de48936508930d1865afb0bc658"
-        }
+        "sha256": "38f84beaf08f5aab1c9cc3c879ed9ee231b5b13af58c5a79b37facf021186407"
       }
     },
     "round41-secure-checked-09": {
@@ -3911,22 +5760,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-09/stdout.txt",
         "bytes": 266,
-        "sha256": "2bfb45e6af6173a462c67d1886555d8d95e95119d58d1839f4646f385e4b88c8",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-09/stdout.txt.gz",
-          "bytes": 216,
-          "sha256": "259a3307f6937659b8082fdc44577de693ce380b674778880e93c9b99e118350"
-        }
+        "sha256": "2bfb45e6af6173a462c67d1886555d8d95e95119d58d1839f4646f385e4b88c8"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-09/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-09/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-checked-10": {
@@ -3950,22 +5789,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-10/stdout.txt",
         "bytes": 1369,
-        "sha256": "df50ba256d07580e63074edd78114fc4452751b5956eb4e7c3cb56aed93b9953",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-10/stdout.txt.gz",
-          "bytes": 846,
-          "sha256": "e5b14d9dcda85c18292274ae947695e07ba59db30527a7893ff59c937705acb9"
-        }
+        "sha256": "df50ba256d07580e63074edd78114fc4452751b5956eb4e7c3cb56aed93b9953"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-10/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-10/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-checked-11": {
@@ -3987,22 +5816,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-11/stdout.txt",
         "bytes": 2665,
-        "sha256": "b062ba17a27496b6cc1ad5be7e0753719e49962e2789184c3bc89d9b64de196b",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-11/stdout.txt.gz",
-          "bytes": 546,
-          "sha256": "cbfa0d760cb0dc5bd126e234720f61b1ed8c1a1e735f3339ee2af8877a12f433"
-        }
+        "sha256": "b062ba17a27496b6cc1ad5be7e0753719e49962e2789184c3bc89d9b64de196b"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-11/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-11/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-checked-12": {
@@ -4028,22 +5847,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-12/stdout.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-12/stdout.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-12/stderr.txt",
         "bytes": 62,
-        "sha256": "c663462ee6e8bd687c13f4f43386d516f3f0bb8fc1cb3522d98b83bf3664d8fd",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-12/stderr.txt.gz",
-          "bytes": 82,
-          "sha256": "576fb67b852c85ade730996d2749b6cd718b5412dd109950459f565eeb18388f"
-        }
+        "sha256": "c663462ee6e8bd687c13f4f43386d516f3f0bb8fc1cb3522d98b83bf3664d8fd"
       }
     },
     "round41-secure-checked-13": {
@@ -4069,22 +5878,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-13/stdout.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-13/stdout.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-13/stderr.txt",
         "bytes": 62,
-        "sha256": "b65d97c967cb13bb2fd061b2f5b86011ef366acea387375a92a9808f93395384",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-13/stderr.txt.gz",
-          "bytes": 82,
-          "sha256": "0b570bd219db4daa27bfc901fede7bd05844f357fc3987d062336a83af36e8f8"
-        }
+        "sha256": "b65d97c967cb13bb2fd061b2f5b86011ef366acea387375a92a9808f93395384"
       }
     },
     "round41-secure-checked-14": {
@@ -4110,22 +5909,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-14/stdout.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-14/stdout.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-14/stderr.txt",
         "bytes": 718,
-        "sha256": "159d20739af568b54ae9531d328511c4852a86de4a083040b90d035302f13369",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-14/stderr.txt.gz",
-          "bytes": 264,
-          "sha256": "477cf82eaf5f90deed77f0bb12b5a41f38c81472ab44d5eaa1854566282971dd"
-        }
+        "sha256": "159d20739af568b54ae9531d328511c4852a86de4a083040b90d035302f13369"
       }
     },
     "round41-secure-checked-15": {
@@ -4146,22 +5935,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-15/stdout.txt",
         "bytes": 125,
-        "sha256": "c9a19367fb58e46223ff8062e331b5c5e6518e019df9f558750b24602eb5bda5",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-15/stdout.txt.gz",
-          "bytes": 128,
-          "sha256": "3a6a3d3887bf8e9788d4605524591083dfaded20e25aabeb6b1f181b1d83703e"
-        }
+        "sha256": "c9a19367fb58e46223ff8062e331b5c5e6518e019df9f558750b24602eb5bda5"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-15/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-15/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-checked-16": {
@@ -4185,22 +5964,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-checked-16/stdout.txt",
         "bytes": 262,
-        "sha256": "8d8f6b2de9c147cffda5b47783c5ae2a1a53ba2a00c179d45603ae09138ee046",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-16/stdout.txt.gz",
-          "bytes": 217,
-          "sha256": "f1561a9867ce70b640c41b9d4e23c7efb6c83d68bc942f2a05bbb100629dba35"
-        }
+        "sha256": "8d8f6b2de9c147cffda5b47783c5ae2a1a53ba2a00c179d45603ae09138ee046"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-checked-16/stderr.txt",
         "bytes": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-checked-16/stderr.txt.gz",
-          "bytes": 20,
-          "sha256": "46b50c321b39e89a491b6727a01628c34245605a30beb3e7414c5e01cff90e6e"
-        }
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       }
     },
     "round41-secure-exact-archive": {
@@ -4268,22 +6037,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-english-definition/stdout.txt",
         "bytes": 165,
-        "sha256": "73f866c89450e652e310c8f7076401d3bbd5e35962660e6539a112940d143506",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-english-definition/stdout.txt.gz",
-          "bytes": 140,
-          "sha256": "d5d03d5ec050ac835a7d2ac8301845c4b160bdd5c6c9a6fcebbf23262e2344bd"
-        }
+        "sha256": "73f866c89450e652e310c8f7076401d3bbd5e35962660e6539a112940d143506"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-english-definition/stderr.txt",
         "bytes": 695,
-        "sha256": "22d445fd5c7695ba606de7399a4ec4545aa81989c1993b66720989658a6ae3aa",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-english-definition/stderr.txt.gz",
-          "bytes": 266,
-          "sha256": "cbd82ccb40f09796746b933862fd09975e51bf71b00abc68c0ffe948ea3415c4"
-        }
+        "sha256": "22d445fd5c7695ba606de7399a4ec4545aa81989c1993b66720989658a6ae3aa"
       }
     },
     "round41-secure-exact-shared-production": {
@@ -4312,22 +6071,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-shared-production/stdout.txt",
         "bytes": 204,
-        "sha256": "6c3ccc3f7243d0b6a931922a942e2af2ee82c3a9419727c8612499fa04f91102",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-shared-production/stdout.txt.gz",
-          "bytes": 160,
-          "sha256": "f39011f3503b7e4223620da4db3ea90c6bd272addb2fdb5494b099845a4a1ddd"
-        }
+        "sha256": "6c3ccc3f7243d0b6a931922a942e2af2ee82c3a9419727c8612499fa04f91102"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-shared-production/stderr.txt",
         "bytes": 448,
-        "sha256": "1edcac3cab949f48940fac5385a5fed08340c951d63cc846de1df831634cae1b",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-shared-production/stderr.txt.gz",
-          "bytes": 262,
-          "sha256": "289599f8618f6b267313ecb39a6231e46c84c9370ff8f2b1cf78b0d48d0c2f63"
-        }
+        "sha256": "1edcac3cab949f48940fac5385a5fed08340c951d63cc846de1df831634cae1b"
       }
     },
     "round41-secure-exact-windows-candidate-broker": {
@@ -4357,22 +6106,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-windows-candidate-broker/stdout.txt",
         "bytes": 330,
-        "sha256": "27f45ebc16384ad263b0043f2acd13d9244ca5b79800b9fa76411ef84a98785f",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-candidate-broker/stdout.txt.gz",
-          "bytes": 199,
-          "sha256": "2f924d368dd45efb2f1d5b39bdbf3c3aada42732f331636213c680ddd93aab53"
-        }
+        "sha256": "27f45ebc16384ad263b0043f2acd13d9244ca5b79800b9fa76411ef84a98785f"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-windows-candidate-broker/stderr.txt",
         "bytes": 165,
-        "sha256": "364a9ff117572e895a3ea8b3d89973e62587910916b3ec4c46abc67852d4b14a",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-candidate-broker/stderr.txt.gz",
-          "bytes": 157,
-          "sha256": "e2d842ab15b029af05ba6f78c1d2ae02768fffd45d4ac1adfa502f9956ce0739"
-        }
+        "sha256": "364a9ff117572e895a3ea8b3d89973e62587910916b3ec4c46abc67852d4b14a"
       }
     },
     "round41-secure-exact-windows-cold-fallback": {
@@ -4402,22 +6141,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-windows-cold-fallback/stdout.txt",
         "bytes": 238,
-        "sha256": "2a1934eb82d9aac0cb98395afdda087084f86d730b579571fd7d165262b8171a",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-cold-fallback/stdout.txt.gz",
-          "bytes": 177,
-          "sha256": "c31beed3f498f73e02803faf98f5cc2f113a277008169cfa5f138f31201f072b"
-        }
+        "sha256": "2a1934eb82d9aac0cb98395afdda087084f86d730b579571fd7d165262b8171a"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-windows-cold-fallback/stderr.txt",
         "bytes": 552,
-        "sha256": "7d808660a9db6dd20d7b49f324c7524532404762162525f9a61b8b46d2b02072",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-cold-fallback/stderr.txt.gz",
-          "bytes": 266,
-          "sha256": "d637e2f11fbef5d8d0ad3b44158f6a9718faf148bb292093f11c9eb9eccc7fa8"
-        }
+        "sha256": "7d808660a9db6dd20d7b49f324c7524532404762162525f9a61b8b46d2b02072"
       }
     },
     "round41-secure-exact-windows-native-com-loop": {
@@ -4447,22 +6176,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-windows-native-com-loop/stdout.txt",
         "bytes": 453,
-        "sha256": "d3503b0b4c1c624bd9ddac1b0020cc2ce35b959779d64ccfbfe6bc11018f78c6",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-native-com-loop/stdout.txt.gz",
-          "bytes": 242,
-          "sha256": "bccfa0440dbfa9d9ed4e65b2f48b68a398189d4b393d76bc63825ad1b17df95d"
-        }
+        "sha256": "d3503b0b4c1c624bd9ddac1b0020cc2ce35b959779d64ccfbfe6bc11018f78c6"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-windows-native-com-loop/stderr.txt",
         "bytes": 165,
-        "sha256": "a247f43f79c64aa4593b1330013f7ee90e818eced4350a2f241fbf4a83d11c30",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-native-com-loop/stderr.txt.gz",
-          "bytes": 157,
-          "sha256": "e5acee617755d2ec772dd21b5b43fd724257ccc643e6523bc815269f532ba907"
-        }
+        "sha256": "a247f43f79c64aa4593b1330013f7ee90e818eced4350a2f241fbf4a83d11c30"
       }
     },
     "round41-secure-exact-windows-resource-two-processes": {
@@ -4491,22 +6210,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-windows-resource-two-processes/stdout.txt",
         "bytes": 2697,
-        "sha256": "2d97b6c79b2f1d7dc552ce90f9a3c9b764302613df09cae80cd53891887c91a6",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-resource-two-processes/stdout.txt.gz",
-          "bytes": 792,
-          "sha256": "8fb2b16ce9277a03ae7dfc24a1cc3e48a2df57acc5b1eb53e58854f3f931c9da"
-        }
+        "sha256": "2d97b6c79b2f1d7dc552ce90f9a3c9b764302613df09cae80cd53891887c91a6"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-windows-resource-two-processes/stderr.txt",
         "bytes": 165,
-        "sha256": "259afc5730813a72f7e8514c46f165e9e91bd71929c26976740dbc913758f8ca",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-resource-two-processes/stderr.txt.gz",
-          "bytes": 157,
-          "sha256": "903b8408d19cd0f13fe0ee75ce355eca4b7bea106e6b167369074270b239b257"
-        }
+        "sha256": "259afc5730813a72f7e8514c46f165e9e91bd71929c26976740dbc913758f8ca"
       }
     },
     "round41-secure-exact-windows-windows-approved-resource": {
@@ -4535,22 +6244,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-windows-windows-approved-resource/stdout.txt",
         "bytes": 241,
-        "sha256": "b7553a932a8142f453014f202221b94591b1620fcf43b40298eb76cc2087c6f8",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-windows-approved-resource/stdout.txt.gz",
-          "bytes": 183,
-          "sha256": "5118b6a2b976ace8820b0622f0ea102d74641f625b3f2dca4d71c04016a8a221"
-        }
+        "sha256": "b7553a932a8142f453014f202221b94591b1620fcf43b40298eb76cc2087c6f8"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-windows-windows-approved-resource/stderr.txt",
         "bytes": 165,
-        "sha256": "259afc5730813a72f7e8514c46f165e9e91bd71929c26976740dbc913758f8ca",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-windows-approved-resource/stderr.txt.gz",
-          "bytes": 157,
-          "sha256": "903b8408d19cd0f13fe0ee75ce355eca4b7bea106e6b167369074270b239b257"
-        }
+        "sha256": "259afc5730813a72f7e8514c46f165e9e91bd71929c26976740dbc913758f8ca"
       }
     },
     "round41-secure-exact-windows-windows-layered-resource": {
@@ -4579,22 +6278,12 @@
       "stdout": {
         "path": ".local/round21-runs/round41-secure-exact-windows-windows-layered-resource/stdout.txt",
         "bytes": 242,
-        "sha256": "5649712998f9cb161b9c93430136cb113f888fcdc3ef9d18c7dd9cdb9ec02786",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-windows-layered-resource/stdout.txt.gz",
-          "bytes": 180,
-          "sha256": "3b1818af9d6b64ce05d66bc1e1e6ee9ab97b62c0dbc97dbce0fed658f0b8634e"
-        }
+        "sha256": "5649712998f9cb161b9c93430136cb113f888fcdc3ef9d18c7dd9cdb9ec02786"
       },
       "stderr": {
         "path": ".local/round21-runs/round41-secure-exact-windows-windows-layered-resource/stderr.txt",
         "bytes": 433,
-        "sha256": "de6ec98d79460940815228a87672192d55ef8c5ee8b8c409dfd36ecf65b4cb9f",
-        "tracked_gzip": {
-          "path": "docs/reports/round-41/evidence/runs/round41-secure-exact-windows-windows-layered-resource/stderr.txt.gz",
-          "bytes": 399,
-          "sha256": "c91a261afc0fb6c6476d0b36b7eefaff6462d9767fb22aef75f761c2731711b4"
-        }
+        "sha256": "de6ec98d79460940815228a87672192d55ef8c5ee8b8c409dfd36ecf65b4cb9f"
       }
     },
     "round41-serde-security-lock": {
@@ -5436,6 +7125,65 @@
       }
     }
   },
+  "remote_failures": [
+    {
+      "head": "c49902f81b738ee140fecf0d7631024cb427dc66",
+      "job": 146539281568,
+      "run_id": 47792883469,
+      "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/47792883469/job/146539281568",
+      "raw": {
+        "path": ".local/round41-ci/job-146539281568-20261207T094958172820/stdout.txt",
+        "bytes": 73404,
+        "sha256": "f50268a756acea335584007ef3a6123108d6a8a42431da36e0107a540f13d3e9"
+      },
+      "tracked_gzip": {
+        "path": "docs/reports/round-41/evidence/runs/round41-remote-146539281568/job.txt.gz",
+        "bytes": 17676,
+        "sha256": "a30cabd4a2c16729c12c2f59fccfeaf111bd72b367e3c736054c99067990625d"
+      },
+      "failed_steps": [
+        "Link actual Fcitx5 addon and check framework export"
+      ]
+    },
+    {
+      "head": "c49902f81b738ee140fecf0d7631024cb427dc66",
+      "job": 146539282041,
+      "run_id": 47792883469,
+      "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/47792883469/job/146539282041",
+      "raw": {
+        "path": ".local/round41-ci/job-146539282041-20261207T094819898656/stdout.txt",
+        "bytes": 62343,
+        "sha256": "1afe78a3d4ac3b31efdadc60fba64eb3710c51239d05ca37410bf476e154e5cf"
+      },
+      "tracked_gzip": {
+        "path": "docs/reports/round-41/evidence/runs/round41-remote-146539282041/job.txt.gz",
+        "bytes": 15101,
+        "sha256": "bef9b33f460bd29773580a6a28c3b651c9314212759ec6f69e546bb84606c008"
+      },
+      "failed_steps": [
+        "Link actual InputMethodKit executable without registration"
+      ]
+    },
+    {
+      "head": "c49902f81b738ee140fecf0d7631024cb427dc66",
+      "job": 146539282546,
+      "run_id": 47792883451,
+      "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/47792883451/job/146539282546",
+      "raw": {
+        "path": ".local/round41-ci/job-146539282546-20261207T094518090694/stdout.txt",
+        "bytes": 42712,
+        "sha256": "3e1ffbfd2848fbab225df2b190a6145b6396581cdad4ca269625f4fecbf714b2"
+      },
+      "tracked_gzip": {
+        "path": "docs/reports/round-41/evidence/runs/round41-remote-146539282546/job.txt.gz",
+        "bytes": 10304,
+        "sha256": "44942467e54da9869ed1023716ccd1444cd9e9090622fca62cbde94e87a26d21"
+      },
+      "failed_steps": [
+        "Lint"
+      ]
+    }
+  ],
   "test_assets": {
     "model_catalog": {
       "path": "C:\\Users\\EDY\\.codex\\worktrees\\translation-round11\\Cloudleaf\\.local\\round13-managed-models\\catalog-f88a5f57513a0aaae3bbd659950adf042c8c8dde07736084cb951f61f22c7f0f\\catalog.json",
@@ -5565,19 +7313,19 @@
       "sha256": "c6155a782857152c49aceeef2feadedb5fd03023284fc57f82d0de21b192ff2f"
     },
     {
-      "path": ".local/round41-secure-checked-input-performance.json",
-      "bytes": 1369,
-      "sha256": "df50ba256d07580e63074edd78114fc4452751b5956eb4e7c3cb56aed93b9953"
+      "path": ".local/round41-native-fixed-checked-input-performance.json",
+      "bytes": 1367,
+      "sha256": "3a87cc2cb5fccf6d1f7faa36553c54502db5e41551b442650aba4a7e1a09b011"
     },
     {
-      "path": ".local/round41-secure-checked-windows-audit.json",
+      "path": ".local/round41-native-fixed-checked-windows-audit.json",
       "bytes": 28467,
-      "sha256": "f34fb2c8dedb56aba7039a6effd314183cd77094757a2a144f60c6816fe0830a"
+      "sha256": "11764f099601866912cccf179b4ef5415fdbba3704c4991be5525c3748f8d691"
     },
     {
-      "path": ".local/round41-secure-checked-translation-audit.json",
+      "path": ".local/round41-native-fixed-checked-translation-audit.json",
       "bytes": 53708,
-      "sha256": "51cd5ca9fce1730da5614d0693e4a88f97ea33a569d32f769d0c810c35fa166d"
+      "sha256": "b88b8aed513c534052019ec62ab339040a47128317e4397596115e076e0afc01"
     },
     {
       "path": ".local/r41_windows_replays.py",
