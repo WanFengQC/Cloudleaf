@@ -1,5 +1,7 @@
 # Cloudleaf 产品能力追踪
 
+Round 41 增加[三平台能力覆盖](round-41/feature-closure.md)，逐项记录实际生产接入、验证和等待事项。
+
 Round 40 延续原始 50 项要求、顺序和验收定义。真实桌面为 `not-run/user-paused`。原始需求见 [产品范围](../product-scope.md)，实际增量见 [本轮功能闭环](round-40/feature-closure.md)。
 
 | 原需求 | 当前状态 | 证据与缺口 |

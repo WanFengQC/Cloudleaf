@@ -45,3 +45,4 @@
 | [38](round-38/README.md) | [Cloudleaf Round 38 交付状态](round-38/integration-round38-status.md) | [设计](round-38/integration-round38-design.md) | [索引](round-38/integration-round38-evidence/index.json) | `4e5622d4247c083adde8a8adae7c0262bbb485b8` | `fd252d4b7f62f1fbecef08a69538d2a2e7898e4c` | [精确运行](https://github.com/WanFengQC/Cloudleaf/actions/runs/47025401448) | 历史交付 |
 | [39](round-39/README.md) | [基础架构定型与产品功能集成](round-39/status.md) | [设计](round-39/design.md) | [证据索引](round-39/evidence/index.json) | `9e076d5ba4b9625b810066e1720d4b743c62f85b` | 见交付回执 | 见交付回执 | 本轮 |
 | [40](round-40/README.md) | [Windows 原生翻译、配置及资源集成](round-40/status.md) | [设计](round-40/design.md) | [证据索引](round-40/evidence/index.json) | `13e3c35d6284cc732f6577be5e2421c1369a29fc` | 见交付回执 | 见交付回执 | 本轮 |
+| [41](round-41/README.md) | [共享生产运行时及跨平台接入](round-41/status.md) | [设计](round-41/design.md) | [证据索引](round-41/evidence/index.json) | `9b7f3859ce06c5d89becbc45e68c9e5951e5eb41` | 见交付回执 | 见交付回执 | 本轮 |
