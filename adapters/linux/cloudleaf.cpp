@@ -40,6 +40,7 @@ enum Tool : uint32_t {
     SelectedDefinition,
     Confirm,
     KeepOriginal,
+    CommitOriginal,
 };
 
 std::string copyText(CloudleafText text) {
@@ -292,12 +293,13 @@ public:
                   {*this, CandidateDefinition, "查看当前候选的释义"},
                   {*this, SelectedDefinition, "查询所选词语"},
                   {*this, Confirm, "确认翻译"},
-                  {*this, KeepOriginal, "保留原文并关闭"}}} {
+                  {*this, KeepOriginal, "保留原文并关闭"},
+                  {*this, CommitOriginal, "提交输入原文"}}} {
         if (!runtime_ || !instance.inputContextManager().registerProperty("cloudleaf.context", &states_)) {
             return;
         }
         mode_.registerAction("cloudleaf.mode", &instance.userInterfaceManager());
-        toolAction_.setShortText("云笺翻译与释义");
+        toolAction_.setShortText("云笺输入与翻译");
         toolAction_.setMenu(&toolMenu_);
         if (toolAction_.registerAction("cloudleaf.tools", &instance.userInterfaceManager())) {
             for (size_t i = 0; i < tools_.size(); ++i) {
@@ -493,6 +495,12 @@ private:
             }
         } else if (tool == KeepOriginal) {
             cloudleaf_session_cancel_task(session.get());
+        } else if (tool == CommitOriginal) {
+            const auto frame = cloudleaf_session_frame(session.get());
+            if (cloudleaf_session_literal(session.get(), frame.revision)) {
+                deliver(*context, session);
+            }
+            return;
         } else {
             std::string original;
             if (tool == SelectedTranslation || tool == SelectedDefinition) {
@@ -590,7 +598,7 @@ private:
     const std::string helper_;
     fx::SimpleAction toolAction_;
     fx::Menu toolMenu_;
-    std::array<ToolAction, 6> tools_;
+    std::array<ToolAction, 7> tools_;
     uint64_t nextDocument_ = 0;
     std::unique_ptr<fx::HandlerTableEntry<fx::EventHandler>> focusOut_;
     std::unique_ptr<fx::HandlerTableEntry<fx::EventHandler>> capabilityChanged_;

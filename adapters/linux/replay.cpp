@@ -5,6 +5,7 @@
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/menu.h>
 #include <fcitx/statusarea.h>
 
 #include <dlfcn.h>
@@ -117,7 +118,15 @@ void verify(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry,
     fx::InputContextEvent otherActive(&other, fx::EventType::InputContextInputMethodActivated);
     engine.activate(entry, otherActive);
     nihao(engine, entry, other);
-    require(key(engine, entry, other, FcitxKey_Return), "literal commit key was not handled");
+    const auto actions = other.statusArea().actions(fx::StatusGroup::InputMethod);
+    const auto tools = std::find_if(actions.begin(), actions.end(),
+        [](const fx::Action *action) { return action->name() == "cloudleaf.tools"; });
+    require(tools != actions.end() && (*tools)->menu(), "missing native tools menu");
+    const auto menu = (*tools)->menu()->actions();
+    const auto original = std::find_if(menu.begin(), menu.end(),
+        [](const fx::Action *action) { return action->name() == "cloudleaf.tool.6"; });
+    require(original != menu.end(), "missing explicit original action");
+    (*original)->activate(&other);
     require(other.deliveries == std::vector<std::string>{"nihao"}, "literal commit was changed");
 
     auto *mode = modeFor(other);

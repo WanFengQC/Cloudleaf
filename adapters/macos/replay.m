@@ -56,7 +56,7 @@ static void require(BOOL condition, NSString *message) {
     }
 }
 
-static BOOL press(CloudleafInputController *controller, ReplayClient *client, NSString *characters) {
+static BOOL press(CloudleafDocumentSession *controller, ReplayClient *client, NSString *characters) {
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
                                 modifierFlags:0 timestamp:0 windowNumber:0 context:nil
                                    characters:characters charactersIgnoringModifiers:characters
@@ -64,7 +64,7 @@ static BOOL press(CloudleafInputController *controller, ReplayClient *client, NS
     return [controller handleEvent:event client:client];
 }
 
-static void nihao(CloudleafInputController *controller, ReplayClient *client) {
+static void nihao(CloudleafDocumentSession *controller, ReplayClient *client) {
     for (NSString *key in @[@"n", @"i", @"h", @"a", @"o"]) {
         require(press(controller, client, key), @"pinyin key was not handled");
     }
@@ -80,13 +80,13 @@ int main(int argc, char *argv[]) {
         CloudleafRuntime *runtime = cloudleaf_runtime_new(dataText(configBytes), dataText(usersBytes));
         require(runtime != NULL, @"shared runtime was not constructed");
         NSString *connection = [@"org.cloudleaf.replay." stringByAppendingString:NSUUID.UUID.UUIDString];
-        IMKServer *server = [[IMKServer alloc] initWithName:connection bundleIdentifier:NSBundle.mainBundle.bundleIdentifier];
+        __attribute__((objc_precise_lifetime)) IMKServer *server =
+            [[IMKServer alloc] initWithName:connection bundleIdentifier:NSBundle.mainBundle.bundleIdentifier];
         require(server != nil, @"isolated IMK SDK server was not constructed");
         ReplayClient *first = [[ReplayClient alloc] init];
         ReplayClient *other = [[ReplayClient alloc] init];
-        CloudleafInputController *controller =
-            [[CloudleafInputController alloc] initWithServer:server delegate:nil client:first runtime:runtime];
-        require(controller != nil, @"IMK controller was not constructed");
+        CloudleafDocumentSession *controller = [[CloudleafDocumentSession alloc] initWithRuntime:runtime];
+        require(controller != nil, @"IMK document session was not constructed");
 
         [controller activateServer:first];
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:20];
@@ -100,13 +100,27 @@ int main(int argc, char *argv[]) {
             }
         }
         require(activeResource, @"approved CC-CEDICT did not reach IMK");
+        NSMenuItem *mode = [controller menu].itemArray.firstObject;
+        require([controller performMenuCommand:mode.action info:@{
+            kIMKCommandMenuItemName: mode, kIMKCommandClientName: other
+        }], @"stale menu command did not resolve locally");
+        require(press(controller, first, @"n") && press(controller, first, @"\033"),
+                @"stale client changed the input mode");
+        require([controller performMenuCommand:mode.action info:@{
+            kIMKCommandMenuItemName: mode, kIMKCommandClientName: first
+        }] && !press(controller, first, @"n"), @"current client could not switch to English");
+        mode = [controller menu].itemArray.firstObject;
+        require([controller performMenuCommand:mode.action info:@{
+            kIMKCommandMenuItemName: mode, kIMKCommandClientName: first
+        }], @"current client could not switch back to Chinese");
         nihao(controller, first);
         require([first.document isEqualToString:@"😀nihao"] && NSEqualRanges(first.markedRange, NSMakeRange(2, 5)) &&
                 NSEqualRanges(first.selectedRange, NSMakeRange(7, 0)), @"UTF-16 marked text or caret differs");
         require(!press(controller, other, @"a"), @"inactive client supplied a key");
 
+        __weak ReplayClient *weakFirst = first;
         first.afterDelivery = ^{
-            [controller deactivateServer:first];
+            [controller deactivateServer:weakFirst];
             [controller activateServer:other];
         };
         require(press(controller, first, @" "), @"candidate selection key was not handled");
@@ -132,7 +146,7 @@ int main(int argc, char *argv[]) {
         [controller deactivateServer:other];
         controller = nil;
         cloudleaf_runtime_free(runtime);
-        puts("IMK replay passed: UTF-16 mark and replacement, client isolation, reentrant focus, original and external change");
+        puts("IMK adapter replay passed with controlled clients: UTF-16 mark and replacement, client isolation, reentrant focus, original and external change");
         return 0;
     }
 }

@@ -107,18 +107,28 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     return YES;
 }
 
-@interface CloudleafInputController : IMKInputController
-- (instancetype)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client
-                       runtime:(CloudleafRuntime *)runtime;
+@interface CloudleafDocumentSession : NSObject
+- (instancetype)initWithRuntime:(CloudleafRuntime *)runtime;
+- (void)activateServer:(id)sender;
+- (void)deactivateServer:(id)sender;
+- (BOOL)handleEvent:(NSEvent *)event client:(id)sender;
+- (void)hidePalettes;
+- (void)cancelComposition;
+- (void)commitComposition:(id)sender;
+- (NSMenu *)menu;
+- (BOOL)performMenuCommand:(SEL)action info:(NSDictionary *)info;
 - (void)publishTo:(id<IMKTextInput, NSObject>)client;
 - (void)refreshTask;
 - (BOOL)updatePrivacy;
 - (void)finishWithoutDelivery:(id<IMKTextInput, NSObject>)client lifecycle:(uint32_t)event;
 - (void)taskNotice:(NSString *)message;
 - (void)cancelTask:(NSButton *)button;
+- (void)toggleMode:(NSMenuItem *)item;
+- (void)startTask:(NSMenuItem *)item;
+- (void)recoverOriginal:(NSMenuItem *)item;
 @end
 
-@implementation CloudleafInputController {
+@implementation CloudleafDocumentSession {
     CloudleafSession *_session;
     __weak id<IMKTextInput, NSObject> _focusedClient;
     NSPanel *_candidates;
@@ -142,13 +152,8 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     BOOL _active;
 }
 
-- (instancetype)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
-    return [self initWithServer:server delegate:delegate client:client runtime:openRuntime()];
-}
-
-- (instancetype)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client
-                       runtime:(CloudleafRuntime *)runtime {
-    self = [super initWithServer:server delegate:delegate client:client];
+- (instancetype)initWithRuntime:(CloudleafRuntime *)runtime {
+    self = [super init];
     if (self) {
         _session = cloudleaf_session_open(runtime);
         _ownedRange = NSMakeRange(NSNotFound, 0);
@@ -186,7 +191,7 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     cloudleaf_session_bind_context(_session, _document, _epoch, _sensitive);
     cloudleaf_session_lifecycle(_session, CLOUDLEAF_ACTIVATE);
     if (_active) {
-        __weak CloudleafInputController *weakSelf = self;
+        __weak CloudleafDocumentSession *weakSelf = self;
         _pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *timer) {
             (void)timer;
             [weakSelf pollActiveRuntime];
@@ -269,8 +274,11 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
         _focusedClient = nil;
     }
     _sensitive = !_active || IsSecureEventInputEnabled();
-    cloudleaf_session_bind_context(_session, _document, _epoch, _sensitive);
     cloudleaf_session_lifecycle(_session, event);
+    if (_active) {
+        // FocusLost 清除 Rust 目标。仍处于活动文档的取消要绑定新的焦点代次。
+        cloudleaf_session_bind_context(_session, _document, _epoch, _sensitive);
+    }
     [_candidates orderOut:nil];
     [_taskPanel orderOut:nil];
     if (owns && !IsSecureEventInputEnabled()) {
@@ -282,11 +290,6 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     if (sender == _focusedClient) {
         [self finishWithoutDelivery:nil lifecycle:CLOUDLEAF_DEACTIVATE];
     }
-}
-
-- (NSUInteger)recognizedEvents:(id)sender {
-    (void)sender;
-    return NSEventMaskKeyDown;
 }
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
@@ -378,6 +381,26 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     }
     menu.autoenablesItems = NO;
     return menu;
+}
+
+- (BOOL)performMenuCommand:(SEL)action info:(NSDictionary *)info {
+    if (action != @selector(toggleMode:) && action != @selector(startTask:) &&
+        action != @selector(recoverOriginal:)) {
+        return NO;
+    }
+    id item = info[kIMKCommandMenuItemName];
+    id client = info[kIMKCommandClientName];
+    if (_active && client == _focusedClient && [item isKindOfClass:NSMenuItem.class] &&
+        [(NSMenuItem *)item action] == action && [(NSMenuItem *)item isEnabled]) {
+        if (action == @selector(toggleMode:)) {
+            [self toggleMode:item];
+        } else if (action == @selector(startTask:)) {
+            [self startTask:item];
+        } else {
+            [self recoverOriginal:item];
+        }
+    }
+    return YES;
 }
 
 - (void)toggleMode:(NSMenuItem *)item {
@@ -714,6 +737,41 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     [_candidates orderFrontRegardless];
 }
 
+@end
+
+@interface CloudleafInputController : IMKInputController
+@end
+
+@implementation CloudleafInputController {
+    CloudleafDocumentSession *_document;
+}
+
+- (instancetype)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
+    self = [super initWithServer:server delegate:delegate client:client];
+    if (self) {
+        _document = [[CloudleafDocumentSession alloc] initWithRuntime:openRuntime()];
+    }
+    return self;
+}
+
+- (NSUInteger)recognizedEvents:(id)sender {
+    (void)sender;
+    return NSEventMaskKeyDown;
+}
+
+- (void)activateServer:(id)sender { [_document activateServer:sender]; }
+- (void)deactivateServer:(id)sender { [_document deactivateServer:sender]; }
+- (void)hidePalettes { [_document hidePalettes]; }
+- (void)commitComposition:(id)sender { [_document commitComposition:sender]; }
+- (void)cancelComposition { [_document cancelComposition]; }
+- (BOOL)handleEvent:(NSEvent *)event client:(id)sender { return [_document handleEvent:event client:sender]; }
+- (NSMenu *)menu { return [_document menu]; }
+
+- (void)doCommandBySelector:(SEL)action commandDictionary:(NSDictionary *)info {
+    if (![_document performMenuCommand:action info:info]) {
+        [super doCommandBySelector:action commandDictionary:info];
+    }
+}
 @end
 
 #ifndef CLOUDLEAF_IMK_REPLAY

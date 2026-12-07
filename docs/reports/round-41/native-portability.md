@@ -4,7 +4,7 @@
 
 Round 40 的两个原生入口直接构造内置原型词典会话。改用生产运行时创建会话，Rust 负责读取和验证产品设置、活动词库、用户词条及代次，保留共享应急快照和诊断。Fcitx5 使用 `$XDG_CONFIG_HOME/cloudleaf` 与 `$XDG_DATA_HOME/cloudleaf`，两者分别默认到 `~/.config/cloudleaf` 和 `~/.local/share/cloudleaf`。InputMethodKit 使用 `~/Library/Application Support/Cloudleaf` 和其中的 `user` 子目录。原生进程复用运行时，每个上下文拥有独立 Rust 会话。配置和资源更新通过原生事件循环推进，空闲时热应用，组合或已准备提交时维持原快照。
 
-Fcitx5 自实际 InputContext 输出预编辑、标注及候选，动作区展示中英文模式。InputMethodKit 从实际客户端复制选区、标记和内容，使用 UTF-16 单位及候选修订，菜单提供模式切换。候选字符串在调用原生框架前全部复制，原生面板只保存本机对象、稳定修订和候选索引。密码、敏感、关闭的 Fcitx5 上下文，以及启用安全键盘事件的 InputMethodKit 客户端均停止接管。
+Fcitx5 自实际 InputContext 输出预编辑、标注及候选，动作区展示中英文模式。工具菜单提供显式提交拼音原文，保留 Enter 既有候选确认行为。InputMethodKit 从实际客户端复制选区、标记和内容，使用 UTF-16 单位及候选修订，菜单提供模式切换。候选字符串在调用原生框架前全部复制，原生面板只保存本机对象、稳定修订和候选索引。密码、敏感、关闭的 Fcitx5 上下文，以及启用安全键盘事件的 InputMethodKit 客户端均停止接管。
 
 ## 交付和恢复
 
@@ -12,7 +12,7 @@ Fcitx5 自实际 InputContext 输出预编辑、标注及候选，动作区展�
 
 ## 验证门禁
 
-继续构建原生 Fcitx5 ELF 插件和 InputMethodKit App，工件原有路径兼容。原生 SDK 回放用受控 Fcitx5 InputContext 和实现 IMK 客户端消息的受控对象调用生产适配入口，检查候选、组合、敏感透传、失效和文档交付次数。真实桌面、系统激活和文档写入回执另行验收。原生 SDK 构建、受控回放及实际规模资源验证按实际执行记录。
+继续构建原生 Fcitx5 ELF 插件和 InputMethodKit App，工件原有路径兼容。原生 SDK 回放由真实 Fcitx5 InputContext 和 AppKit 类型验证。macOS 的 IMK 服务由真实框架创建，受控客户端直接驱动 IMKInputController 所使用的生产文档会话。首轮 SDK 拒绝用受控客户端初始化系统控制器，原记录保留。回放检查候选、组合、敏感透传、失效和文档交付次数。真实桌面、系统激活和文档写入回执另行验收。原生 SDK 构建、受控回放及实际规模资源验证按实际执行记录。
 
 ## 翻译与释义
 
