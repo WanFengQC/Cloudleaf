@@ -557,33 +557,6 @@ fn supervise(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::net::UnixStream;
-
-    #[test]
-    fn blocked_broker_input_observes_timeout_and_cancellation() {
-        let (stream, _reader) = UnixStream::pair().unwrap();
-        let stopped = AtomicBool::new(false);
-        let mut writer = PipeWriter::new(stream, &stopped).unwrap();
-        while let Ok(count) = writer.pipe.write(&[0; 4096]) {
-            assert_ne!(count, 0);
-        }
-        writer.deadline = Instant::now() + POLL;
-        assert_eq!(
-            writer.write(&[1]).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
-        stopped.store(true, Ordering::Release);
-        writer.deadline = Instant::now() + SEND_TIMEOUT;
-        assert_eq!(
-            writer.write(&[1]).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
-    }
-}
-
 fn relay<R, T>(
     output: R,
     child: &mut Process,
@@ -634,4 +607,31 @@ where
     child.stop();
     let _ = reader.join();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn blocked_broker_input_observes_timeout_and_cancellation() {
+        let (stream, _reader) = UnixStream::pair().unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut writer = PipeWriter::new(stream, &stopped).unwrap();
+        while let Ok(count) = writer.pipe.write(&[0; 4096]) {
+            assert_ne!(count, 0);
+        }
+        writer.deadline = Instant::now() + POLL;
+        assert_eq!(
+            writer.write(&[1]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        stopped.store(true, Ordering::Release);
+        writer.deadline = Instant::now() + SEND_TIMEOUT;
+        assert_eq!(
+            writer.write(&[1]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
 }
