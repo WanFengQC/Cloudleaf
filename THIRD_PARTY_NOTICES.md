@@ -35,7 +35,7 @@ Tatoeba Mandarin Chinese官方2026-10-31周导出采用CC BY 2.0 FR，来源与�
 
 ## Round 11独立翻译分支
 
-新增`cloudleaf-translation`使用reqwest0.13.3、rustls0.23.46（ring）、tokio1.54.1、serde1.0.228、serde_json1.0.149、ring0.17.14和zeroize1.8.2。准确的136个跨目标传递包、版本/SPDX/registry来源在`config/audits/translation.json`及Cargo.lock；不是输入核心的新依赖，原六crate的生产依赖闭包保持本地。只在显式翻译worker执行HTTP，默认不联网，无随包在线服务或密钥。
+新增`cloudleaf-translation`使用reqwest0.13.3、rustls0.23.46（ring）、tokio1.54.1、serde1.0.228、serde_json1.0.157、ring0.17.14和zeroize1.8.2。准确的136个跨目标传递包、版本/SPDX/registry来源在`config/audits/translation.json`及Cargo.lock；不是输入核心的新依赖，原六crate的生产依赖闭包保持本地。只在显式翻译worker执行HTTP，默认不联网，无随包在线服务或密钥。
 
 原件242份及SHA见`licenses/translation/manifest.json`，包含MIT/Apache/ISC/BSD/Unicode/Unlicense/CDLA等实际包声明，保留上游全部随包LICENSE/COPYING/NOTICE类原文，不将这些库重新许可为MIT。jni、jni-macros、jni-sys-macros和Android verifier的crate未附原文，已按Cargo自带VCS固定提交取得8份上游MIT/Apache原件，HTTP来源/时间/内容SHA另见`upstream-acquisition.json`，不冒充随包文件。这些Android目标依赖不代表已实现Android平台。
 
