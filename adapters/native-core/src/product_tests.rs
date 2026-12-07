@@ -22,7 +22,7 @@ impl Paths {
             thread::current().id(),
         ));
         fs::create_dir(&directory).unwrap();
-        Self(directory)
+        Self(directory.canonicalize().unwrap())
     }
 
     fn open(&self) -> *mut Runtime {

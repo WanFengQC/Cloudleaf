@@ -14,6 +14,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install pinned Rust
         run: rustup toolchain install 1.90.0 --profile minimal
       - name: Fetch locked Rust crates
@@ -42,7 +45,7 @@ jobs:
             cmake --build target/fcitx5 --verbose
             nm -D --defined-only target/fcitx5/cloudleaf-fcitx5.so | grep ' T fcitx_addon_factory_instance$'
             ldd -r target/fcitx5/cloudleaf-fcitx5.so
-            replay="$(mktemp -d)"
+            replay="$(cd "$(mktemp -d)" && pwd -P)"
             mkdir -p "$replay/home" "$replay/config/cloudleaf" "$replay/data/cloudleaf"
             bash scripts/build_native_replay_resources.sh "$replay/resources"
             base="$replay/resources/cedict/runtime.tsv"
@@ -78,6 +81,9 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install pinned Rust
         run: rustup toolchain install 1.90.0 --profile minimal
       - name: Fetch locked Rust crates
@@ -112,7 +118,7 @@ jobs:
               echo 'unexpected code signature'
               exit 1
             fi
-            replay="$(mktemp -d)"
+            replay="$(cd "$(mktemp -d)" && pwd -P)"
             replay_app="$replay/Cloudleaf.app/Contents"
             mkdir -p "$replay_app/MacOS" "$replay/config" "$replay/user"
             bash scripts/build_native_replay_resources.sh "$replay/resources"
