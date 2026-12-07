@@ -136,6 +136,9 @@ fn original_recovery_and_framework_unknown_are_different_transactions() {
         assert_eq!(cloudleaf_session_key(first.0, 0, 'x'.into()), 0);
         assert_eq!(cloudleaf_session_frame(second.0).preedit.length, 0);
     }
+    // 回收最后两个宿主引用后，后台已经退出，存储状态可直接检查。
+    drop(second);
+    drop(first);
     let store = Store::open(paths.0.join("users")).unwrap();
     assert_eq!(store.latest_generation().unwrap(), 0);
 }
@@ -143,6 +146,7 @@ fn original_recovery_and_framework_unknown_are_different_transactions() {
 #[test]
 fn shared_runtime_applies_settings_and_manual_users_only_at_safe_points() {
     let paths = Paths::new();
+    let mut store = Store::open(paths.0.join("users")).unwrap();
     let runtime = paths.open();
     let active = Context::open(runtime, 78);
     let idle = Context::open(runtime, 79);
@@ -156,12 +160,10 @@ fn shared_runtime_applies_settings_and_manual_users_only_at_safe_points() {
         ..current.settings
     };
     let expected = settings.save(&choice).unwrap();
-    {
-        let mut store = Store::open(paths.0.join("users")).unwrap();
-        let mut user = store.load().unwrap();
-        user.add("测式", "ce shi").unwrap();
-        store.save(&user, 0).unwrap();
-    }
+    let mut user = store.load().unwrap();
+    user.add("测式", "ce shi").unwrap();
+    store.save(&user, 0).unwrap();
+    drop(store);
     idle.poll_until(|| unsafe {
         (*idle.0).frame.page_size == 2
             && (*idle.0)

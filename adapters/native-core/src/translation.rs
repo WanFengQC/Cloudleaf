@@ -7,8 +7,8 @@ use cloudleaf_translation_ipc::{
     SourceIdentity, read_frame, validate_native_begin, validate_text, write_frame,
 };
 use std::{
-    io::Read,
-    os::unix::process::CommandExt,
+    io::{self, Read, Write},
+    os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -23,6 +23,7 @@ use std::{
 static NEXT: AtomicU64 = AtomicU64::new(1);
 const POLL: Duration = Duration::from_millis(20);
 const DEADLINE: Duration = Duration::from_secs(125);
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[repr(C)]
 pub struct TaskView {
@@ -402,6 +403,44 @@ impl Drop for Process {
     }
 }
 
+struct PipeWriter<'a, W> {
+    pipe: W,
+    stop: &'a AtomicBool,
+    deadline: Instant,
+}
+
+impl<'a, W: AsRawFd> PipeWriter<'a, W> {
+    fn new(pipe: W, stop: &'a AtomicBool) -> io::Result<Self> {
+        let fd = pipe.as_raw_fd();
+        // 仅修改本次启动的私有管道写端，子进程停止读取时仍可取消。
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            pipe,
+            stop,
+            deadline: Instant::now() + SEND_TIMEOUT,
+        })
+    }
+}
+
+impl<W: Write> Write for PipeWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        while !self.stop.load(Ordering::Acquire) && Instant::now() < self.deadline {
+            match self.pipe.write(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
+                result => return result,
+            }
+        }
+        Err(io::Error::from(io::ErrorKind::TimedOut))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.pipe.flush()
+    }
+}
+
 fn supervise(
     job: Job,
     state: &Exchange,
@@ -419,7 +458,8 @@ fn supervise(
         definitions.then_some(job.directory.as_path()),
     )
     .map_err(|_| ())?;
-    let mut input = child.0.stdin.take().ok_or(())?;
+    let pipe = child.0.stdin.take().ok_or(())?;
+    let mut input = PipeWriter::new(pipe, &state.stop).map_err(|_| ())?;
     let output = child.0.stdout.take().ok_or(())?;
     let direction = if job.kind == 2 {
         Direction::EnZh
@@ -509,11 +549,39 @@ fn supervise(
         },
         || {
             if let Ok(command) = commands.try_recv() {
+                input.deadline = Instant::now() + SEND_TIMEOUT;
                 write_frame(&mut input, &command).map_err(|_| ())?;
             }
             Ok(())
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn blocked_broker_input_observes_timeout_and_cancellation() {
+        let (stream, _reader) = UnixStream::pair().unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut writer = PipeWriter::new(stream, &stopped).unwrap();
+        while let Ok(count) = writer.pipe.write(&[0; 4096]) {
+            assert_ne!(count, 0);
+        }
+        writer.deadline = Instant::now() + POLL;
+        assert_eq!(
+            writer.write(&[1]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        stopped.store(true, Ordering::Release);
+        writer.deadline = Instant::now() + SEND_TIMEOUT;
+        assert_eq!(
+            writer.write(&[1]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
 }
 
 fn relay<R, T>(
