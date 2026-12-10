@@ -362,6 +362,7 @@ fn settings_request(
     reply
 }
 
+#[track_caller]
 fn settings_until(
     process: &mut Process,
     replies: &mpsc::Receiver<Value>,
@@ -374,11 +375,19 @@ fn settings_until(
         if predicate(&reply) {
             return;
         }
-        assert!(Instant::now() < end, "设置后台尚未完成指定操作");
+        assert!(
+            Instant::now() < end,
+            "设置后台尚未完成指定操作，凭据状态 {}，提供者 {}，修订 {}，通知 {}",
+            reply["credential"],
+            reply["translation"]["provider"],
+            reply["translation"]["revision"],
+            reply["translation_notice"],
+        );
         thread::sleep(Duration::from_millis(20));
     }
 }
 
+#[track_caller]
 fn confirm_credential_status(
     process: &mut Process,
     replies: &mpsc::Receiver<Value>,
@@ -399,16 +408,39 @@ fn confirm_credential_status(
 
 #[test]
 fn settings_saved_key_is_used_by_native_broker() {
-    let home = Directory::create();
     #[cfg(target_os = "macos")]
-    let _chain = {
+    let home = {
         if std::env::var("CLOUDLEAF_R42_KEYCHAIN_ISOLATED").as_deref() != Ok("1")
             || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         {
             return;
         }
-        private_keychain::TemporaryDefault::create(&home.0)
+        const FIXTURE_HOME: &str = "CLOUDLEAF_R42_KEYCHAIN_TEST_HOME";
+        if let Some(sandbox) = std::env::var_os(FIXTURE_HOME) {
+            let path = PathBuf::from(sandbox);
+            assert_eq!(std::env::var_os("HOME").as_deref(), Some(path.as_os_str()));
+            assert!(path.is_dir() && path.is_absolute());
+            Directory(path)
+        } else {
+            let isolated = Directory::create();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "settings_saved_key_is_used_by_native_broker",
+                    "--nocapture",
+                ])
+                .env("HOME", &isolated.0)
+                .env(FIXTURE_HOME, &isolated.0)
+                .status()
+                .unwrap();
+            assert!(status.success(), "隔离 HOME 下的钥匙串回放失败");
+            return;
+        }
     };
+    #[cfg(target_os = "macos")]
+    let _chain = private_keychain::TemporaryDefault::create(&home.0);
+    #[cfg(not(target_os = "macos"))]
+    let home = Directory::create();
     #[cfg(target_os = "linux")]
     if std::env::var("CLOUDLEAF_R42_KEYRING_SCENARIO").as_deref() != Ok("unlocked") {
         return;
@@ -533,6 +565,7 @@ fn assert_broker_has_no_key(directory: &Directory, listener: &TcpListener) {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 mod private_keychain {
     use core_foundation_sys::base::{CFRelease, OSStatus};
     use security_framework_sys::{

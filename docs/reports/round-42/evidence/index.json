@@ -981,6 +981,30 @@
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "path": "runs/round42-pack-windows-exact-213819e/stderr.txt"
       }
+    },
+    "round42-60d8f62-checked-10": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "scripts/benchmark.py",
+        "--iterations",
+        "100",
+        "--output",
+        ".local/round42-60d8f62-checked-input-performance.json"
+      ],
+      "head": "60d8f620f2ee136bfa7a345c36cbd5a5536597fb",
+      "at_utc": "2026-12-10T08:04:45.795070+00:00",
+      "seconds": 21.594000000040978,
+      "returncode": 1,
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-60d8f62-checked-10/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 440,
+        "sha256": "8494828d7e21c4142a58ec84b2901f3306d98a1115271e2af5fa8058d0c0d854",
+        "path": "runs/round42-60d8f62-checked-10/stderr.txt"
+      }
     }
   },
   "remote_failures": {
@@ -1231,6 +1255,254 @@
       },
       "raw_sha256": "901e9da80a674665c91e7890b5ca8dc5a49dcd60544335fead6ecdc734c21a76",
       "path": "runs/job-148991040713-20261210T075805149417/stdout.txt.gz"
+    },
+    "job-148994025068-20261210T080608238635": {
+      "job": {
+        "id": 148994025068,
+        "run_id": 48500711394,
+        "workflow_name": "Native adapter builds",
+        "head_branch": "codex/integration-round21",
+        "run_url": "https://api.github.com/repos/WanFengQC/Cloudleaf/actions/runs/48500711394",
+        "run_attempt": 1,
+        "node_id": "CR_kwDOVS7Zs88AAAAisLxmbA",
+        "head_sha": "60d8f620f2ee136bfa7a345c36cbd5a5536597fb",
+        "url": "https://api.github.com/repos/WanFengQC/Cloudleaf/actions/jobs/148994025068",
+        "html_url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48500711394/job/148994025068",
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-10T08:01:15Z",
+        "started_at": "2026-12-10T08:01:17Z",
+        "completed_at": "2026-12-10T08:05:21Z",
+        "name": "fcitx5",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1,
+            "started_at": "2026-12-10T08:01:18Z",
+            "completed_at": "2026-12-10T08:01:19Z"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2,
+            "started_at": "2026-12-10T08:01:19Z",
+            "completed_at": "2026-12-10T08:01:26Z"
+          },
+          {
+            "name": "Run actions/setup-python@v5",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3,
+            "started_at": "2026-12-10T08:01:26Z",
+            "completed_at": "2026-12-10T08:01:26Z"
+          },
+          {
+            "name": "Install pinned Rust",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4,
+            "started_at": "2026-12-10T08:01:26Z",
+            "completed_at": "2026-12-10T08:01:33Z"
+          },
+          {
+            "name": "Fetch locked Rust crates",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5,
+            "started_at": "2026-12-10T08:01:33Z",
+            "completed_at": "2026-12-10T08:01:36Z"
+          },
+          {
+            "name": "Install Ubuntu Fcitx5 development package",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6,
+            "started_at": "2026-12-10T08:01:36Z",
+            "completed_at": "2026-12-10T08:02:25Z"
+          },
+          {
+            "name": "Link actual Fcitx5 addon and check framework export",
+            "status": "completed",
+            "conclusion": "failure",
+            "number": 7,
+            "started_at": "2026-12-10T08:02:25Z",
+            "completed_at": "2026-12-10T08:05:17Z"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 8,
+            "started_at": "2026-12-10T08:05:17Z",
+            "completed_at": "2026-12-10T08:05:19Z"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 9,
+            "started_at": "2026-12-10T08:05:19Z",
+            "completed_at": "2026-12-10T08:05:19Z"
+          },
+          {
+            "name": "Post Run actions/setup-python@v5",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 17,
+            "started_at": "2026-12-10T08:05:19Z",
+            "completed_at": "2026-12-10T08:05:19Z"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 18,
+            "started_at": "2026-12-10T08:05:19Z",
+            "completed_at": "2026-12-10T08:05:19Z"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 19,
+            "started_at": "2026-12-10T08:05:19Z",
+            "completed_at": "2026-12-10T08:05:19Z"
+          }
+        ],
+        "check_run_url": "https://api.github.com/repos/WanFengQC/Cloudleaf/check-runs/148994025068",
+        "labels": [
+          "ubuntu-24.04"
+        ],
+        "runner_id": 1000000381,
+        "runner_name": "GitHub Actions 1000000381",
+        "runner_group_id": 0,
+        "runner_group_name": "GitHub Actions"
+      },
+      "raw_sha256": "0f318cbdd55f72694bc8d8c652e778da09af6f14baba3040fdc9f41c78d12546",
+      "path": "runs/job-148994025068-20261210T080608238635/stdout.txt.gz"
+    },
+    "job-148994025389-20261210T080333368083": {
+      "job": {
+        "id": 148994025389,
+        "run_id": 48500711394,
+        "workflow_name": "Native adapter builds",
+        "head_branch": "codex/integration-round21",
+        "run_url": "https://api.github.com/repos/WanFengQC/Cloudleaf/actions/runs/48500711394",
+        "run_attempt": 1,
+        "node_id": "CR_kwDOVS7Zs88AAAAisLxnrQ",
+        "head_sha": "60d8f620f2ee136bfa7a345c36cbd5a5536597fb",
+        "url": "https://api.github.com/repos/WanFengQC/Cloudleaf/actions/jobs/148994025389",
+        "html_url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48500711394/job/148994025389",
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-10T08:01:15Z",
+        "started_at": "2026-12-10T08:01:16Z",
+        "completed_at": "2026-12-10T08:02:41Z",
+        "name": "inputmethodkit",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1,
+            "started_at": "2026-12-10T08:01:16Z",
+            "completed_at": "2026-12-10T08:01:17Z"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2,
+            "started_at": "2026-12-10T08:01:17Z",
+            "completed_at": "2026-12-10T08:01:30Z"
+          },
+          {
+            "name": "Run actions/setup-python@v5",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3,
+            "started_at": "2026-12-10T08:01:30Z",
+            "completed_at": "2026-12-10T08:01:30Z"
+          },
+          {
+            "name": "Install pinned Rust",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4,
+            "started_at": "2026-12-10T08:01:30Z",
+            "completed_at": "2026-12-10T08:01:37Z"
+          },
+          {
+            "name": "Fetch locked Rust crates",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5,
+            "started_at": "2026-12-10T08:01:37Z",
+            "completed_at": "2026-12-10T08:01:43Z"
+          },
+          {
+            "name": "Link actual InputMethodKit executable without registration",
+            "status": "completed",
+            "conclusion": "failure",
+            "number": 6,
+            "started_at": "2026-12-10T08:01:43Z",
+            "completed_at": "2026-12-10T08:02:37Z"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 7,
+            "started_at": "2026-12-10T08:02:37Z",
+            "completed_at": "2026-12-10T08:02:38Z"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 8,
+            "started_at": "2026-12-10T08:02:38Z",
+            "completed_at": "2026-12-10T08:02:38Z"
+          },
+          {
+            "name": "Post Run actions/setup-python@v5",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 15,
+            "started_at": "2026-12-10T08:02:38Z",
+            "completed_at": "2026-12-10T08:02:38Z"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 16,
+            "started_at": "2026-12-10T08:02:38Z",
+            "completed_at": "2026-12-10T08:02:38Z"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 17,
+            "started_at": "2026-12-10T08:02:38Z",
+            "completed_at": "2026-12-10T08:02:40Z"
+          }
+        ],
+        "check_run_url": "https://api.github.com/repos/WanFengQC/Cloudleaf/check-runs/148994025389",
+        "labels": [
+          "macos-15"
+        ],
+        "runner_id": 1000000382,
+        "runner_name": "GitHub Actions 1000000382",
+        "runner_group_id": 0,
+        "runner_group_name": "GitHub Actions"
+      },
+      "raw_sha256": "2541438d83508b1bcbe6cf80ec504509a1852d2ffaac7c2d1ea01bee08c21e13",
+      "path": "runs/job-148994025389-20261210T080333368083/stdout.txt.gz"
     }
   }
 }

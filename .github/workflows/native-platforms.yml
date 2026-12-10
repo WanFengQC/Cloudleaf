@@ -32,6 +32,15 @@ jobs:
           set -euo pipefail
           mkdir -p native-artifacts
           {
+            checks=0
+            check() {
+              if "$@"; then
+                printf 'specialty passed: %s\n' "$1"
+              else
+                printf 'specialty failed: %s (rc=%s)\n' "$1" "$?"
+                checks=1
+              fi
+            }
             printf 'commit=%s\n' "$GITHUB_SHA"
             uname -a
             rustc --version
@@ -40,9 +49,9 @@ jobs:
             pkg-config --version
             apt-cache policy libfcitx5core-dev
             dpkg-query -W 'libfcitx5*'
-            cargo test -p cloudleaf-native-core --locked --offline
-            cargo test -p cloudleaf-translation-panel --test native_broker --locked --offline
-            cargo test -p cloudleaf-translation-panel --test unix_settings --locked --offline
+            check cargo test -p cloudleaf-native-core --locked --offline
+            check cargo test -p cloudleaf-translation-panel --test native_broker --locked --offline
+            check cargo test -p cloudleaf-translation-panel --test unix_settings --locked --offline
             cargo build -p cloudleaf-native-core -p cloudleaf-translation-panel -p cloudleaf-translation-worker --release --locked --offline
             cmake -S adapters/linux -B target/fcitx5 -DCMAKE_BUILD_TYPE=Release \
               "-DCLOUDLEAF_NATIVE_STATIC=$PWD/target/release/libcloudleaf_native_core.a"
@@ -57,20 +66,21 @@ jobs:
             python3 scripts/prepare_native_prod_replay.py "$replay/config/cloudleaf" "$base" "$unihan"
             CLOUDLEAF_R41_BASE="$base" CLOUDLEAF_R41_UNIHAN="$unihan" \
               cargo test -p cloudleaf-native-core --locked --offline production_dictionary_is_live_and_cold_reload_preserves_fallback -- --ignored
-            env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+            check env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
               HOME="$replay/home" XDG_CONFIG_HOME="$replay/config" XDG_DATA_HOME="$replay/data" \
               target/fcitx5/cloudleaf-fcitx-replay "$PWD/target/fcitx5/cloudleaf-fcitx5.so"
             for protocol in fake x11 wayland; do
-              python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-clipboard-replay \
+              check python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-clipboard-replay \
                 target/fcitx5/cloudleaf-clipboard-owner "$protocol"
             done
-            python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-fcitx-replay \
+            check python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-fcitx-replay \
               target/fcitx5/cloudleaf-clipboard-owner fcitx-host --plugin target/fcitx5/cloudleaf-fcitx5.so
-            bash scripts/replay_round42_secret_service.sh cargo test -p cloudleaf-translation-panel --test native_broker \
+            check bash scripts/replay_round42_secret_service.sh cargo test -p cloudleaf-translation-panel --test native_broker \
               --locked --offline settings_saved_key_is_used_by_native_broker -- --exact --nocapture
             cc -std=c11 -Wall -Wextra -Werror adapters/settings-ui/bridge.c adapters/settings-ui/linux.c \
               $(pkg-config --cflags --libs gtk4 json-glib-1.0) -o native-artifacts/cloudleaf-settings-ui
             printf '%s' "$base" > target/round42-approved-base-path
+            printf '%s' "$checks" > target/round42-specialty-status
           } 2>&1 | tee native-artifacts/build.log
           mkdir -p native-artifacts/addon native-artifacts/inputmethod
           cp target/fcitx5/cloudleaf-fcitx5.so native-artifacts/
@@ -90,6 +100,7 @@ jobs:
           mv native-fcitx5-checksums.txt native-artifacts/SHA256SUMS
           base=$(cat target/round42-approved-base-path)
           python3 -m tools.release_archive pack linux-fcitx5 native-artifacts "$(dirname "$base")" platform-archive "r42.$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
+          test "$(cat target/round42-specialty-status)" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -122,6 +133,15 @@ jobs:
           app=native-artifacts/Cloudleaf.app/Contents
           mkdir -p "$app/MacOS"
           {
+            checks=0
+            check() {
+              if "$@"; then
+                printf 'specialty passed: %s\n' "$1"
+              else
+                printf 'specialty failed: %s (rc=%s)\n' "$1" "$?"
+                checks=1
+              fi
+            }
             printf 'commit=%s\n' "$GITHUB_SHA"
             uname -a
             sw_vers
@@ -130,12 +150,12 @@ jobs:
             sdk=$(xcrun --sdk macosx --show-sdk-version)
             printf 'macOS SDK %s\n' "$sdk"
             test "$sdk" = "15.5"
-            cargo test -p cloudleaf-native-core --locked --offline
-            cargo test -p cloudleaf-translation-panel --test native_broker --locked --offline
-            cargo test -p cloudleaf-translation-panel --test unix_settings --locked --offline
-            CLOUDLEAF_R42_KEYCHAIN_ISOLATED=1 cargo test -p cloudleaf-translation-panel --lib \
+            check cargo test -p cloudleaf-native-core --locked --offline
+            check cargo test -p cloudleaf-translation-panel --test native_broker --locked --offline
+            check cargo test -p cloudleaf-translation-panel --test unix_settings --locked --offline
+            check env CLOUDLEAF_R42_KEYCHAIN_ISOLATED=1 cargo test -p cloudleaf-translation-panel --lib \
               --locked --offline round42_keychain -- --nocapture
-            CLOUDLEAF_R42_KEYCHAIN_ISOLATED=1 cargo test -p cloudleaf-translation-panel --test native_broker \
+            check env CLOUDLEAF_R42_KEYCHAIN_ISOLATED=1 cargo test -p cloudleaf-translation-panel --test native_broker \
               --locked --offline settings_saved_key_is_used_by_native_broker -- --exact --nocapture
             cargo build -p cloudleaf-native-core -p cloudleaf-translation-panel -p cloudleaf-translation-worker --release --locked --offline
             cp adapters/macos/Info.plist "$app/Info.plist"
@@ -168,11 +188,12 @@ jobs:
               adapters/macos/replay.m target/release/libcloudleaf_native_core.a \
               -framework AppKit -framework Carbon -framework InputMethodKit -framework Security \
               -o "$replay_app/MacOS/Cloudleaf"
-            "$replay_app/MacOS/Cloudleaf" "$replay/config" "$replay/user"
+            check "$replay_app/MacOS/Cloudleaf" "$replay/config" "$replay/user"
             xcrun clang -std=c11 -Wall -Wextra -Werror -c adapters/settings-ui/bridge.c -o target/settings-bridge.o
             xcrun clang -fobjc-arc -Wall -Wextra -Werror adapters/settings-ui/macos.m target/settings-bridge.o \
               -framework AppKit -o "$app/MacOS/cloudleaf-settings-ui"
             printf '%s' "$base" > target/round42-approved-base-path
+            printf '%s' "$checks" > target/round42-specialty-status
           } 2>&1 | tee native-artifacts/build.log
           for helper in cloudleaf-translation-panel cloudleaf-translation-worker; do
             # Rust 链接器为 arm64 帮助程序写入本机 ad-hoc 启动签名。发布签名仍待验收。
@@ -186,6 +207,7 @@ jobs:
           mv native-imk-checksums.txt native-artifacts/SHA256SUMS
           base=$(cat target/round42-approved-base-path)
           python3 -m tools.release_archive pack macos-inputmethodkit native-artifacts "$(dirname "$base")" platform-archive "r42.$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
+          test "$(cat target/round42-specialty-status)" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

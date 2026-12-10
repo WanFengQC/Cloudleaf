@@ -280,7 +280,7 @@ bool ownsTaskSource(const fx::InputContext &context, const ContextState &state,
 
 void reportClipboard(fx::InputContext &context, cloudleaf::clipboard::Result result) {
     using C = cloudleaf::clipboard::Result;
-    const char *message;
+    const char *message = "系统剪贴板状态无法识别";
     switch (result) {
     case C::Copied: message = "已复制到系统剪贴板"; break;
     case C::Pending: message = "正在复制到系统剪贴板"; break;
