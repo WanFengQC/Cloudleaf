@@ -1,6 +1,10 @@
 # Round 42 实施状态
 
-基线为 `65bcd0055cb36dc921c1b2806a8553a40ad8d934`，先行设计为 `2766a265b3f248af03d4c0a262c05e0ddd1420b4`。精确实现和最终 GitHub 工件由交付证据索引补充。真实桌面为 `not-run/user-paused`，CL-010 保持关闭。
+基线为 `65bcd0055cb36dc921c1b2806a8553a40ad8d934`，先行设计为 `2766a265b3f248af03d4c0a262c05e0ddd1420b4`。本地验证绑定实现 `213819ef03b2ea9576faf8afd59d927c8caf5b1d`。最终 GitHub CI、工件和临时演练见本机交付回执。真实桌面为 `not-run/user-paused`，CL-010 保持关闭。
+
+## 本地检查与失败修复
+
+16 项标准检查和 8 项固定资源专项通过。Windows Rust 全目标 581 项通过、19 项条件跳过，Python 241 项通过。固定词库、离线 Worker、受控 COM、回环授权、释义及多宿主用例保留专项原始输出。首轮 Rust 全量失败在翻译设置目录的文件计数，新增锁文件后改为检查配置、备份和空锁文件的精确列表。历史 8,790 份材料保全。本地 Xvfb 和无头 Wayland 实际协议回放及 Windows 独立 ZIP 打包记录见[证据索引](evidence/index.json)。
 
 ## 产品能力增量
 
