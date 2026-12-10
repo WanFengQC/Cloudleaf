@@ -119,7 +119,25 @@ fn saved_settings_reload_offline_and_valid_previous_version_is_retained() {
     assert_eq!(backup, first);
     let saved = std::fs::read_to_string(directory.0.join("settings.json")).unwrap();
     assert!(!saved.contains("api_key") && !saved.contains("credential_reference"));
-    assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 2);
+    let mut names = std::fs::read_dir(&directory.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "settings.json",
+            "settings.json.bak",
+            "translation-settings.lock"
+        ]
+    );
+    assert_eq!(
+        std::fs::metadata(directory.0.join("translation-settings.lock"))
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 #[test]
