@@ -19,7 +19,7 @@ use security_framework_sys::{
         kSecAttrAccount, kSecAttrService, kSecClass, kSecClassGenericPassword, kSecMatchSearchList,
         kSecReturnData, kSecUseKeychain, kSecValueData,
     },
-    keychain::{SecKeychainCopyDomainDefault, SecPreferencesDomain},
+    keychain::{SecKeychainCopyDefault, SecKeychainCopyDomainDefault, SecPreferencesDomain},
     keychain_item::{SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate},
 };
 use std::{ptr, sync::OnceLock};
@@ -33,6 +33,7 @@ const READABLE: u32 = 2;
 const WRITABLE: u32 = 4;
 
 unsafe extern "C" {
+    fn SecKeychainGetPreferenceDomain(domain: *mut SecPreferencesDomain) -> OSStatus;
     fn SecKeychainGetStatus(keychain: SecKeychainRef, status: *mut u32) -> OSStatus;
     fn SecKeychainSetUserInteractionAllowed(value: u8) -> OSStatus;
 }
@@ -137,9 +138,15 @@ impl Search {
         (*NONINTERACTIVE
             .get_or_init(|| map_status(unsafe { SecKeychainSetUserInteractionAllowed(0) })))?;
         let mut keychain = ptr::null_mut();
-        map_status(unsafe {
-            SecKeychainCopyDomainDefault(SecPreferencesDomain::User, &mut keychain)
-        })?;
+        let mut domain = SecPreferencesDomain::User;
+        map_status(unsafe { SecKeychainGetPreferenceDomain(&mut domain) })?;
+        // 当前偏好域为用户域时，由系统读取该域的活动默认钥匙串。
+        let status = if domain == SecPreferencesDomain::User {
+            unsafe { SecKeychainCopyDefault(&mut keychain) }
+        } else {
+            unsafe { SecKeychainCopyDomainDefault(SecPreferencesDomain::User, &mut keychain) }
+        };
+        map_status(status)?;
         Self::with_keychain(Object::new(keychain.cast())?, namespace, reference, writing)
     }
 

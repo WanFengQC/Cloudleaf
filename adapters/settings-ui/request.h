@@ -55,7 +55,7 @@ static void form_request(FormRequest r, Button button, FormState state) {
         r.put_text(ctx, "op", button == REFRESH ? "refresh" : "status");
         break;
     case SAVE_INPUT: {
-        const Field list[] = {SCHEME, CORRECTION, MIXED_INPUT, PAGE_SIZE, MAX_CANDIDATES,
+        const Field list[] = {SCHEME, CORRECTION, MIXED_INPUT, CANDIDATE_PAGE_SIZE, MAX_CANDIDATES,
             PUNCTUATION, CANDIDATE_ANNOTATIONS, CANDIDATE_DEFINITIONS,
             CANDIDATE_SHORTCUT, SELECTION_SHORTCUT};
         r.put_text(ctx, "op", "input");

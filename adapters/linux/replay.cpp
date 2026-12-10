@@ -70,25 +70,9 @@ void nihao(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry, R
     }
 }
 
-bool waitFor(fx::Instance &instance, std::chrono::milliseconds timeout, const std::function<bool()> &condition) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    auto timer = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, fx::now(CLOCK_MONOTONIC) + 10000, 0,
-        [&](fx::EventSourceTime *source, uint64_t) {
-            if (condition() || std::chrono::steady_clock::now() >= deadline) {
-                instance.eventLoop().exit();
-            } else {
-                source->setNextInterval(20000);
-                source->setOneShot();
-            }
-            return true;
-        });
-    instance.eventLoop().exec();
-    return condition();
-}
-
 void verifyClipboard(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry,
                      ReplayContext &client, fx::Instance &instance) {
-    client.setCapabilityFlags(fx::CapabilityFlag::Preedit | fx::CapabilityFlag::SurroundingText);
+    client.setCapabilityFlags({fx::CapabilityFlag::Preedit, fx::CapabilityFlag::SurroundingText});
     client.focusIn();
     fx::InputContextEvent active(&client, fx::EventType::InputContextInputMethodActivated);
     engine.activate(entry, active);
@@ -116,23 +100,81 @@ void verifyClipboard(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry
     };
     source("original");
     define->activate(&client);
-    require(waitFor(instance, std::chrono::seconds(5), ready), "clipboard fixture result not displayed");
-    copy->activate(&client);
-    require(waitFor(instance, std::chrono::seconds(5), success), "clipboard ownership not established");
-    std::cout << "clipboard-ready" << std::endl;
-    std::string verified;
-    require(static_cast<bool>(std::getline(std::cin, verified)) && verified == "ok",
-            "X11 clipboard readback missing");
-    source("changed!");
-    copy->activate(&client);
-    require(!waitFor(instance, std::chrono::milliseconds(550), [&] {
-        return client.inputPanel().auxUp().toString() == "正在复制到系统剪贴板";
-    }), "old selection copied after application changed the surrounding text");
-    define->activate(&client);
-    require(waitFor(instance, std::chrono::seconds(5), ready), "second clipboard fixture result not displayed");
-    client.setCapabilityFlags(fx::CapabilityFlag::Password);
-    copy->activate(&client);
-    require(!waitFor(instance, std::chrono::milliseconds(550), success), "sensitive context copied a stale result");
+    enum Stage { FirstResult, Copied, Stale, SecondResult, Sensitive, Done } stage = FirstResult;
+    using Clock = std::chrono::steady_clock;
+    auto deadline = Clock::now() + std::chrono::seconds(5);
+    std::exception_ptr failure;
+    const auto advance = [&](Stage next, std::chrono::milliseconds duration) {
+        stage = next;
+        deadline = Clock::now() + duration;
+    };
+    // sd-event 只能运行至一次 exit，所有带超时的回放阶段共用真实事件循环。
+    auto timer = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, fx::now(CLOCK_MONOTONIC) + 10000, 0,
+        [&](fx::EventSourceTime *tick, uint64_t) {
+            try {
+                const bool expired = Clock::now() >= deadline;
+                switch (stage) {
+                case FirstResult:
+                case SecondResult:
+                    if (ready()) {
+                        if (stage == FirstResult) {
+                            copy->activate(&client);
+                            advance(Copied, std::chrono::seconds(5));
+                        } else {
+                            client.setCapabilityFlags(fx::CapabilityFlag::Password);
+                            copy->activate(&client);
+                            advance(Sensitive, std::chrono::milliseconds(550));
+                        }
+                    } else {
+                        require(!expired, "clipboard fixture result not displayed");
+                    }
+                    break;
+                case Copied:
+                    if (success()) {
+                        std::cout << "clipboard-ready" << std::endl;
+                        std::string verified;
+                        require(static_cast<bool>(std::getline(std::cin, verified)) && verified == "ok",
+                                "X11 clipboard readback missing");
+                        source("changed!");
+                        copy->activate(&client);
+                        advance(Stale, std::chrono::milliseconds(550));
+                    } else {
+                        require(!expired, "clipboard ownership not established");
+                    }
+                    break;
+                case Stale:
+                    require(client.inputPanel().auxUp().toString() != "正在复制到系统剪贴板",
+                            "old selection copied after application changed the surrounding text");
+                    if (expired) {
+                        define->activate(&client);
+                        advance(SecondResult, std::chrono::seconds(5));
+                    }
+                    break;
+                case Sensitive:
+                    require(!success(), "sensitive context copied a stale result");
+                    if (expired) {
+                        stage = Done;
+                        instance.eventLoop().exit();
+                    }
+                    break;
+                case Done:
+                    break;
+                }
+            } catch (...) {
+                failure = std::current_exception();
+                instance.eventLoop().exit();
+            }
+            if (stage != Done && !failure) {
+                tick->setNextInterval(20000);
+                tick->setOneShot();
+            }
+            return true;
+        });
+    instance.eventLoop().exec();
+    if (failure) {
+        std::rethrow_exception(failure);
+    }
+    require(stage == Done, "clipboard event loop stopped early");
     require(client.deliveries.empty(), "clipboard action altered application text");
     std::cout << "Fcitx clipboard menu replay passed: actual X11 result, changed selection, sensitive context\n";
 }

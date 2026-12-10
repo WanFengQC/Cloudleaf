@@ -410,19 +410,33 @@ fn confirm_credential_status(
 fn settings_saved_key_is_used_by_native_broker() {
     #[cfg(target_os = "macos")]
     let home = {
-        if std::env::var("CLOUDLEAF_R42_KEYCHAIN_ISOLATED").as_deref() != Ok("1")
-            || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        {
+        if std::env::var("CLOUDLEAF_R42_KEYCHAIN_ISOLATED").as_deref() != Ok("1") {
             return;
         }
+        assert!(
+            std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"),
+            "跨进程默认钥匙串回放只允许在 GitHub 托管的临时环境运行"
+        );
         const FIXTURE_HOME: &str = "CLOUDLEAF_R42_KEYCHAIN_TEST_HOME";
         if let Some(sandbox) = std::env::var_os(FIXTURE_HOME) {
             let path = PathBuf::from(sandbox);
             assert_eq!(std::env::var_os("HOME").as_deref(), Some(path.as_os_str()));
+            assert_eq!(
+                std::env::var_os("CFFIXED_USER_HOME").as_deref(),
+                Some(path.as_os_str())
+            );
             assert!(path.is_dir() && path.is_absolute());
+            if let Some(expected) = std::env::var_os(private_keychain::PROBE) {
+                private_keychain::assert_default(Path::new(&expected));
+                return;
+            }
             Directory(path)
         } else {
             let isolated = Directory::create();
+            for directory in ["Library/Keychains", "Library/Preferences"] {
+                std::fs::create_dir_all(isolated.0.join(directory)).unwrap();
+            }
             let status = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -430,6 +444,7 @@ fn settings_saved_key_is_used_by_native_broker() {
                     "--nocapture",
                 ])
                 .env("HOME", &isolated.0)
+                .env("CFFIXED_USER_HOME", &isolated.0)
                 .env(FIXTURE_HOME, &isolated.0)
                 .status()
                 .unwrap();
@@ -567,51 +582,104 @@ fn assert_broker_has_no_key(directory: &Directory, listener: &TcpListener) {
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod private_keychain {
-    use core_foundation_sys::base::{CFRelease, OSStatus};
+    use core_foundation_sys::{
+        array::{CFArrayCreate, CFArrayRef, kCFTypeArrayCallBacks},
+        base::{CFRelease, OSStatus},
+    };
     use security_framework_sys::{
         base::{SecKeychainRef, errSecSuccess},
-        keychain::{SecKeychainCopyDomainDefault, SecKeychainCreate, SecPreferencesDomain},
+        keychain::{
+            SecKeychainCopyDefault, SecKeychainCreate, SecKeychainUnlock, SecPreferencesDomain,
+        },
     };
-    use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path, ptr};
+    use std::{
+        ffi::{CString, OsStr, c_char},
+        os::unix::ffi::OsStrExt,
+        path::{Path, PathBuf},
+        process::Command,
+        ptr,
+    };
 
     const NO_DEFAULT_KEYCHAIN: OSStatus = -25307;
+    pub(super) const PROBE: &str = "CLOUDLEAF_R42_KEYCHAIN_TEST_EXPECTED_DEFAULT";
 
     unsafe extern "C" {
-        fn SecKeychainSetDomainDefault(
-            domain: SecPreferencesDomain,
-            chain: SecKeychainRef,
-        ) -> OSStatus;
+        fn SecKeychainGetPreferenceDomain(domain: *mut SecPreferencesDomain) -> OSStatus;
+        fn SecKeychainSetDefault(chain: SecKeychainRef) -> OSStatus;
+        fn SecKeychainCopySearchList(list: *mut CFArrayRef) -> OSStatus;
+        fn SecKeychainSetSearchList(list: CFArrayRef) -> OSStatus;
+        fn SecKeychainGetPath(chain: SecKeychainRef, len: *mut u32, path: *mut c_char) -> OSStatus;
         fn SecKeychainSetUserInteractionAllowed(value: u8) -> OSStatus;
         fn SecKeychainDelete(chain: SecKeychainRef) -> OSStatus;
     }
 
+    fn user_domain() {
+        let mut domain = SecPreferencesDomain::Dynamic;
+        let status = unsafe { SecKeychainGetPreferenceDomain(&mut domain) };
+        assert_eq!(status, errSecSuccess, "读取测试钥匙串偏好域失败");
+        assert_eq!(domain, SecPreferencesDomain::User, "测试只允许修改用户域");
+    }
+
+    fn chain_path(chain: SecKeychainRef) -> PathBuf {
+        let mut bytes = [0u8; 4096];
+        let mut size = bytes.len() as u32;
+        let status = unsafe { SecKeychainGetPath(chain, &mut size, bytes.as_mut_ptr().cast()) };
+        assert_eq!(status, errSecSuccess, "读取隔离钥匙串位置失败");
+        let end = bytes[..size as usize]
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(size as usize);
+        Path::new(OsStr::from_bytes(&bytes[..end]))
+            .canonicalize()
+            .unwrap()
+    }
+
+    pub(super) fn assert_default(expected: &Path) {
+        user_domain();
+        let mut chain = ptr::null_mut();
+        let status = unsafe { SecKeychainCopyDefault(&mut chain) };
+        assert_eq!(status, errSecSuccess, "新进程读取隔离用户默认钥匙串失败");
+        assert!(!chain.is_null());
+        let actual = chain_path(chain);
+        unsafe { CFRelease(chain.cast()) };
+        assert_eq!(actual, expected, "新进程默认钥匙串未指向隔离夹具");
+    }
+
     pub(super) struct TemporaryDefault {
         former: SecKeychainRef,
+        former_list: CFArrayRef,
         owned: SecKeychainRef,
         switched: bool,
+        list_changed: bool,
     }
 
     impl TemporaryDefault {
         pub(super) fn create(directory: &Path) -> Self {
-            let path =
-                CString::new(directory.join("private.keychain").as_os_str().as_bytes()).unwrap();
+            user_domain();
+            let path = directory.join("Library/Keychains/cloudleaf-r42.keychain-db");
+            let path = CString::new(path.as_os_str().as_bytes()).unwrap();
             let password = b"Round 42 disposable runner";
             let mut fixture = Self {
                 former: ptr::null_mut(),
+                former_list: ptr::null(),
                 owned: ptr::null_mut(),
                 switched: false,
+                list_changed: false,
             };
             assert_eq!(
                 unsafe { SecKeychainSetUserInteractionAllowed(0) },
                 errSecSuccess
             );
-            let previous = unsafe {
-                SecKeychainCopyDomainDefault(SecPreferencesDomain::User, &mut fixture.former)
-            };
+            let previous = unsafe { SecKeychainCopyDefault(&mut fixture.former) };
             assert!(
                 previous == errSecSuccess || previous == NO_DEFAULT_KEYCHAIN,
                 "无法记录临时运行器先前的默认钥匙串：{previous}"
             );
+            assert_eq!(
+                unsafe { SecKeychainCopySearchList(&mut fixture.former_list) },
+                errSecSuccess
+            );
+            assert!(!fixture.former_list.is_null());
             assert_eq!(
                 unsafe {
                     SecKeychainCreate(
@@ -626,21 +694,56 @@ mod private_keychain {
                 errSecSuccess,
                 "无法创建隔离钥匙串"
             );
+            let item = fixture.owned.cast_const().cast();
+            let list = unsafe { CFArrayCreate(ptr::null(), &item, 1, &kCFTypeArrayCallBacks) };
+            assert!(!list.is_null());
+            let list_code = unsafe { SecKeychainSetSearchList(list) };
+            unsafe { CFRelease(list.cast()) };
+            assert_eq!(list_code, errSecSuccess, "无法配置隔离钥匙串查询范围");
+            fixture.list_changed = true;
             assert_eq!(
-                unsafe { SecKeychainSetDomainDefault(SecPreferencesDomain::User, fixture.owned) },
+                unsafe { SecKeychainSetDefault(fixture.owned) },
                 errSecSuccess,
                 "无法使用隔离钥匙串"
             );
             fixture.switched = true;
+            assert_eq!(
+                unsafe {
+                    SecKeychainUnlock(
+                        fixture.owned,
+                        password.len() as u32,
+                        password.as_ptr().cast(),
+                        1,
+                    )
+                },
+                errSecSuccess,
+                "无法解锁隔离钥匙串"
+            );
+            let expected = chain_path(fixture.owned);
+            assert!(
+                expected.starts_with(directory.canonicalize().unwrap()),
+                "隔离钥匙串路径越界"
+            );
+            assert_default(&expected);
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "settings_saved_key_is_used_by_native_broker",
+                    "--nocapture",
+                ])
+                .env(PROBE, &expected)
+                .status()
+                .unwrap();
+            assert!(status.success(), "新的进程未观察到隔离钥匙串默认配置");
             fixture
         }
     }
 
     impl Drop for TemporaryDefault {
         fn drop(&mut self) {
-            let (restored, deleted) = unsafe {
-                let restored = if self.switched {
-                    SecKeychainSetDomainDefault(SecPreferencesDomain::User, self.former)
+            let (restored, list_restored, deleted) = unsafe {
+                let restored = if self.switched && !self.former.is_null() {
+                    SecKeychainSetDefault(self.former)
                 } else {
                     errSecSuccess
                 };
@@ -654,12 +757,20 @@ mod private_keychain {
                 if !self.former.is_null() {
                     CFRelease(self.former.cast());
                 }
-                (restored, deleted)
+                let list_restored = if self.list_changed {
+                    SecKeychainSetSearchList(self.former_list)
+                } else {
+                    errSecSuccess
+                };
+                if !self.former_list.is_null() {
+                    CFRelease(self.former_list.cast());
+                }
+                (restored, list_restored, deleted)
             };
             if !std::thread::panicking() {
                 assert_eq!(
-                    (restored, deleted),
-                    (errSecSuccess, errSecSuccess),
+                    (restored, list_restored, deleted),
+                    (errSecSuccess, errSecSuccess, errSecSuccess),
                     "无法完整恢复运行器钥匙串状态"
                 );
             }

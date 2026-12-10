@@ -1,0 +1,7 @@
+    Finished `test` profile [unoptimized] target(s) in 0.35s
+     Running unittests src\lib.rs (.local\target\debug\deps\cloudleaf_windows_ime-7523ccf637712800.exe)
+
+thread 'native::session::render_tests::round40_tsf_quarantines_external_edit_and_retires_process_slot' panicked at apps\windows-ime\src\..\..\..\adapters\windows\render_tests.rs:3017:5:
+assertion failed: other.translation_command(Command::Selection, false).is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p cloudleaf-windows-ime --lib`

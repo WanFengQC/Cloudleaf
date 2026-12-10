@@ -358,7 +358,6 @@ static void put_null(void *s, const char *k) { [builder(s) add:NSNull.null key:k
     }
     control.translatesAutoresizingMaskIntoConstraints = NO;
     if (spec.kind != CHECK) [control.widthAnchor constraintGreaterThanOrEqualToConstant:320].active = YES;
-    NSAccessibilitySetMayContainProtectedContent(spec.kind == SECRET, control);
     _field[field] = control;
     if (spec.kind != FILE_PATH) return control;
     NSButton *choose = [NSButton buttonWithTitle:@"选择…" target:self action:@selector(choosePath:)];
