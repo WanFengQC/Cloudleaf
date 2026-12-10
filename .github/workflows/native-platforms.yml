@@ -74,7 +74,8 @@ jobs:
                 target/fcitx5/cloudleaf-clipboard-owner "$protocol"
             done
             check python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-fcitx-replay \
-              target/fcitx5/cloudleaf-clipboard-owner fcitx-host --plugin target/fcitx5/cloudleaf-fcitx5.so
+              target/fcitx5/cloudleaf-clipboard-owner fcitx-host --plugin target/fcitx5/cloudleaf-fcitx5.so \
+              --configuration "$replay/config/cloudleaf/language-resources.json"
             check bash scripts/replay_round42_secret_service.sh cargo test -p cloudleaf-translation-panel --test native_broker \
               --locked --offline settings_saved_key_is_used_by_native_broker -- --exact --nocapture
             cc -std=c11 -Wall -Wextra -Werror adapters/settings-ui/bridge.c adapters/settings-ui/linux.c \

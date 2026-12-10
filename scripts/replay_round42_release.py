@@ -80,7 +80,7 @@ def main():
     cli.add_argument("foreign_archive", type=Path)
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(prefix="cloudleaf-independent-replay-") as directory:
-        root = Path(directory)
+        root = Path(directory).resolve(strict=True)
         new, foreign = root / "new", root / "foreign"
         manifest = archive.unpack(args.platform_archive, new)
         archive.unpack(args.foreign_archive, foreign)

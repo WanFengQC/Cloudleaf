@@ -207,6 +207,8 @@ fn accept_request(listener: &TcpListener, path: &str, key: Option<&str>) -> TcpS
             Err(e) => panic!("未收到授权后的本机请求：{e}"),
         }
     };
+    // BSD 的 accept 可能保留监听套接字的非阻塞状态。
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();

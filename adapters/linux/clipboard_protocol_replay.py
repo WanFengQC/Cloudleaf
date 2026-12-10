@@ -118,9 +118,10 @@ def x11(replay, owner, clean):
                  ["xclip", "-selection", "clipboard", "-out", "-target", "UTF8_STRING"], env, "X11")
 
 
-def fcitx_host(replay, owner, plugin, temporary, clean):
+def fcitx_host(replay, owner, plugin, configuration, temporary, clean):
     cfg, data = temporary / "config", temporary / "data"
-    cfg.mkdir()
+    (cfg / "cloudleaf").mkdir(parents=True)
+    shutil.copy2(configuration, cfg / "cloudleaf/language-resources.json")
     data.mkdir()
     local_plugin = temporary / plugin.name
     shutil.copy2(plugin, local_plugin)
@@ -144,7 +145,7 @@ def fcitx_host(replay, owner, plugin, temporary, clean):
     with x11_session(clean) as (env, _):
         with running([replay, local_plugin, "--clipboard"], env=env,
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-            assert select.select([child.stdout], [], [], 14)[0], "Fcitx5 复制未就绪"
+            assert select.select([child.stdout], [], [], 32)[0], "Fcitx5 复制未就绪"
             assert child.stdout.readline().strip() == b"clipboard-ready"
             command = ["xclip", "-selection", "clipboard", "-out", "-target", "UTF8_STRING"]
             actual = subprocess.run(command, env=env, capture_output=True, check=True, timeout=5).stdout
@@ -188,6 +189,7 @@ def main():
     parser.add_argument("owner", type=Path)
     parser.add_argument("protocol", choices=("fake", "x11", "wayland", "fcitx-host"))
     parser.add_argument("--plugin", type=Path)
+    parser.add_argument("--configuration", type=Path)
     args = parser.parse_args()
     replay, owner = args.replay.resolve(strict=True), args.owner.resolve(strict=True)
     clean = {key: value for key, value in os.environ.items()
@@ -201,10 +203,11 @@ def main():
             x11(replay, owner, clean)
         elif args.protocol == "wayland":
             wayland(replay, owner, temporary, clean)
-        elif args.plugin:
-            fcitx_host(replay, owner, args.plugin.resolve(strict=True), temporary, clean)
+        elif args.plugin and args.configuration:
+            fcitx_host(replay, owner, args.plugin.resolve(strict=True),
+                       args.configuration.resolve(strict=True), temporary, clean)
         else:
-            parser.error("fcitx-host 需要 --plugin")
+            parser.error("fcitx-host 需要 --plugin 和 --configuration")
 
 
 if __name__ == "__main__":

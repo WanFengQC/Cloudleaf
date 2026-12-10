@@ -77,6 +77,9 @@ void verifyClipboard(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry
     fx::InputContextEvent active(&client, fx::EventType::InputContextInputMethodActivated);
     engine.activate(entry, active);
     const auto actions = client.statusArea().actions(fx::StatusGroup::InputMethod);
+    const auto mode = std::find_if(actions.begin(), actions.end(),
+        [](const fx::Action *action) { return action->name() == "cloudleaf.mode"; });
+    require(mode != actions.end(), "missing production resource status");
     const auto tools = std::find_if(actions.begin(), actions.end(),
         [](const fx::Action *action) { return action->name() == "cloudleaf.tools"; });
     require(tools != actions.end() && (*tools)->menu(), "missing clipboard tools");
@@ -98,11 +101,9 @@ void verifyClipboard(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry
     const auto ready = [&] {
         return client.inputPanel().auxDown().toString().find("隔离释义") != std::string::npos;
     };
-    source("original");
-    define->activate(&client);
-    enum Stage { FirstResult, Copied, Stale, SecondResult, Sensitive, Done } stage = FirstResult;
+    enum Stage { ActiveResource, FirstResult, Copied, Stale, SecondResult, Sensitive, Done } stage = ActiveResource;
     using Clock = std::chrono::steady_clock;
-    auto deadline = Clock::now() + std::chrono::seconds(5);
+    auto deadline = Clock::now() + std::chrono::seconds(20);
     std::exception_ptr failure;
     const auto advance = [&](Stage next, std::chrono::milliseconds duration) {
         stage = next;
@@ -114,6 +115,15 @@ void verifyClipboard(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry
             try {
                 const bool expired = Clock::now() >= deadline;
                 switch (stage) {
+                case ActiveResource:
+                    if ((*mode)->longText(&client).find("03891e9e7540") != std::string::npos) {
+                        source("original");
+                        define->activate(&client);
+                        advance(FirstResult, std::chrono::seconds(5));
+                    } else {
+                        require(!expired, "clipboard replay did not load the approved dictionary");
+                    }
+                    break;
                 case FirstResult:
                 case SecondResult:
                     if (ready()) {
@@ -126,7 +136,10 @@ void verifyClipboard(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry
                             advance(Sensitive, std::chrono::milliseconds(550));
                         }
                     } else {
-                        require(!expired, "clipboard fixture result not displayed");
+                        if (expired) {
+                            throw std::runtime_error("clipboard fixture result not displayed: " +
+                                client.inputPanel().auxUp().toString());
+                        }
                     }
                     break;
                 case Copied:

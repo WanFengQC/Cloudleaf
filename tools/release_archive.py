@@ -107,7 +107,8 @@ def unpack(archive, destination):
 
 def pack(platform, components, base, output, version, commit):
     with tempfile.TemporaryDirectory(prefix="cloudleaf-build-package-") as scratch:
-        temp = Path(scratch)
+        # macOS 可能以 /var 软链接返回临时目录。只规范化本进程新建的目录。
+        temp = Path(scratch).resolve(strict=True)
         release = temp / "release"
         manifest = assemble(release, platform, components, base, version, commit)
         archive = temp / "package.zip"
