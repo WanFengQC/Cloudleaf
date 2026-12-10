@@ -140,12 +140,22 @@ fn settings_backend_drives_input_configuration_and_rejects_old_translation_revis
     let first = one.wait(ready);
     let second = two.wait(ready);
     let revision = first["input"]["revision"].as_u64().unwrap();
-    let reply = one.send(json!({
+    let mut preferences = json!({
         "op": "input", "revision": revision, "scheme": "xiaohe", "fuzzy_pairs": ["zh_z"],
         "correction": false, "mixed_input": true, "page_size": 7, "max_candidates": 59,
         "punctuation": "ascii", "candidate_annotations": false, "candidate_definitions": true,
         "candidate_shortcut": "j", "selection_shortcut": ""
-    }));
+    });
+    assert!(one.send(preferences.clone())["fault"].is_null());
+    let invalid = one.wait(|reply| {
+        reply["input_working"] == false
+            && reply["input_notice"]
+                .as_str()
+                .is_some_and(|notice| notice.contains("输入设置无效"))
+    });
+    assert_eq!(invalid["input"]["revision"], revision);
+    preferences["max_candidates"] = json!(49);
+    let reply = one.send(preferences);
     assert!(reply["fault"].is_null());
     one.wait(|reply| reply["input"]["revision"] == revision + 1);
     let stored = InputPreferencesRepository::new(fixture.config.clone())
@@ -153,6 +163,7 @@ fn settings_backend_drives_input_configuration_and_rejects_old_translation_revis
         .unwrap()
         .settings;
     assert_eq!(stored.page_size, 7);
+    assert_eq!(stored.max_candidates, 49);
     assert_eq!(stored.translation_shortcuts.candidate, Some('J'));
     assert!(stored.mixed_input);
     assert!(!stored.candidate_annotations);
@@ -212,8 +223,14 @@ fn settings_backend_manages_real_user_generations_and_preserves_conflicts() {
     let fixture = Fixture::new();
     seed_words(&fixture.user);
     let mut one = fixture.start();
-    let mut two = fixture.start();
     let initial = one.wait(|reply| reply["user"]["generation"] == 1);
+    let lock = Store::open(fixture.user.clone()).unwrap();
+    let mut two = fixture.start();
+    let blocked = two.wait(|reply| reply["user"]["notice"] == "另一实例正在管理用户词库");
+    assert!(blocked["user"]["generation"].is_null());
+    drop(lock);
+    let refresh = two.send(json!({"op": "refresh"}));
+    assert!(refresh["fault"].is_null(), "{refresh}");
     two.wait(|reply| reply["user"]["generation"] == 1);
     let page = one.send(json!({"op": "query", "text": "Yun'Jian", "page": 1}));
     assert_eq!(page["user"]["matches"], 50);
