@@ -1,0 +1,291 @@
+{
+  "round": 42,
+  "baseline": "65bcd0055cb36dc921c1b2806a8553a40ad8d934",
+  "branch": "codex/integration-round21",
+  "status": "source-implemented",
+  "desktop": "not-run/user-paused",
+  "cl010": "closed",
+  "receipt_path": ".local/round42-delivery-receipt.json",
+  "runs": {
+    "round42-windows-lint": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "clippy",
+        "-p",
+        "cloudleaf-native-core",
+        "-p",
+        "cloudleaf-translation-panel",
+        "-p",
+        "cloudleaf-windows-ime",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-09T02:28:24.252983+00:00",
+      "seconds": 5.10899999999674,
+      "returncode": 101,
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-windows-lint/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 1321,
+        "sha256": "e69322331c9a770f1347123b09532898fbeebc88f8eb27dec81f30baa34f6716",
+        "path": "runs/round42-windows-lint/stderr.txt"
+      }
+    },
+    "round42-windows-lint-r2": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:42:13.457988+00:00",
+      "seconds": 31.280999999959022,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-windows-lint-r2/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 1357,
+        "sha256": "8d2ba6fe1fe8597e7181d6e0eae210b29156a55cf23c46bc709802c4b4bef668",
+        "path": "runs/round42-windows-lint-r2/stderr.txt"
+      }
+    },
+    "round42-host-receipt": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "test",
+        "-p",
+        "cloudleaf-native-core",
+        "-p",
+        "cloudleaf-settings",
+        "--locked",
+        "--offline"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-09T02:26:03.554729+00:00",
+      "seconds": 10.187000000034459,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 2370,
+        "sha256": "5a941c0834cc464bee017c2c91e241eb10215b5b22f6e6c6654675728d1722b8",
+        "path": "runs/round42-host-receipt/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 889,
+        "sha256": "773a547987adaf961784d13b9d70be32936b0cecdf6b12ceea7ea92e8f37238c",
+        "path": "runs/round42-host-receipt/stderr.txt"
+      }
+    },
+    "round42-release-unit-r2": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "-X",
+        "utf8",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_release_*.py",
+        "-v"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:44:09.530040+00:00",
+      "seconds": 14.405999999959022,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-release-unit-r2/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 3463,
+        "sha256": "9a9a5b863773ab4c49ccc8e5745e27db79aa3145720f96f04361e948456b6fcc",
+        "path": "runs/round42-release-unit-r2/stderr.txt"
+      }
+    },
+    "round42-fcitx-adapter-syntax": {
+      "command": [
+        "C:\\Users\\EDY\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        ".local/r40_fcitx_strict_syntax.ps1"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:44:07.164142+00:00",
+      "seconds": 12.047000000020489,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 66,
+        "sha256": "f0c774fbc348a9474f1dfc796aaba86db14789b959dc7724db5a1b6d538c90ab",
+        "path": "runs/round42-fcitx-adapter-syntax/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-fcitx-adapter-syntax/stderr.txt"
+      }
+    },
+    "round42-broker-harness-typecheck-fixed": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "clippy",
+        "--manifest-path",
+        ".local/r42-broker-typecheck/Cargo.toml",
+        "--offline",
+        "--locked",
+        "--tests",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:45:17.829063+00:00",
+      "seconds": 2.687000000034459,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-broker-harness-typecheck-fixed/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 348,
+        "sha256": "646941b42445f6dac405dd1cd0ae63e106ff498d1fa13c094d15f3fd59156331",
+        "path": "runs/round42-broker-harness-typecheck-fixed/stderr.txt"
+      }
+    },
+    "round42-keychain-fixture-typecheck-fixed": {
+      "command": [
+        "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+        "clippy",
+        "--manifest-path",
+        ".local/r42-keychain-fixture-typecheck/Cargo.toml",
+        "--offline",
+        "--locked",
+        "--target",
+        "aarch64-apple-darwin",
+        "--tests",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:46:25.431013+00:00",
+      "seconds": 0.640999999945052,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-keychain-fixture-typecheck-fixed/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 225,
+        "sha256": "ca9995bfc2f81ca9fcee08c6cf89d7920f18d90bb1f34741e5b1916214bd6901",
+        "path": "runs/round42-keychain-fixture-typecheck-fixed/stderr.txt"
+      }
+    },
+    "round42-clipboard-local-protocol-ram4": {
+      "command": [
+        "C:\\WINDOWS\\system32\\wsl.EXE",
+        "-d",
+        "docker-desktop",
+        "-u",
+        "root",
+        "--",
+        "sh",
+        "/mnt/host/c/Users/EDY/.codex/worktrees/integration-round21/Cloudleaf/.local/round42-clipboard-apk/local-replay.sh"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:45:39.894329+00:00",
+      "seconds": 14.26500000001397,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 660,
+        "sha256": "52c933d0c1bd675f1b09803eb6bf869c8b2a91e7aa5ec342f8c9cf4fdd0a1d06",
+        "path": "runs/round42-clipboard-local-protocol-ram4/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 2206,
+        "sha256": "a8e555120d0adc2d3b9c65092e4a343a31c3703a7865423dfda58b391290cb60",
+        "path": "runs/round42-clipboard-local-protocol-ram4/stderr.txt"
+      }
+    },
+    "round42-independent-fresh-fetch": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "-X",
+        "utf8",
+        "-m",
+        "tools.data_pipeline",
+        "fetch",
+        "--lock",
+        "data/sources/locks/cccedict-20260604-mirror7019e1c.json",
+        "--output",
+        "C:\\Users\\EDY\\.codex\\worktrees\\integration-round21\\Cloudleaf\\.local\\round42-independent-preflight\\cccedict.zip"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:46:47.495711+00:00",
+      "seconds": 12.281000000075437,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 66,
+        "sha256": "6b94f78cac464e6d5d67a1e2c0813d86a0fb96ca168b239cbcef891683d28eee",
+        "path": "runs/round42-independent-fresh-fetch/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-independent-fresh-fetch/stderr.txt"
+      }
+    },
+    "round42-independent-fresh-runtime": {
+      "command": [
+        "C:\\Users\\EDY\\AppData\\Local\\Programs\\Python\\Python312\\python.EXE",
+        "-X",
+        "utf8",
+        "-m",
+        "tools.data_pipeline",
+        "build",
+        "--lock",
+        "data/sources/locks/cccedict-20260604-mirror7019e1c.json",
+        "--source",
+        "C:\\Users\\EDY\\.codex\\worktrees\\integration-round21\\Cloudleaf\\.local\\round42-independent-preflight\\cccedict.zip",
+        "--license",
+        "data/licenses/CC-BY-SA-4.0.txt",
+        "--output",
+        "C:\\Users\\EDY\\.codex\\worktrees\\integration-round21\\Cloudleaf\\.local\\round42-independent-preflight\\base"
+      ],
+      "head": "2766a265b3f248af03d4c0a262c05e0ddd1420b4",
+      "at_utc": "2026-12-10T02:47:20.997291+00:00",
+      "seconds": 31.82799999997951,
+      "returncode": 0,
+      "stdout": {
+        "bytes": 109,
+        "sha256": "b3475a1d9cccefb95d610f5bd35c7e6ca8ae1d205c5138449ae57d73761659c3",
+        "path": "runs/round42-independent-fresh-runtime/stdout.txt"
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "path": "runs/round42-independent-fresh-runtime/stderr.txt"
+      }
+    }
+  }
+}

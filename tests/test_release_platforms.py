@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
 import shutil
+import stat
 import struct
 import tempfile
 import unittest
+from zipfile import ZipFile, ZipInfo
 
-from tools import release_stage
+from tools import release_archive, release_stage
 from tools.data_pipeline.pipeline import rollback
 
 
@@ -88,6 +90,37 @@ class PlatformReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "架构"):
             release_stage.seal(linux, "r41.1", COMMIT, platform="linux-fcitx5")
         self.assertFalse((linux / release_stage.MANIFEST).exists())
+
+    def test_independent_platform_manifest_rejects_missing_components_and_dictionary(self):
+        linux = self.payload("linux-product", "linux-fcitx5")
+        binary = (linux / LINUX_BINARY).read_bytes()
+        for source in (ROOT / "config/offline-models").glob("*-lock.json"):
+            target = linux / "resources/config/offline-models" / source.name
+            target.parent.mkdir(exist_ok=True)
+            shutil.copyfile(source, target)
+        for name in ("cloudleaf-translation-worker", "cloudleaf-translation-panel"):
+            (linux / "bin" / name).write_bytes(binary)
+        with self.assertRaisesRegex(ValueError, "cloudleaf-settings-ui"):
+            release_stage.seal(linux, "r42.1", COMMIT, platform="linux-fcitx5", product=True)
+        for name in ("cloudleaf-settings-ui", "cloudleaf-clipboard-owner"):
+            (linux / "bin" / name).write_bytes(binary)
+        for name in ("COPYRIGHT-Wayland-Protocols", "COPYRIGHT-Wlr-Protocols"):
+            (linux / "licenses" / name).write_text("SDK 许可夹具", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "基础词库"):
+            release_stage.seal(linux, "r42.1", COMMIT, platform="linux-fcitx5", product=True)
+        self.assertFalse((linux / release_stage.MANIFEST).exists())
+
+    def test_independent_archive_rejects_unsafe_members_before_extracting_any_file(self):
+        archive = self.parent / "unsafe.zip"
+        with ZipFile(archive, "w") as zip:
+            for name in ("bin/normal", "resources/../bin/not-regular"):
+                member = ZipInfo(name)
+                member.external_attr = (stat.S_IFREG | 0o755) << 16
+                zip.writestr(member, b"bytes")
+        output = self.parent / "extracted"
+        with self.assertRaisesRegex(ValueError, "路径"):
+            release_archive.unpack(archive, output)
+        self.assertFalse(output.exists())
 
     def test_linux_translation_components_require_the_matching_pair(self):
         linux = self.payload("linux", "linux-fcitx5")

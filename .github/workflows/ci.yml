@@ -62,11 +62,30 @@ jobs:
         run: python scripts/evaluate_algorithms.py --output-dir .local/algorithm-v1
       - name: Build input and offline model research tools
         run: cargo build -p cloudleaf-input -p cloudleaf-search -p cloudleaf-offline -p cloudleaf-translation --examples --release --locked --offline
+      - name: Build independent Windows rehearsal archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lock = 'data/sources/locks/cccedict-20260604-mirror7019e1c.json'
+          python -m tools.data_pipeline fetch --lock $lock --output "$env:RUNNER_TEMP/cloudleaf-cedict.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m tools.data_pipeline build --lock $lock --source "$env:RUNNER_TEMP/cloudleaf-cedict.zip" --license data/licenses/CC-BY-SA-4.0.txt --output "$env:RUNNER_TEMP/cloudleaf-cedict"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m tools.data_pipeline verify "$env:RUNNER_TEMP/cloudleaf-cedict"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m tools.release_archive pack windows-tsf target/release "$env:RUNNER_TEMP/cloudleaf-cedict" platform-archive "r42.$env:GITHUB_RUN_NUMBER" $env:GITHUB_SHA
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: cloudleaf-platform-windows-tsf
+          path: platform-archive
+          if-no-files-found: error
       - name: Upload Windows input and translation integration tools
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round41-windows
+          name: integration-round42-windows
           path: |
             target/release/cloudleaf-cli.exe
             target/release/cloudleaf-ime.exe
@@ -149,7 +168,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round41-linux
+          name: integration-round42-linux
           path: |
             target/release/cloudleaf-cli
             target/release/cloudleaf-bridge-headless

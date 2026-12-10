@@ -9,5 +9,7 @@ pub mod platform;
 pub mod resources;
 pub mod settings;
 mod setup;
+#[cfg(unix)]
+pub mod unix_settings;
 #[cfg(windows)]
 pub mod windows_ui;

@@ -1,16 +1,14 @@
 //! 使用现有面板控制器执行生产原生宿主的单任务。此入口仅在私有继承管道上运行。
-#[cfg(unix)]
-use crate::platform::UnavailableCredentialStore;
-#[cfg(windows)]
-use crate::platform::WindowsCredentialStore;
 use crate::{
     controller::{PanelController, ViewStatus},
+    platform::PlatformCredentialStore,
     settings::{DirectionChoice, ProviderChoice, SettingsRepository},
 };
-use cloudleaf_translation::{TranslationContext, TranslationKind};
+use cloudleaf_translation::{TranslationContext, TranslationKind, endpoint_origin};
 use cloudleaf_translation_ipc::{
-    Direction, NATIVE_PANEL_PROTOCOL, NativePanelCommand, NativePanelReply, NativePanelResult,
-    NativePanelSnapshot, RequestKey, read_frame, validate_native_begin, write_frame,
+    Direction, NATIVE_PANEL_PROTOCOL, NativePanelCommand, NativePanelConsent, NativePanelReply,
+    NativePanelResult, NativePanelSnapshot, RequestKey, read_frame, validate_native_begin,
+    write_frame,
 };
 use std::{
     io,
@@ -50,14 +48,11 @@ pub fn run() -> i32 {
     let repository = SettingsRepository::new(directory.clone());
     let mut output = io::stdout().lock();
     #[cfg(unix)]
-    let initial = match repository.load_primary() {
+    let initial = match repository.load_native_primary() {
         Ok(settings) if settings.provider == ProviderChoice::OfflineModel => settings,
+        Ok(settings) if settings.provider.uses_network() && settings.network_enabled => settings,
         Ok(settings) if settings.provider.uses_network() => {
-            return refuse_unix(
-                &mut output,
-                request,
-                "当前原生平台只启用离线翻译，原文未发送",
-            );
+            return refuse_unix(&mut output, request, "网络翻译尚未启用，原文未发送");
         }
         Ok(_) => {
             return refuse_unix(
@@ -73,19 +68,11 @@ pub fn run() -> i32 {
     let Ok(exe) = std::env::current_exe() else {
         return 2;
     };
-    #[cfg(windows)]
-    let panel = PanelController::for_native_host(
-        directory,
-        Arc::new(WindowsCredentialStore::default()),
-        exe,
-    );
+    let store = Arc::new(PlatformCredentialStore::default());
+    #[cfg(not(unix))]
+    let panel = PanelController::for_native_host(directory, store, exe);
     #[cfg(unix)]
-    let panel = PanelController::for_offline_native_host(
-        directory,
-        Arc::new(UnavailableCredentialStore),
-        exe,
-        initial,
-    );
+    let panel = PanelController::for_configured_native_host(directory, store, exe, initial);
     let Ok(mut panel) = panel else {
         return 2;
     };
@@ -109,13 +96,17 @@ pub fn run() -> i32 {
             Ok(NativePanelCommand::Authorize {
                 protocol,
                 request: supplied,
-            }) if protocol == NATIVE_PANEL_PROTOCOL
-                && supplied == request
-                && !started
-                && last.consent.is_some() =>
-            {
-                allow = true;
-                check_config = true;
+                config_revision,
+            }) if protocol == NATIVE_PANEL_PROTOCOL && supplied == request => {
+                if !started
+                    && last
+                        .consent
+                        .as_ref()
+                        .is_some_and(|c| c.config_revision == config_revision)
+                {
+                    allow = true;
+                    check_config = true;
+                }
             }
             Ok(NativePanelCommand::CheckWrite {
                 protocol,
@@ -148,11 +139,17 @@ pub fn run() -> i32 {
             && (check_config || Instant::now() >= next_config)
         {
             next_config = Instant::now() + Duration::from_millis(250);
-            if !repository.load_primary().is_ok_and(|current| {
-                let mut settings = panel.settings.clone();
-                settings.network_enabled = false;
-                current == settings
-            }) {
+            #[cfg(unix)]
+            let unchanged = repository
+                .load_native_primary()
+                .is_ok_and(|current| current == panel.settings);
+            #[cfg(not(unix))]
+            let unchanged = repository.load_primary().is_ok_and(|current| {
+                let mut active = panel.settings.clone();
+                active.network_enabled = false;
+                current == active
+            });
+            if !unchanged {
                 let _ = publish(
                     &mut output,
                     request,
@@ -186,7 +183,14 @@ pub fn run() -> i32 {
                         snapshot.terminal = true;
                     }
                 } else {
-                    snapshot.consent = Some(panel.settings.endpoint.clone());
+                    let Ok(origin) = endpoint_origin(&panel.settings.endpoint) else {
+                        return 2;
+                    };
+                    snapshot.consent = Some(NativePanelConsent {
+                        origin,
+                        config_revision: panel.settings.revision,
+                        requires_key: panel.settings.provider == ProviderChoice::Online,
+                    });
                     snapshot.message = "等待本次发送授权；原文尚未发送".into();
                 }
             }

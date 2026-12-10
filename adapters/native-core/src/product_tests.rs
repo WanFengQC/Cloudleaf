@@ -2,7 +2,8 @@ use super::*;
 use crate::{product::*, transaction::*};
 use cloudleaf_settings::{
     DictionaryArtifact, InputPreferences, InputPreferencesRepository, InputScheme,
-    LanguageResourceRepository, ResourceAction, ResourceSlot,
+    LanguageResourceRepository, ResourceAction, ResourceSlot, RuntimeSettingsStatus,
+    read_runtime_receipts,
 };
 use cloudleaf_user::Store;
 use std::{
@@ -182,6 +183,47 @@ fn shared_runtime_applies_settings_and_manual_users_only_at_safe_points() {
         assert_eq!(cloudleaf_session_key(active.0, 4, 0), 1);
     }
     active.poll_until(|| unsafe { (*active.0).frame.page_size == expected.page_size });
+}
+
+#[test]
+fn native_settings_receipt_tracks_actual_application_and_retires_on_exit() {
+    let paths = Paths::new();
+    let directory = paths.0.join("settings");
+    let runtime = paths.open();
+    let session = Context::open(runtime, 86);
+    unsafe { cloudleaf_runtime_free(runtime) };
+    session.input("ni");
+    let desired = InputPreferencesRepository::new(directory.clone())
+        .save(&InputPreferences {
+            page_size: 3,
+            ..Default::default()
+        })
+        .unwrap();
+    session.poll_until(|| {
+        read_runtime_receipts(&directory)
+            .unwrap()
+            .iter()
+            .any(|receipt| {
+                receipt.pending_revision == Some(desired.revision)
+                    && receipt.active.page_size == 5
+                    && receipt.status == RuntimeSettingsStatus::Deferred
+                    && receipt.process_id == std::process::id()
+            })
+    });
+    assert_eq!(unsafe { cloudleaf_session_key(session.0, 4, 0) }, 1);
+    session.poll_until(|| {
+        read_runtime_receipts(&directory)
+            .unwrap()
+            .iter()
+            .any(|receipt| {
+                receipt.active == desired
+                    && receipt.pending_revision.is_none()
+                    && receipt.status == RuntimeSettingsStatus::Applied
+                    && receipt.dictionary_version.is_some()
+            })
+    });
+    drop(session);
+    assert!(read_runtime_receipts(&directory).unwrap().is_empty());
 }
 
 #[test]

@@ -170,6 +170,8 @@ pub enum TranslationError {
     OnlineNotAuthorized,
     MissingSecret,
     SecretStoreUnavailable,
+    SecretStoreAccessDenied,
+    SecretStoreLocked,
     AuthenticationFailed,
     RateLimited { retry_after_seconds: Option<u64> },
     NetworkUnavailable,

@@ -300,7 +300,7 @@ impl Host {
                 active.capture.original.clone(),
                 active.notice.map_or(snapshot.message, str::to_owned),
                 snapshot.ready.map(|result| result.text).unwrap_or_default(),
-                snapshot.consent,
+                snapshot.consent.map(|consent| consent.origin),
                 can_review && ack,
                 confirm,
                 active.show,

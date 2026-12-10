@@ -130,6 +130,7 @@ pub enum SettingsError {
     InvalidConfig,
     UnsupportedVersion,
     TooLarge,
+    StaleRevision,
     Io,
 }
 impl fmt::Display for SettingsError {
@@ -139,6 +140,7 @@ impl fmt::Display for SettingsError {
             Self::InvalidConfig => "设置字段不符合约定",
             Self::UnsupportedVersion => "设置版本不受支持",
             Self::TooLarge => "设置文件超过32KiB限制",
+            Self::StaleRevision => "翻译设置已由其他窗口更新，请重新打开设置中心",
             Self::Io => "无法读写设置文件",
         })
     }
@@ -290,14 +292,36 @@ impl SettingsRepository {
     }
 
     #[cfg(any(windows, unix))]
-    pub(crate) fn load_primary(&self) -> Result<Settings, SettingsError> {
+    fn primary(&self) -> Result<(Settings, bool), SettingsError> {
         let bytes = read_bounded(&self.directory.join("settings.json"), MAX_SETTINGS_BYTES)
             .map_err(|_| SettingsError::Io)?;
-        let (settings, migrated) = parse(&bytes)?;
+        parse(&bytes)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn load_primary(&self) -> Result<Settings, SettingsError> {
+        let (settings, migrated) = self.primary()?;
         Ok(prepare_loaded(settings, migrated, None).settings)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn load_native_primary(&self) -> Result<Settings, SettingsError> {
+        self.primary().map(|(settings, _)| settings)
+    }
+
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        self.save_locked(settings, None)
+    }
+
+    pub(crate) fn save_from_panel(&self, settings: &Settings) -> Result<(), SettingsError> {
+        let expected = settings
+            .revision
+            .checked_sub(1)
+            .ok_or(SettingsError::StaleRevision)?;
+        self.save_locked(settings, Some(expected))
+    }
+
+    fn save_locked(&self, settings: &Settings, expected: Option<u64>) -> Result<(), SettingsError> {
         settings.validate()?;
         let mut bytes =
             serde_json::to_vec_pretty(settings).map_err(|_| SettingsError::InvalidData)?;
@@ -306,6 +330,19 @@ impl SettingsRepository {
             return Err(SettingsError::TooLarge);
         }
         fs::create_dir_all(&self.directory).map_err(|_| SettingsError::Io)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.directory.join("translation-settings.lock"))
+            .map_err(|_| SettingsError::Io)?;
+        lock.lock().map_err(|_| SettingsError::Io)?;
+        if let Some(expected) = expected
+            && self.load()?.settings.revision != expected
+        {
+            return Err(SettingsError::StaleRevision);
+        }
         let main = self.directory.join("settings.json");
         match read_bounded(&main, MAX_SETTINGS_BYTES) {
             Ok(previous) => match parse(&previous) {

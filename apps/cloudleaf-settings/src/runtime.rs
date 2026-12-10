@@ -74,7 +74,39 @@ pub struct RuntimeSettingsReceipt {
     pub pending_revision: Option<u64>,
     pub status: RuntimeSettingsStatus,
     pub reason: Option<RuntimeSettingsReason>,
-    updated_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl RuntimeSettingsReceipt {
+    /// 仅供宿主的后台线程写入。
+    pub fn publish(&mut self, directory: &Path) -> io::Result<()> {
+        let path = receipt_path(directory, &self.host_id)?;
+        self.updated_at_ms = now_ms();
+        let bytes = serde_json::to_vec(self)?;
+        fs::create_dir_all(directory.join(RECEIPTS))?;
+        write_atomic(&path, &bytes)
+    }
+
+    pub fn remove(directory: &Path, host_id: &str) {
+        if let Ok(path) = receipt_path(directory, host_id) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn receipt_path(directory: &Path, host_id: &str) -> io::Result<PathBuf> {
+    if host_id.is_empty()
+        || host_id.len() > 96
+        || !host_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "宿主回执身份无效",
+        ));
+    }
+    Ok(directory.join(RECEIPTS).join(format!("{host_id}.json")))
 }
 
 #[derive(Default)]
@@ -117,17 +149,7 @@ impl RuntimeSettingsWatch {
         host_id: String,
         owner_exited: Option<OwnerExited>,
     ) -> io::Result<Self> {
-        if host_id.is_empty()
-            || host_id.len() > 96
-            || !host_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "宿主回执身份无效",
-            ));
-        }
+        receipt_path(&directory, &host_id)?;
         let mailboxes = Arc::new(Mailboxes::default());
         let state = Arc::clone(&mailboxes);
         let worker_host = host_id.clone();
@@ -218,12 +240,11 @@ fn watch(
     let stopped = || {
         mailboxes.stop.load(Ordering::Acquire) || owner_exited.as_ref().is_some_and(|check| check())
     };
-    let path = directory.join(RECEIPTS).join(format!("{host_id}.json"));
     #[cfg(windows)]
     let definition_source = directory.join("candidate-definitions.json");
     #[cfg(windows)]
     let mut last_definition_source = None;
-    let repository = InputPreferencesRepository::new(directory);
+    let repository = InputPreferencesRepository::new(directory.clone());
     let mut last_seen = None;
     let mut receipt = None::<RuntimeSettingsReceipt>;
     let mut last_written = None::<Instant>;
@@ -259,19 +280,13 @@ fn watch(
         if let Some(current) = receipt.as_mut()
             && (updated
                 || !owner_driven && last_written.is_none_or(|last| last.elapsed() >= HEARTBEAT))
+            && current.publish(&directory).is_ok()
         {
-            current.updated_at_ms = now_ms();
-            if let Ok(bytes) = serde_json::to_vec(current)
-                && fs::create_dir_all(path.parent().expect("回执必须有父目录"))
-                    .and_then(|()| write_atomic(&path, &bytes))
-                    .is_ok()
-            {
-                last_written = Some(Instant::now());
-            }
+            last_written = Some(Instant::now());
         }
         thread::park_timeout(POLL_INTERVAL);
     }
-    let _ = fs::remove_file(path);
+    RuntimeSettingsReceipt::remove(&directory, host_id);
 }
 
 /// 只返回仍在发送心跳的宿主，忽略崩溃留下或正在清理的旧回执。

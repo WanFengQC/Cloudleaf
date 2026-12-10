@@ -3,7 +3,7 @@ use crate::{Direction, IpcError, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, RequestKey, 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const NATIVE_PANEL_PROTOCOL: u32 = 1;
+pub const NATIVE_PANEL_PROTOCOL: u32 = 2;
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
@@ -18,6 +18,7 @@ pub enum NativePanelCommand {
     Authorize {
         protocol: u32,
         request: RequestKey,
+        config_revision: u64,
     },
     CheckWrite {
         protocol: u32,
@@ -42,11 +43,19 @@ pub struct NativePanelResult {
     pub text: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativePanelConsent {
+    pub origin: String,
+    pub config_revision: u64,
+    pub requires_key: bool,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativePanelSnapshot {
     pub message: String,
-    pub consent: Option<String>,
+    pub consent: Option<NativePanelConsent>,
     pub ready: Option<NativePanelResult>,
     pub needs_review: bool,
     pub confirmation: Option<u64>,
@@ -84,8 +93,11 @@ impl NativePanelReply {
         if self.protocol != NATIVE_PANEL_PROTOCOL
             || self.request != key
             || state.message.len() > 2_048
-            || state.consent.as_ref().is_some_and(|url| {
-                url.is_empty() || url.len() > 2_048 || state.terminal || state.ready.is_some()
+            || state.consent.as_ref().is_some_and(|consent| {
+                !valid_display_origin(&consent.origin)
+                    || consent.config_revision == 0
+                    || state.terminal
+                    || state.ready.is_some()
             })
         {
             return Err(IpcError::InvalidResponse);
@@ -111,4 +123,17 @@ impl NativePanelReply {
         }
         Ok(())
     }
+}
+
+fn valid_display_origin(origin: &str) -> bool {
+    origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .is_some_and(|host| {
+            !host.is_empty()
+                && host.len() <= 300
+                && host.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':')
+                })
+        })
 }

@@ -13,3 +13,5 @@
 共享类型不含HWND/COM指针，不读文件或网络。平台线程、edit session、原生键序号、事件队列及安装属于A。B的新候选图/模型和C的数据格式不改变此契约；CL-010前的引擎接入另经review。
 
 Round 41 扩展 Linux/macOS 的原生 C ABI。生产会话采用后台读取的共享 Rust 设置、词库与用户层。提交资格单次消费，按文档、焦点、输入帧及资源绑定。Fcitx5 和 InputMethodKit 的框架调用仍按 Unknown 保全，未交付才可显式恢复原文。ABI 版本、文本所有权、回退与验证见 [Round 41 设计](reports/round-41/design.md)。
+
+Round 42 在 ABI 2 保留结构布局，增加 Unix 授权能力位、显式等待授权状态和受控操作。授权状态的 provider 视图仅携带脱敏服务来源。请求、原文、配置及会话代次必须仍有效。盘上的翻译网络开关和每个原生任务的一次性同意分别生效。内部私有 Broker 协议升为 2，平台二进制和 Broker 须匹配。[Round 42 设计](reports/round-42/design.md)

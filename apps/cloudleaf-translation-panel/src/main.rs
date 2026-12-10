@@ -65,6 +65,9 @@ fn main() -> std::process::ExitCode {
         Some("--native-broker") if args.next().is_none() => {
             std::process::exit(native_translation_broker::run());
         }
+        Some("--native-settings") if args.next().is_none() => {
+            std::process::exit(cloudleaf_translation_panel::unix_settings::run());
+        }
         Some(command @ ("--native-definition" | "--native-english-definition")) => {
             let Some(directory) = args
                 .next()

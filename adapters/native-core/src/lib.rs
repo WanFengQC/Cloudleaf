@@ -322,7 +322,7 @@ pub extern "C" fn cloudleaf_native_abi_version() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cloudleaf_native_capabilities() -> u64 {
-    0b111
+    0b111 | if cfg!(unix) { 8 } else { 0 }
 }
 
 /// # Safety

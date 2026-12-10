@@ -43,6 +43,7 @@ enum {
     CLOUDLEAF_CAP_PRODUCT_RESOURCES = 1,
     CLOUDLEAF_CAP_COMMIT_TRANSACTION = 2,
     CLOUDLEAF_CAP_INPUT_PREFERENCES = 4,
+    CLOUDLEAF_CAP_TASK_CONSENT = 8,
 };
 
 enum {
@@ -144,12 +145,21 @@ enum {
     CLOUDLEAF_TASK_FAILED,
     CLOUDLEAF_TASK_CHECKING,
     CLOUDLEAF_TASK_PERMITTED,
+    CLOUDLEAF_TASK_CONSENT,
+};
+enum {
+    CLOUDLEAF_TASK_REVIEW_REQUIRED = 1,
+    CLOUDLEAF_TASK_CONSENT_REQUIRES_KEY = 2,
 };
 /* 辅助程序必须是固定部署位置。所有返回数据在调用系统框架前复制。 */
 uint64_t cloudleaf_session_start_task(CloudleafSession *session, uint32_t kind,
                                      CloudleafText helper_executable, CloudleafText selected_text);
 CloudleafTask cloudleaf_session_task(CloudleafSession *session);
 void cloudleaf_session_cancel_task(CloudleafSession *session);
+/* 等待授权时 provider 为脱敏来源；选区翻译必须传入复核后的原文。 */
+uint32_t cloudleaf_session_authorize_task(CloudleafSession *session, uint64_t id, CloudleafText selection);
+/* 识别活动设置的 ASCII 字母。只在原生平台复核 Ctrl+Alt+Shift 后调用。 */
+uint32_t cloudleaf_session_translation_shortcut(const CloudleafSession *session, uint32_t scalar);
 /* 首次发出后台配置复核，收到凭据后，再令同一事务准备原生提交。 */
 uint32_t cloudleaf_session_confirm_task(CloudleafSession *session, uint64_t id, uint32_t risk_ack);
 #endif

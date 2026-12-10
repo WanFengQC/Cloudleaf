@@ -86,7 +86,9 @@ impl SetupHandle {
                 while let Ok(command) = commands.recv() {
                     let event = match command {
                         SetupCommand::Load(dictionary, initial) => {
-                            // 离线原生入口只使用已核验的主配置，不能异步改用备用提供者。
+                            // Unix 原生入口传入已核验的主配置及其明确保存的网络开关。
+                            let use_tsf_network_policy =
+                                initial.is_none() && worker_neighbor.is_some();
                             let (mut settings, notice) = initial.map_or_else(
                                 || match repository.load() {
                                     Ok(value) => (value.settings, value.notice.unwrap_or_default()),
@@ -101,7 +103,7 @@ impl SetupHandle {
                                 settings.dictionary_path = dictionary;
                             }
                             // 生产 TSF 只创建待授权的传输。控制器的每任务授权仍是发起请求的前置。
-                            if worker_neighbor.is_some() && settings.provider.uses_network() {
+                            if use_tsf_network_policy && settings.provider.uses_network() {
                                 settings.network_enabled = true;
                             }
                             SetupEvent::Prepared(Box::new(prepare(
@@ -118,7 +120,7 @@ impl SetupHandle {
                                 "设置已应用".into(),
                                 worker_neighbor.as_deref(),
                             );
-                            match repository.save(&prepared.settings) {
+                            match repository.save_from_panel(&prepared.settings) {
                                 Ok(()) => SetupEvent::Saved(Box::new(prepared)),
                                 Err(error) => SetupEvent::SaveRejected(format!(
                                     "设置保存失败，保留当前提供者：{error}"

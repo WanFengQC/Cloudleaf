@@ -2,12 +2,23 @@ use cloudleaf_translation::{Secret, SecretStore, TranslationError};
 use std::fmt;
 
 const PRODUCTION_NAMESPACE: &str = "Cloudleaf/TranslationPanel";
+const MAX_KEY_BYTES: usize = 2560;
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+#[path = "platform/linux_keyring.rs"]
+mod unix_keyring;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+#[path = "platform/macos_keychain.rs"]
+mod unix_keyring;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformError {
     Unsupported,
     AccessDenied,
     NotFound,
+    Locked,
     InvalidData,
     TooLong,
     Unavailable,
@@ -21,6 +32,7 @@ impl fmt::Display for PlatformError {
             Self::Unsupported => "当前平台不支持此系统功能",
             Self::AccessDenied => "系统拒绝访问",
             Self::NotFound => "尚未保存密钥",
+            Self::Locked => "系统密钥存储需要解锁",
             Self::InvalidData => "系统数据或引用无效",
             Self::TooLong => "内容超过系统存储限制",
             Self::Unavailable => "系统功能当前不可用",
@@ -32,13 +44,41 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialStatus {
+    Saved,
+    Missing,
+    Unavailable,
+    AccessDenied,
+    Locked,
+}
+
 pub trait CredentialStore: SecretStore {
     fn set(&self, reference: &str, secret: Secret) -> Result<(), PlatformError>;
     fn delete(&self, reference: &str) -> Result<bool, PlatformError>;
+    fn status(&self, reference: &str) -> CredentialStatus {
+        match self.get(reference) {
+            Ok(_) => CredentialStatus::Saved,
+            Err(TranslationError::MissingSecret) => CredentialStatus::Missing,
+            Err(TranslationError::SecretStoreAccessDenied) => CredentialStatus::AccessDenied,
+            Err(TranslationError::SecretStoreLocked) => CredentialStatus::Locked,
+            Err(_) => CredentialStatus::Unavailable,
+        }
+    }
 }
 
+#[cfg(windows)]
+pub type PlatformCredentialStore = WindowsCredentialStore;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub type PlatformCredentialStore = UnixCredentialStore;
+
+#[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
+pub type PlatformCredentialStore = UnavailableCredentialStore;
+
 #[cfg(unix)]
-pub(crate) struct UnavailableCredentialStore;
+#[derive(Default)]
+pub struct UnavailableCredentialStore;
 
 #[cfg(unix)]
 impl SecretStore for UnavailableCredentialStore {
@@ -58,24 +98,129 @@ impl CredentialStore for UnavailableCredentialStore {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct UnixCredentialStore {
+    namespace: String,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl UnixCredentialStore {
+    pub fn new(namespace: &str) -> Result<Self, PlatformError> {
+        check_namespace(namespace)?;
+        Ok(Self {
+            namespace: namespace.to_owned(),
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Default for UnixCredentialStore {
+    fn default() -> Self {
+        Self {
+            namespace: PRODUCTION_NAMESPACE.to_owned(),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl fmt::Debug for UnixCredentialStore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UnixCredentialStore([REDACTED])")
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl SecretStore for UnixCredentialStore {
+    fn get(&self, reference: &str) -> Result<Secret, TranslationError> {
+        check_reference(reference)
+            .and_then(|()| unix_keyring::read(&self.namespace, reference))
+            .map_err(secret_error)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl CredentialStore for UnixCredentialStore {
+    fn set(&self, reference: &str, secret: Secret) -> Result<(), PlatformError> {
+        check_reference(reference)?;
+        if secret.expose().len() > MAX_KEY_BYTES {
+            return Err(PlatformError::TooLong);
+        }
+        unix_keyring::write(&self.namespace, reference, &secret)
+    }
+
+    fn delete(&self, reference: &str) -> Result<bool, PlatformError> {
+        check_reference(reference)?;
+        unix_keyring::delete(&self.namespace, reference)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn status(&self, reference: &str) -> CredentialStatus {
+        match check_reference(reference)
+            .and_then(|()| unix_keyring::exists(&self.namespace, reference))
+        {
+            Ok(true) => CredentialStatus::Saved,
+            Ok(false) => CredentialStatus::Missing,
+            Err(PlatformError::AccessDenied) => CredentialStatus::AccessDenied,
+            Err(PlatformError::Locked) => CredentialStatus::Locked,
+            Err(_) => CredentialStatus::Unavailable,
+        }
+    }
+}
+
+fn secret_error(error: PlatformError) -> TranslationError {
+    match error {
+        PlatformError::NotFound => TranslationError::MissingSecret,
+        PlatformError::Locked => TranslationError::SecretStoreLocked,
+        PlatformError::AccessDenied => TranslationError::SecretStoreAccessDenied,
+        PlatformError::InvalidData => TranslationError::InvalidConfig,
+        _ => TranslationError::SecretStoreUnavailable,
+    }
+}
+
+fn check_namespace(namespace: &str) -> Result<(), PlatformError> {
+    let test_suffix = namespace.strip_prefix("Cloudleaf/TranslationPanel.Test.");
+    if namespace != PRODUCTION_NAMESPACE
+        && !test_suffix.is_some_and(|suffix| {
+            !suffix.is_empty()
+                && suffix.len() <= 128
+                && suffix
+                    .bytes()
+                    .all(|value| value.is_ascii_alphanumeric() || b"-_.".contains(&value))
+        })
+    {
+        return Err(PlatformError::InvalidData);
+    }
+    Ok(())
+}
+
+fn check_reference(reference: &str) -> Result<(), PlatformError> {
+    if reference.is_empty()
+        || reference.len() > 128
+        || !reference
+            .bytes()
+            .all(|value| value.is_ascii_alphanumeric() || b"-_.:".contains(&value))
+    {
+        return Err(PlatformError::InvalidData);
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn secret_from_bytes(bytes: &[u8]) -> Result<Secret, PlatformError> {
+    if bytes.is_empty() || bytes.len() > MAX_KEY_BYTES {
+        return Err(PlatformError::InvalidData);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| PlatformError::InvalidData)?;
+    Secret::new(text.to_owned()).map_err(|_| PlatformError::InvalidData)
+}
+
 pub struct WindowsCredentialStore {
     namespace: String,
 }
 
 impl WindowsCredentialStore {
     pub fn new(namespace: &str) -> Result<Self, PlatformError> {
-        let test_suffix = namespace.strip_prefix("Cloudleaf/TranslationPanel.Test.");
-        if namespace != PRODUCTION_NAMESPACE
-            && !test_suffix.is_some_and(|suffix| {
-                !suffix.is_empty()
-                    && suffix.len() <= 128
-                    && suffix
-                        .bytes()
-                        .all(|value| value.is_ascii_alphanumeric() || b"-_.".contains(&value))
-            })
-        {
-            return Err(PlatformError::InvalidData);
-        }
+        check_namespace(namespace)?;
         Ok(Self {
             namespace: namespace.to_owned(),
         })
@@ -83,7 +228,7 @@ impl WindowsCredentialStore {
 
     pub fn set(&self, reference: &str, secret: Secret) -> Result<(), PlatformError> {
         let target = self.target(reference)?;
-        if secret.expose().len() > 2560 {
+        if secret.expose().len() > MAX_KEY_BYTES {
             return Err(PlatformError::TooLong);
         }
         system::write(&target, secret)
@@ -98,14 +243,7 @@ impl WindowsCredentialStore {
     }
 
     fn target(&self, reference: &str) -> Result<Vec<u16>, PlatformError> {
-        if reference.is_empty()
-            || reference.len() > 128
-            || !reference
-                .bytes()
-                .all(|value| value.is_ascii_alphanumeric() || b"-_.:".contains(&value))
-        {
-            return Err(PlatformError::InvalidData);
-        }
+        check_reference(reference)?;
         Ok(format!("{}/{}", self.namespace, reference)
             .encode_utf16()
             .chain(Some(0))
@@ -138,10 +276,7 @@ impl CredentialStore for WindowsCredentialStore {
 
 impl SecretStore for WindowsCredentialStore {
     fn get(&self, reference: &str) -> Result<Secret, TranslationError> {
-        self.read(reference).map_err(|error| match error {
-            PlatformError::NotFound => TranslationError::MissingSecret,
-            _ => TranslationError::SecretStoreUnavailable,
-        })
+        self.read(reference).map_err(secret_error)
     }
 }
 

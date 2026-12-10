@@ -7,6 +7,7 @@
 #include <fcitx/instance.h>
 #include <fcitx/menu.h>
 #include <fcitx/statusarea.h>
+#include <fcitx/surroundingtext.h>
 
 #include <dlfcn.h>
 
@@ -67,6 +68,73 @@ void nihao(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry, R
     for (const auto sym : { FcitxKey_n, FcitxKey_i, FcitxKey_h, FcitxKey_a, FcitxKey_o }) {
         require(key(engine, entry, client, sym), "pinyin key was not handled");
     }
+}
+
+bool waitFor(fx::Instance &instance, std::chrono::milliseconds timeout, const std::function<bool()> &condition) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    auto timer = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, fx::now(CLOCK_MONOTONIC) + 10000, 0,
+        [&](fx::EventSourceTime *source, uint64_t) {
+            if (condition() || std::chrono::steady_clock::now() >= deadline) {
+                instance.eventLoop().exit();
+            } else {
+                source->setNextInterval(20000);
+                source->setOneShot();
+            }
+            return true;
+        });
+    instance.eventLoop().exec();
+    return condition();
+}
+
+void verifyClipboard(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry,
+                     ReplayContext &client, fx::Instance &instance) {
+    client.setCapabilityFlags(fx::CapabilityFlag::Preedit | fx::CapabilityFlag::SurroundingText);
+    client.focusIn();
+    fx::InputContextEvent active(&client, fx::EventType::InputContextInputMethodActivated);
+    engine.activate(entry, active);
+    const auto actions = client.statusArea().actions(fx::StatusGroup::InputMethod);
+    const auto tools = std::find_if(actions.begin(), actions.end(),
+        [](const fx::Action *action) { return action->name() == "cloudleaf.tools"; });
+    require(tools != actions.end() && (*tools)->menu(), "missing clipboard tools");
+    const auto menu = (*tools)->menu()->actions();
+    const auto findAction = [&](const char *name) {
+        const auto found = std::find_if(menu.begin(), menu.end(), [&](const auto *action) {
+            return action->name() == name;
+        });
+        require(found != menu.end(), "expected tools action missing");
+        return *found;
+    };
+    auto *define = findAction("cloudleaf.tool.3");
+    auto *copy = findAction("cloudleaf.tool.9");
+    const auto source = [&](const char *text) {
+        client.surroundingText().setText(text, 8, 0);
+        client.updateSurroundingText();
+    };
+    const auto success = [&] { return client.inputPanel().auxUp().toString() == "已复制到系统剪贴板"; };
+    const auto ready = [&] {
+        return client.inputPanel().auxDown().toString().find("隔离释义") != std::string::npos;
+    };
+    source("original");
+    define->activate(&client);
+    require(waitFor(instance, std::chrono::seconds(5), ready), "clipboard fixture result not displayed");
+    copy->activate(&client);
+    require(waitFor(instance, std::chrono::seconds(5), success), "clipboard ownership not established");
+    std::cout << "clipboard-ready" << std::endl;
+    std::string verified;
+    require(static_cast<bool>(std::getline(std::cin, verified)) && verified == "ok",
+            "X11 clipboard readback missing");
+    source("changed!");
+    copy->activate(&client);
+    require(!waitFor(instance, std::chrono::milliseconds(550), [&] {
+        return client.inputPanel().auxUp().toString() == "正在复制到系统剪贴板";
+    }), "old selection copied after application changed the surrounding text");
+    define->activate(&client);
+    require(waitFor(instance, std::chrono::seconds(5), ready), "second clipboard fixture result not displayed");
+    client.setCapabilityFlags(fx::CapabilityFlag::Password);
+    copy->activate(&client);
+    require(!waitFor(instance, std::chrono::milliseconds(550), success), "sensitive context copied a stale result");
+    require(client.deliveries.empty(), "clipboard action altered application text");
+    std::cout << "Fcitx clipboard menu replay passed: actual X11 result, changed selection, sensitive context\n";
 }
 
 void requireActiveResource(fx::Action &action, ReplayContext &client, fx::Instance &instance) {
@@ -147,7 +215,7 @@ void verify(fx::InputMethodEngineV2 &engine, const fx::InputMethodEntry &entry,
 
 int main(int argc, char *argv[]) {
     try {
-        require(argc == 2, "expected one exact plugin path");
+        require(argc == 2 || (argc == 3 && std::string(argv[2]) == "--clipboard"), "expected one exact plugin path");
         const auto close = [](void *library) { dlclose(library); };
         std::unique_ptr<void, decltype(close)> library(dlopen(argv[1], RTLD_LOCAL | RTLD_NOW), close);
         if (!library) {
@@ -168,9 +236,13 @@ int main(int argc, char *argv[]) {
         const fx::InputMethodEntry entry("cloudleaf", "云笺", "zh_CN", "cloudleaf");
         ReplayContext first(instance.inputContextManager());
         ReplayContext other(instance.inputContextManager());
-        verify(*engine, entry, first, other, instance);
-        std::cout << "Fcitx plugin replay passed: preedit, Chinese candidate, raw return, two contexts, "
-                     "reentrant focus, English passthrough, sensitive context\n";
+        if (argc == 3) {
+            verifyClipboard(*engine, entry, first, instance);
+        } else {
+            verify(*engine, entry, first, other, instance);
+            std::cout << "Fcitx plugin replay passed: preedit, Chinese candidate, raw return, two contexts, "
+                         "reentrant focus, English passthrough, sensitive context\n";
+        }
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

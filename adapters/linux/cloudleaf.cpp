@@ -1,6 +1,8 @@
 #include "cloudleaf_native.h"
+#include "clipboard.h"
 
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/misc.h>
 #include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
@@ -41,6 +43,9 @@ enum Tool : uint32_t {
     Confirm,
     KeepOriginal,
     CommitOriginal,
+    AllowOnce,
+    OpenSettings,
+    CopyResult,
 };
 
 std::string copyText(CloudleafText text) {
@@ -232,8 +237,16 @@ void refresh(fx::InputContext &context, const Session &session) {
             } else if (task.kind == CandidateTranslation && task.state == 5) {
                 message = "配置已复核。再次确认写入当前文档。";
             }
+            if (task.state == CLOUDLEAF_TASK_CONSENT) {
+                const auto direction = task.kind == SelectedTranslation ? "英译中" : "中译英";
+                const auto target = task.flags & CLOUDLEAF_TASK_CONSENT_REQUIRES_KEY
+                    ? "在线服务，使用该端点的 API Key" : "本机回环服务，无需密钥";
+                message = std::string(direction) + " · " + target
+                    + " · 仅在选择「本次允许发送」后提交下方原文";
+            }
             panel.setAuxUp(fx::Text(provider.empty() ? message : provider + " · " + message));
-            panel.setAuxDown(fx::Text(source.empty() || result.empty() ? result : source + "\n" + result));
+            panel.setAuxDown(fx::Text(task.state == CLOUDLEAF_TASK_CONSENT ? source :
+                (source.empty() || result.empty() ? result : source + "\n" + result)));
         }
     }
     const auto target = context.watch();
@@ -253,6 +266,36 @@ struct ContextState final : fx::InputContextProperty {
     unsigned int selectionAnchor = 0;
     bool active = false;
 };
+
+bool ownsTaskSource(const fx::InputContext &context, const ContextState &state,
+                    const CloudleafTask &task) {
+    if (task.kind != SelectedTranslation && task.kind != SelectedDefinition) {
+        return true;
+    }
+    const auto &selection = context.surroundingText();
+    return context.capabilityFlags().test(fx::CapabilityFlag::SurroundingText) &&
+           selection.isValid() && state.selectionAnchor == selection.anchor() &&
+           state.selectionCursor == selection.cursor() && selection.selectedText() == copyText(task.original);
+}
+
+void reportClipboard(fx::InputContext &context, cloudleaf::clipboard::Result result) {
+    using C = cloudleaf::clipboard::Result;
+    const char *message;
+    switch (result) {
+    case C::Copied: message = "已复制到系统剪贴板"; break;
+    case C::Pending: message = "正在复制到系统剪贴板"; break;
+    case C::NoDisplay: message = "没有可确认的 X11 或 Wayland 会话"; break;
+    case C::NoProtocol: message = "当前 Wayland 会话缺少可用的剪贴板控制协议或具有多个座席"; break;
+    case C::MissingOwner: message = "找不到云笺剪贴板程序，请检查发行组件"; break;
+    case C::InvalidText: message = "内容为空、格式无效或超出 64 KiB"; break;
+    case C::Busy: message = "正在处理上一次复制，请稍候"; break;
+    case C::Failed: message = "无法取得系统剪贴板所有权，请检查图形会话和运行依赖"; break;
+    case C::Timeout: message = "复制等待超时，未得到系统剪贴板确认"; break;
+    case C::Idle: return;
+    }
+    context.inputPanel().setAuxUp(fx::Text(message));
+    context.updateUserInterface(fx::UserInterfaceComponent::InputPanel);
+}
 
 struct NormalizedKey {
     uint32_t kind;
@@ -288,13 +331,18 @@ class CloudleafEngine final : public fx::InputMethodEngineV2 {
 public:
     CloudleafEngine(fx::Instance &instance, Runtime runtime)
         : instance_(instance), runtime_(std::move(runtime)), mode_(*this), helper_(helperPath()),
+          clipboard_(helper_.empty() ? std::string() :
+                     (std::filesystem::path(helper_).parent_path() / "cloudleaf-clipboard-owner").string()),
           tools_{{{*this, CandidateTranslation, "翻译当前候选为英文"},
                   {*this, SelectedTranslation, "预览所选英文的中文译文"},
                   {*this, CandidateDefinition, "查看当前候选的释义"},
                   {*this, SelectedDefinition, "查询所选词语"},
                   {*this, Confirm, "确认翻译"},
                   {*this, KeepOriginal, "保留原文并关闭"},
-                  {*this, CommitOriginal, "提交输入原文"}}} {
+                  {*this, CommitOriginal, "提交输入原文"},
+                  {*this, AllowOnce, "本次允许发送"},
+                  {*this, OpenSettings, "打开云笺设置"},
+                  {*this, CopyResult, "复制当前译文或释义"}}} {
         if (!runtime_ || !instance.inputContextManager().registerProperty("cloudleaf.context", &states_)) {
             return;
         }
@@ -390,6 +438,15 @@ public:
             return;
         }
         const auto session = state.session;
+        if ((event.key().states() & fx::KeyState::SimpleMask) == fx::KeyState::Ctrl_Alt_Shift) {
+            const auto kind = cloudleaf_session_translation_shortcut(
+                session.get(), fx::Key::keySymToUnicode(event.key().sym()));
+            if (kind && startTool(*context, state, session, static_cast<Tool>(kind), false)) {
+                event.filterAndAccept();
+                refresh(*context, session);
+            }
+            return;
+        }
         const auto key = normalize(event.key());
         if (session && key && cloudleaf_session_key(session.get(), key->kind, key->scalar)) {
             event.filterAndAccept();
@@ -495,34 +552,86 @@ private:
             }
         } else if (tool == KeepOriginal) {
             cloudleaf_session_cancel_task(session.get());
+        } else if (tool == AllowOnce) {
+            const auto task = cloudleaf_session_task(session.get());
+            if (task.state != CLOUDLEAF_TASK_CONSENT || task.id != state.visibleTask ||
+                state.visibleTaskState != CLOUDLEAF_TASK_CONSENT) {
+                return;
+            }
+            std::string selection;
+            if (task.kind == SelectedTranslation) {
+                if (!ownsTaskSource(*context, state, task)) {
+                    cloudleaf_session_cancel_task(session.get());
+                    refresh(*context, session);
+                    return;
+                }
+                selection = context->surroundingText().selectedText();
+            }
+            if (!cloudleaf_session_authorize_task(session.get(), task.id, pathText(selection))) {
+                return;
+            }
+        } else if (tool == OpenSettings) {
+            if (helper_.empty()) {
+                return;
+            }
+            const auto gui = std::filesystem::path(helper_).parent_path() / "cloudleaf-settings-ui";
+            std::error_code error;
+            if (std::filesystem::is_regular_file(gui, error)) {
+                fx::startProcess({gui.string()});
+            } else {
+                context->inputPanel().setAuxUp(fx::Text("找不到云笺设置程序，请检查发行组件"));
+                context->updateUserInterface(fx::UserInterfaceComponent::InputPanel);
+            }
+            return;
+        } else if (tool == CopyResult) {
+            const auto task = cloudleaf_session_task(session.get());
+            if (task.id && task.id == state.visibleTask && task.state == state.visibleTaskState &&
+                task.result.length && ownsTaskSource(*context, state, task)) {
+                const auto result = clipboard_.start(context->display(), copyText(task.result));
+                if (result == cloudleaf::clipboard::Result::Pending) {
+                    clipboardTask_ = task.id;
+                    clipboardContext_ = context->watch();
+                }
+                reportClipboard(*context, result);
+            }
+            return;
         } else if (tool == CommitOriginal) {
             const auto frame = cloudleaf_session_frame(session.get());
             if (cloudleaf_session_literal(session.get(), frame.revision)) {
                 deliver(*context, session);
             }
             return;
-        } else {
-            std::string original;
+        } else if (!startTool(*context, state, session, tool, true)) {
+            return;
+        }
+        refresh(*context, session);
+    }
+
+    bool startTool(fx::InputContext &context, ContextState &state, const Session &session, Tool tool, bool explain) {
+        std::string original;
             if (tool == SelectedTranslation || tool == SelectedDefinition) {
-                const auto &source = context->surroundingText();
+                const auto &source = context.surroundingText();
                 const auto span = std::max(source.cursor(), source.anchor()) - std::min(source.cursor(), source.anchor());
-                if (!context->capabilityFlags().test(fx::CapabilityFlag::SurroundingText) ||
+                if (!context.capabilityFlags().test(fx::CapabilityFlag::SurroundingText) ||
                     !source.isValid() || span == 0 || span > 4096) {
-                    context->inputPanel().setAuxUp(fx::Text("请在支持读取选区的应用中选中一段文字"));
-                    context->updateUserInterface(fx::UserInterfaceComponent::InputPanel);
-                    return;
+                    if (explain) {
+                        context.inputPanel().setAuxUp(fx::Text("请在支持读取选区的应用中选中一段文字"));
+                        context.updateUserInterface(fx::UserInterfaceComponent::InputPanel);
+                    }
+                    return false;
                 }
                 original = source.selectedText();
                 state.selectionCursor = source.cursor();
                 state.selectionAnchor = source.anchor();
             }
-            if (!cloudleaf_session_start_task(session.get(), tool, pathText(helper_), pathText(original))) {
-                context->inputPanel().setAuxUp(fx::Text("无法启动任务，请检查候选、释义开关或翻译组件"));
-                context->updateUserInterface(fx::UserInterfaceComponent::InputPanel);
-                return;
+            if (cloudleaf_session_start_task(session.get(), tool, pathText(helper_), pathText(original))) {
+                return true;
             }
+        if (explain) {
+            context.inputPanel().setAuxUp(fx::Text("无法启动任务，请检查候选、释义开关或翻译组件"));
+            context.updateUserInterface(fx::UserInterfaceComponent::InputPanel);
         }
-        refresh(*context, session);
+        return false;
     }
 
     void toggleMode(fx::InputContext *context) {
@@ -554,14 +663,9 @@ private:
             }
             if (session) {
                 auto task = cloudleaf_session_task(session.get());
-                if (task.id && (task.kind == SelectedTranslation || task.kind == SelectedDefinition)) {
-                    const auto &selection = context->surroundingText();
-                    if (!selection.isValid() || state.selectionAnchor != selection.anchor() ||
-                        state.selectionCursor != selection.cursor() ||
-                        (task.original.length && selection.selectedText() != copyText(task.original))) {
-                        cloudleaf_session_cancel_task(session.get());
-                        task = cloudleaf_session_task(session.get());
-                    }
+                if (task.id && !ownsTaskSource(*context, state, task)) {
+                    cloudleaf_session_cancel_task(session.get());
+                    task = cloudleaf_session_task(session.get());
                 }
                 if (state.visibleTask != task.id || state.visibleTaskState != task.state) {
                     state.visibleTask = task.id;
@@ -571,6 +675,32 @@ private:
             }
             return true;
         });
+        pollClipboard();
+    }
+
+    void pollClipboard() {
+        using C = cloudleaf::clipboard::Result;
+        if (!clipboardTask_) {
+            clipboard_.poll();
+            return;
+        }
+        auto *context = clipboardContext_.get();
+        if (context && canUse(*context)) {
+            const auto &state = *context->propertyFor(&states_);
+            const auto task = cloudleaf_session_task(state.session.get());
+            if (task.id == clipboardTask_ && ownsTaskSource(*context, state, task)) {
+                const auto result = clipboard_.poll();
+                if (result != C::Pending) {
+                    clipboardTask_ = 0;
+                    clipboardContext_ = {};
+                    reportClipboard(*context, result);
+                }
+                return;
+            }
+        }
+        clipboard_.cancelPending();
+        clipboardTask_ = 0;
+        clipboardContext_ = {};
     }
 
     void clear(fx::InputContext &context, uint32_t event) {
@@ -596,9 +726,12 @@ private:
     fx::SimpleInputContextPropertyFactory<ContextState> states_;
     ModeAction mode_;
     const std::string helper_;
+    cloudleaf::clipboard::Clipboard clipboard_;
+    uint64_t clipboardTask_ = 0;
+    fx::TrackableObjectReference<fx::InputContext> clipboardContext_;
     fx::SimpleAction toolAction_;
     fx::Menu toolMenu_;
-    std::array<ToolAction, 7> tools_;
+    std::array<ToolAction, 10> tools_;
     uint64_t nextDocument_ = 0;
     std::unique_ptr<fx::HandlerTableEntry<fx::EventHandler>> focusOut_;
     std::unique_ptr<fx::HandlerTableEntry<fx::EventHandler>> capabilityChanged_;

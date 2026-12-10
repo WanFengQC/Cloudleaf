@@ -3,8 +3,9 @@ use crate::{Session, Text, boundary};
 use cloudleaf_translation_ipc::{
     CANDIDATE_DEFINITION_VERSION, CandidateDefinitionOutcome, CandidateDefinitionReply,
     CandidateDefinitionRequest, Direction, MAX_CANDIDATE_HEADWORD_BYTES, MAX_INPUT_BYTES,
-    NATIVE_PANEL_PROTOCOL, NativePanelCommand, NativePanelReply, NativePanelSnapshot, RequestKey,
-    SourceIdentity, read_frame, validate_native_begin, validate_text, write_frame,
+    NATIVE_PANEL_PROTOCOL, NativePanelCommand, NativePanelConsent, NativePanelReply,
+    NativePanelSnapshot, RequestKey, SourceIdentity, read_frame, validate_native_begin,
+    validate_text, write_frame,
 };
 use std::{
     io::{self, Read, Write},
@@ -55,6 +56,7 @@ struct Presentation {
     result: String,
     message: String,
     provider: String,
+    consent: Option<NativePanelConsent>,
     risk: bool,
     proof: Option<cloudleaf_translation_ipc::NativePanelResult>,
     permitted: bool,
@@ -67,10 +69,12 @@ pub(super) struct Task {
     original: String,
     source: SourceIdentity,
     generation: u64,
+    settings_revision: u64,
     definition_version: Option<u64>,
     shared: Arc<Exchange>,
     commands: mpsc::SyncSender<NativePanelCommand>,
     confirmation_pending: bool,
+    authorization_sent: bool,
     view: Presentation,
 }
 
@@ -109,7 +113,13 @@ struct Job {
 }
 
 impl Slot {
-    fn start(&self, job: Job, generation: u64, definition_version: Option<u64>) -> Option<Task> {
+    fn start(
+        &self,
+        job: Job,
+        generation: u64,
+        settings_revision: u64,
+        definition_version: Option<u64>,
+    ) -> Option<Task> {
         let mut slot = self.0.try_lock().ok()?;
         if slot
             .as_ref()
@@ -128,11 +138,13 @@ impl Slot {
             kind: job.kind,
             source: job.request.source,
             generation,
+            settings_revision,
             definition_version,
             original: job.original.clone(),
             shared: shared.clone(),
             commands,
             confirmation_pending: false,
+            authorization_sent: false,
             view: Presentation::default(),
         };
         let worker = thread::Builder::new()
@@ -160,6 +172,7 @@ impl Task {
             && session.frame.revision == self.source.input_revision
             && session.product.as_ref().is_some_and(|active| {
                 active.resource_generation() == self.generation
+                    && active.input_settings_revision() == self.settings_revision
                     && (self.kind < 3 || active.definition_version() == self.definition_version)
             })
     }
@@ -240,10 +253,12 @@ pub unsafe extern "C" fn cloudleaf_session_start_task(
             original: original.to_owned(),
             kind,
         };
-        session.task =
-            active
-                .translation()
-                .start(job, active.resource_generation(), definition_version);
+        session.task = active.translation().start(
+            job,
+            active.resource_generation(),
+            active.input_settings_revision(),
+            definition_version,
+        );
         session.task.as_ref().map_or(0, |task| task.id)
     })
 }
@@ -253,6 +268,30 @@ unsafe fn read_text<'a>(text: Text, maximum: usize) -> Option<&'a str> {
         return None;
     }
     std::str::from_utf8(unsafe { std::slice::from_raw_parts(text.bytes, text.length) }).ok()
+}
+
+/// # Safety
+/// 非空会话必须有效，调用期间只读。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloudleaf_session_translation_shortcut(
+    session: *const Session,
+    scalar: u32,
+) -> u32 {
+    boundary(0, || {
+        let Some(letter) = char::from_u32(scalar).filter(char::is_ascii_alphabetic) else {
+            return 0;
+        };
+        let Some(session) = (unsafe { session.as_ref() }) else {
+            return 0;
+        };
+        if session.transaction.live_source().is_none() {
+            return 0;
+        }
+        session
+            .product
+            .as_ref()
+            .map_or(0, |active| active.translation_shortcut(letter))
+    })
 }
 
 /// # Safety
@@ -287,6 +326,8 @@ pub unsafe extern "C" fn cloudleaf_session_task(session: *mut Session) -> TaskVi
             4
         } else if !view.result.is_empty() {
             2
+        } else if view.consent.is_some() && !task.authorization_sent {
+            6
         } else {
             1
         };
@@ -294,12 +335,68 @@ pub unsafe extern "C" fn cloudleaf_session_task(session: *mut Session) -> TaskVi
             id: task.id,
             kind: task.kind,
             state,
-            flags: u32::from(view.risk),
+            flags: u32::from(view.risk)
+                | (u32::from(state == 6 && view.consent.as_ref().is_some_and(|c| c.requires_key))
+                    << 1),
             original: Text::view(&task.original),
             result: Text::view(&view.result),
             message: Text::view(&view.message),
-            provider: Text::view(&view.provider),
+            provider: Text::view(if state == 6 {
+                view.consent
+                    .as_ref()
+                    .expect("当前正等待授权")
+                    .origin
+                    .as_str()
+            } else {
+                &view.provider
+            }),
         }
+    })
+}
+
+/// # Safety
+/// 会话由所属线程独占。若使用选区，平台须传入复核后的原位置文本。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloudleaf_session_authorize_task(
+    session: *mut Session,
+    id: u64,
+    selection: Text,
+) -> u32 {
+    boundary(0, || {
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return 0;
+        };
+        if !session
+            .task
+            .as_ref()
+            .is_some_and(|task| task.id == id && task.kind <= 2 && task.matches(session))
+        {
+            return 0;
+        }
+        let task = session.task.as_mut().expect("已核对活动任务");
+        let Some(consent) = &task.view.consent else {
+            return 0;
+        };
+        if task.authorization_sent
+            || (task.kind == 2
+                && unsafe { read_text(selection, MAX_INPUT_BYTES) } != Some(task.original.as_str()))
+        {
+            return 0;
+        }
+        let request = RequestKey {
+            generation: id,
+            request_id: id,
+            source: task.source,
+        };
+        task.authorization_sent = task
+            .commands
+            .try_send(NativePanelCommand::Authorize {
+                protocol: NATIVE_PANEL_PROTOCOL,
+                request,
+                config_revision: consent.config_revision,
+            })
+            .is_ok();
+        u32::from(task.authorization_sent)
     })
 }
 
@@ -523,15 +620,12 @@ fn supervise(
             reply.check(job.request, direction).map_err(|_| ())?;
             let NativePanelSnapshot {
                 message,
-                consent: ask,
+                consent,
                 ready,
                 needs_review,
                 confirmation,
                 terminal,
             } = reply.snapshot;
-            if ask.is_some() {
-                return Err(());
-            }
             let finished = terminal && (ready.is_none() || confirmation == Some(1));
             Ok(Presentation {
                 result: ready
@@ -541,6 +635,7 @@ fn supervise(
                     .as_ref()
                     .map_or_else(String::new, |result| result.provider.clone()),
                 proof: ready,
+                consent,
                 message,
                 risk: needs_review,
                 permitted: confirmation == Some(1),
@@ -612,6 +707,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::product::{cloudleaf_runtime_free, cloudleaf_runtime_new, cloudleaf_session_open};
     use std::os::unix::net::UnixStream;
 
     #[test]
@@ -633,5 +729,92 @@ mod tests {
             writer.write(&[1]).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
+    }
+
+    #[test]
+    fn authorization_requires_the_visible_task_and_original_selection() {
+        let temp = std::env::temp_dir().join(format!(
+            "cloudleaf-native-consent-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        std::fs::create_dir(&temp).unwrap();
+        let temp = temp.canonicalize().unwrap();
+        let config = temp.join("settings");
+        let users = temp.join("users");
+        unsafe {
+            let runtime = cloudleaf_runtime_new(
+                Text::view(config.to_str().unwrap()),
+                Text::view(users.to_str().unwrap()),
+            );
+            let session = cloudleaf_session_open(runtime);
+            cloudleaf_runtime_free(runtime);
+            assert!(!session.is_null());
+            crate::transaction::cloudleaf_session_bind_context(session, 17, 2, 0);
+            let active = (*session).product.as_ref().unwrap();
+            let (commands, messages) = mpsc::sync_channel(1);
+            (*session).task = Some(Task {
+                id: 3,
+                kind: 2,
+                original: "Cloudleaf".into(),
+                source: SourceIdentity {
+                    session: 17,
+                    epoch: 2,
+                    input_revision: (*session).frame.revision,
+                },
+                generation: active.resource_generation(),
+                settings_revision: active.input_settings_revision(),
+                definition_version: None,
+                shared: Arc::default(),
+                commands,
+                confirmation_pending: false,
+                authorization_sent: false,
+                view: Presentation {
+                    consent: Some(NativePanelConsent {
+                        origin: "http://127.0.0.1".into(),
+                        config_revision: 4,
+                        requires_key: false,
+                    }),
+                    message: "等待授权".into(),
+                    ..Default::default()
+                },
+            });
+            assert_eq!(cloudleaf_session_task(session).state, 6);
+            assert_eq!(
+                cloudleaf_session_authorize_task(session, 2, Text::view("Cloudleaf")),
+                0
+            );
+            assert_eq!(
+                cloudleaf_session_authorize_task(session, 3, Text::view("other")),
+                0
+            );
+            assert!(matches!(
+                messages.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert_eq!(
+                cloudleaf_session_authorize_task(session, 3, Text::view("Cloudleaf")),
+                1
+            );
+            assert_eq!(
+                cloudleaf_session_authorize_task(session, 3, Text::view("Cloudleaf")),
+                0
+            );
+            assert!(matches!(
+                messages.try_recv().unwrap(),
+                NativePanelCommand::Authorize {
+                    config_revision: 4,
+                    ..
+                }
+            ));
+            crate::transaction::cloudleaf_session_bind_context(session, 18, 3, 1);
+            assert_eq!(cloudleaf_session_task(session).id, 0);
+            assert_eq!(
+                cloudleaf_session_authorize_task(session, 3, Text::view("Cloudleaf")),
+                0
+            );
+            crate::cloudleaf_session_free(session);
+        }
+        std::fs::remove_dir_all(temp).unwrap();
     }
 }

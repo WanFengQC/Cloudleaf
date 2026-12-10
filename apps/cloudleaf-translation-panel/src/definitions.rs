@@ -78,6 +78,16 @@ impl CandidateDefinitionSource {
             sha256: sha256.to_ascii_lowercase(),
         })
     }
+
+    #[cfg(unix)]
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn sha256(&self) -> &str {
+        &self.sha256
+    }
 }
 
 pub fn save_candidate_definition_source(
@@ -94,7 +104,7 @@ pub fn save_candidate_definition_source(
         .map_err(|_| TranslationError::ProviderUnavailable)
 }
 
-fn load_candidate_definition_source(
+pub(crate) fn load_candidate_definition_source(
     directory: &Path,
 ) -> Result<Option<CandidateDefinitionSource>, TranslationError> {
     let bytes = match read_bounded(

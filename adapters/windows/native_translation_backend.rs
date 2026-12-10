@@ -311,15 +311,17 @@ fn supervise(
     if reader.is_ok() && writer.is_ok() {
         let deadline = Instant::now() + Duration::from_secs(180);
         let mut valid = true;
-        let mut consent = false;
+        let mut consent = None;
         while !stop.load(Ordering::Acquire) && !owner.exited() && Instant::now() < deadline {
             let command = match commands.try_recv() {
-                Ok(Action::Authorize) if consent => {
-                    consent = false;
-                    Some(NativePanelCommand::Authorize {
-                        protocol: NATIVE_PANEL_PROTOCOL,
-                        request,
-                    })
+                Ok(Action::Authorize) => {
+                    consent
+                        .take()
+                        .map(|config_revision| NativePanelCommand::Authorize {
+                            protocol: NATIVE_PANEL_PROTOCOL,
+                            request,
+                            config_revision,
+                        })
                 }
                 Ok(Action::CheckWrite {
                     serial,
@@ -343,7 +345,11 @@ fn supervise(
             match inbound.recv_timeout(Duration::from_millis(20)) {
                 Ok(reply) if reply.check(request, direction).is_ok() => {
                     let terminal = reply.snapshot.terminal && reply.snapshot.ready.is_none();
-                    consent = reply.snapshot.consent.is_some();
+                    consent = reply
+                        .snapshot
+                        .consent
+                        .as_ref()
+                        .map(|consent| consent.config_revision);
                     if let Ok(mut state) = view.lock() {
                         *state = reply.snapshot;
                     }

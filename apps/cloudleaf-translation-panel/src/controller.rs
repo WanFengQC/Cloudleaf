@@ -91,7 +91,7 @@ impl PanelController {
     }
 
     #[cfg(unix)]
-    pub(crate) fn for_offline_native_host(
+    pub(crate) fn for_configured_native_host(
         directory: PathBuf,
         store: Arc<dyn CredentialStore>,
         worker_neighbor: PathBuf,
@@ -987,6 +987,9 @@ fn translation_message(error: TranslationError) -> String {
         TranslationError::InvalidInput => "请输入有效的非空文本",
         TranslationError::OnlineNotAuthorized => "本次尚未授权发送，请确认端点并勾选发送授权",
         TranslationError::MissingSecret => "该端点尚未保存API Key",
+        TranslationError::SecretStoreLocked => "系统密钥环已锁定，请先解锁再重试",
+        TranslationError::SecretStoreAccessDenied => "系统拒绝访问此端点的凭据",
+        TranslationError::SecretStoreUnavailable => "安全凭据存储不可用，原文保留",
         TranslationError::Busy => "设置或任务正在处理，请稍候重试",
         TranslationError::ProviderUnavailable => "当前提供者不可用，请检查设置或安装状态",
         TranslationError::InvalidConfig => "设置无效，请检查端点、模型与超时",

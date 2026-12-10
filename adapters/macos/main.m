@@ -125,6 +125,8 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
 - (void)cancelTask:(NSButton *)button;
 - (void)toggleMode:(NSMenuItem *)item;
 - (void)startTask:(NSMenuItem *)item;
+- (BOOL)startTaskKind:(uint32_t)kind explain:(BOOL)explain;
+- (void)openSettings:(NSMenuItem *)item;
 - (void)recoverOriginal:(NSMenuItem *)item;
 @end
 
@@ -137,6 +139,7 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     NSTextField *_taskStatus;
     NSButton *_taskConfirm;
     NSButton *_taskCopy;
+    uint32_t _shownTaskState;
     NSString *_ownedText;
     NSRange _ownedRange;
     NSRange _insertionAnchor;
@@ -295,10 +298,23 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     uint32_t kind = 0;
     uint32_t scalar = 0;
-    if (!_active || _checkingMark || sender != _focusedClient || !normalize(event, &kind, &scalar)) {
+    if (!_active || _checkingMark || sender != _focusedClient || event.type != NSEventTypeKeyDown) {
         return NO;
     }
     if (![self updatePrivacy]) {
+        return NO;
+    }
+    const NSEventModifierFlags mask = NSEventModifierFlagControl | NSEventModifierFlagOption |
+        NSEventModifierFlagShift | NSEventModifierFlagCommand | NSEventModifierFlagFunction;
+    if ((event.modifierFlags & mask) == (mask & ~(NSEventModifierFlagCommand | NSEventModifierFlagFunction))) {
+        NSString *letter = event.charactersIgnoringModifiers;
+        if (letter.length == 1) {
+            kind = cloudleaf_session_translation_shortcut(_session, [letter characterAtIndex:0]);
+            return kind && [self startTaskKind:kind explain:NO];
+        }
+        return NO;
+    }
+    if (!normalize(event, &kind, &scalar)) {
         return NO;
     }
     id<IMKTextInput, NSObject> client = sender;
@@ -370,6 +386,9 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
         recovery.target = self;
         recovery.enabled = mode.enabled;
     }
+    NSMenuItem *settings = [menu addItemWithTitle:@"打开云笺设置" action:@selector(openSettings:) keyEquivalent:@""];
+    settings.target = self;
+    settings.enabled = mode.enabled;
     NSString *detail = copyText(status.detail);
     if (detail.length) {
         NSString *identity = copyText(status.resource_sha256);
@@ -385,7 +404,7 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
 
 - (BOOL)performMenuCommand:(SEL)action info:(NSDictionary *)info {
     if (action != @selector(toggleMode:) && action != @selector(startTask:) &&
-        action != @selector(recoverOriginal:)) {
+        action != @selector(recoverOriginal:) && action != @selector(openSettings:)) {
         return NO;
     }
     id item = info[kIMKCommandMenuItemName];
@@ -396,11 +415,34 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
             [self toggleMode:item];
         } else if (action == @selector(startTask:)) {
             [self startTask:item];
-        } else {
+        } else if (action == @selector(recoverOriginal:)) {
             [self recoverOriginal:item];
+        } else {
+            [self openSettings:item];
         }
     }
     return YES;
+}
+
+- (void)openSettings:(NSMenuItem *)item {
+    (void)item;
+    if (!_active || ![self updatePrivacy]) {
+        return;
+    }
+    static NSTask *settings;
+    if (settings.running) {
+        return;
+    }
+    NSString *directory = [NSBundle.mainBundle.executablePath stringByDeletingLastPathComponent];
+    NSURL *executable = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"cloudleaf-settings-ui"]];
+    settings = [[NSTask alloc] init];
+    settings.executableURL = executable;
+    settings.standardInput = NSFileHandle.fileHandleWithNullDevice;
+    settings.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    settings.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![settings launchAndReturnError:NULL]) {
+        [self taskNotice:@"无法启动云笺设置，请检查发行组件。"];
+    }
 }
 
 - (void)toggleMode:(NSMenuItem *)item {
@@ -441,33 +483,37 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
 }
 
 - (void)startTask:(NSMenuItem *)item {
+    [self startTaskKind:(uint32_t)item.tag explain:YES];
+}
+
+- (BOOL)startTaskKind:(uint32_t)kind explain:(BOOL)explain {
     id<IMKTextInput, NSObject> client = _focusedClient;
     if (!_active || !client || ![self updatePrivacy]) {
-        return;
+        return NO;
     }
-    const uint32_t kind = (uint32_t)item.tag;
     NSRange range = NSMakeRange(NSNotFound, 0);
     NSString *selected = @"";
     if (kind == CLOUDLEAF_TASK_SELECTION_EN_ZH || kind == CLOUDLEAF_TASK_WORD_DEFINITION) {
         selected = [self selectedText:client range:&range];
         if (!selected) {
-            [self taskNotice:@"请在支持读取选区的应用中选中一段文字。"];
-            return;
+            if (explain) [self taskNotice:@"请在支持读取选区的应用中选中一段文字。"];
+            return NO;
         }
     } else if (![self ownsCurrentMark:client]) {
-        [self taskNotice:@"请先输入并高亮一个候选。"];
-        return;
+        if (explain) [self taskNotice:@"请先输入并高亮一个候选。"];
+        return NO;
     }
     NSString *directory = [NSBundle.mainBundle.executablePath stringByDeletingLastPathComponent];
     NSString *helper = [directory stringByAppendingPathComponent:@"cloudleaf-translation-panel"];
     __attribute__((objc_precise_lifetime)) NSData *path = [helper dataUsingEncoding:NSUTF8StringEncoding];
     __attribute__((objc_precise_lifetime)) NSData *source = [selected dataUsingEncoding:NSUTF8StringEncoding];
     if (!cloudleaf_session_start_task(_session, kind, dataText(path), dataText(source))) {
-        [self taskNotice:@"无法启动任务，请检查选区、释义开关或翻译组件。"];
-        return;
+        if (explain) [self taskNotice:@"无法启动任务，请检查选区、释义开关或翻译组件。"];
+        return NO;
     }
     _taskSelection = range;
     [self refreshTask];
+    return YES;
 }
 
 - (void)showTaskPanel {
@@ -518,6 +564,9 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
 }
 
 - (BOOL)stillOwnsTask:(CloudleafTask)task client:(id<IMKTextInput, NSObject>)client {
+    if (!_active || !client || client != _focusedClient || IsSecureEventInputEnabled()) {
+        return NO;
+    }
     if (task.kind == CLOUDLEAF_TASK_CANDIDATE_ZH_EN || task.kind == CLOUDLEAF_TASK_CANDIDATE_DEFINITION) {
         return [self ownsCurrentMark:client];
     }
@@ -545,7 +594,14 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     NSString *message = copyText(current.message);
     NSString *provider = copyText(current.provider);
     _shownTask = current.id;
+    _shownTaskState = current.state;
     [self showTaskPanel];
+    if (current.state == CLOUDLEAF_TASK_CONSENT) {
+        NSString *direction = current.kind == CLOUDLEAF_TASK_SELECTION_EN_ZH ? @"英译中" : @"中译英";
+        NSString *service = current.flags & CLOUDLEAF_TASK_CONSENT_REQUIRES_KEY
+            ? @"在线服务，使用该端点的 API Key" : @"本机回环服务，无需密钥";
+        message = [NSString stringWithFormat:@"%@ · %@\n允许后才发送下方原文", direction, service];
+    }
     _taskStatus.stringValue = provider.length ? [NSString stringWithFormat:@"%@ · %@", provider, message] : message;
     NSString *body = [NSString stringWithFormat:@"原文\n%@\n\n结果\n%@", original, result];
     if (![_taskBody.string isEqualToString:body]) {
@@ -553,9 +609,11 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     }
     _taskCopy.enabled = result.length > 0;
     _taskConfirm.enabled = current.kind <= CLOUDLEAF_TASK_SELECTION_EN_ZH &&
-        (current.state == CLOUDLEAF_TASK_READY || current.state == CLOUDLEAF_TASK_PERMITTED);
-    _taskConfirm.title = current.state == CLOUDLEAF_TASK_PERMITTED ? @"确认写入" :
-        ((current.flags & 1) ? @"接受风险并检查写入" : @"检查写入");
+        (current.state == CLOUDLEAF_TASK_READY || current.state == CLOUDLEAF_TASK_PERMITTED ||
+         current.state == CLOUDLEAF_TASK_CONSENT);
+    _taskConfirm.title = current.state == CLOUDLEAF_TASK_CONSENT ? @"本次允许发送" :
+        (current.state == CLOUDLEAF_TASK_PERMITTED ? @"确认写入" :
+        ((current.flags & CLOUDLEAF_TASK_REVIEW_REQUIRED) ? @"接受风险并检查写入" : @"检查写入"));
 }
 
 - (void)copyTask:(NSButton *)button {
@@ -583,8 +641,27 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     (void)button;
     id<IMKTextInput, NSObject> client = _focusedClient;
     const CloudleafTask task = cloudleaf_session_task(_session);
-    if (!task.id || task.id != _shownTask || ![self stillOwnsTask:task client:client] ||
-        !cloudleaf_session_confirm_task(_session, task.id, (task.flags & 1) != 0)) {
+    if (!task.id || task.id != _shownTask || task.state != _shownTaskState ||
+        ![self stillOwnsTask:task client:client]) {
+        return;
+    }
+    if (task.state == CLOUDLEAF_TASK_CONSENT) {
+        NSData *selection = nil;
+        if (task.kind == CLOUDLEAF_TASK_SELECTION_EN_ZH) {
+            NSRange range = NSMakeRange(NSNotFound, 0);
+            NSString *text = [self selectedText:client range:&range];
+            if (!NSEqualRanges(range, _taskSelection)) {
+                [self cancelTask:nil];
+                return;
+            }
+            selection = [text dataUsingEncoding:NSUTF8StringEncoding];
+        }
+        if (cloudleaf_session_authorize_task(_session, task.id, dataText(selection))) {
+            [self refreshTask];
+        }
+        return;
+    }
+    if (!cloudleaf_session_confirm_task(_session, task.id, (task.flags & CLOUDLEAF_TASK_REVIEW_REQUIRED) != 0)) {
         return;
     }
     if (task.state == CLOUDLEAF_TASK_PERMITTED) {

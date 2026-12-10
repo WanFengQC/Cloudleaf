@@ -46,3 +46,4 @@
 | [39](round-39/README.md) | [基础架构定型与产品功能集成](round-39/status.md) | [设计](round-39/design.md) | [证据索引](round-39/evidence/index.json) | `9e076d5ba4b9625b810066e1720d4b743c62f85b` | 见交付回执 | 见交付回执 | 本轮 |
 | [40](round-40/README.md) | [Windows 原生翻译、配置及资源集成](round-40/status.md) | [设计](round-40/design.md) | [证据索引](round-40/evidence/index.json) | `13e3c35d6284cc732f6577be5e2421c1369a29fc` | 见交付回执 | 见交付回执 | 本轮 |
 | [41](round-41/README.md) | [共享生产运行时及跨平台接入](round-41/status.md) | [设计](round-41/design.md) | [证据索引](round-41/evidence/index.json) | `147d2eb189891cd28b9c629d0267ec2d437b454b` | 见交付回执 | 见交付回执 | 本轮 |
+| [42](round-42/README.md) | [Unix 设置、安全凭据和原生授权](round-42/status.md) | [设计](round-42/design.md) | [证据索引](round-42/evidence/index.json) | 见证据索引 | 见交付回执 | 见交付回执 | 工程验证 |

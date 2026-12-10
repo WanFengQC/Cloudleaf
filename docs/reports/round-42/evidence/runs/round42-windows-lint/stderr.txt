@@ -1,0 +1,26 @@
+    Checking serde_json v1.0.157
+    Checking cloudleaf-settings v0.1.0 (C:\Users\EDY\.codex\worktrees\integration-round21\Cloudleaf\apps\cloudleaf-settings)
+    Checking cloudleaf-translation-ipc v0.1.0 (C:\Users\EDY\.codex\worktrees\integration-round21\Cloudleaf\crates\cloudleaf-translation-ipc)
+error: this `if` statement can be collapsed
+   --> apps\cloudleaf-settings\src\runtime.rs:280:9
+    |
+280 | /         if let Some(current) = receipt.as_mut()
+281 | |             && (updated
+282 | |                 || !owner_driven && last_written.is_none_or(|last| last.elapsed() >= HEARTBEAT))
+...   |
+287 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#collapsible_if
+    = note: `-D clippy::collapsible-if` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::collapsible_if)]`
+help: collapse nested if block
+    |
+282 ~                 || !owner_driven && last_written.is_none_or(|last| last.elapsed() >= HEARTBEAT))
+283 ~             && current.publish(&directory).is_ok() {
+284 |                 last_written = Some(Instant::now());
+285 ~             }
+    |
+
+error: could not compile `cloudleaf-settings` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...

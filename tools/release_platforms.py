@@ -1,8 +1,14 @@
 """隔离发行包的三平台部件和架构约定。"""
 
 from configparser import ConfigParser, Error as ConfigError
+import ctypes
+import os
+import platform as host_platform
 import plistlib
+import shutil
 import struct
+import subprocess
+import sys
 from xml.parsers.expat import ExpatError
 
 
@@ -38,6 +44,73 @@ _COMMON = {
 }
 _MODEL_LOCKS = {"resources/config/offline-models/opus-source-lock.json",
                 "resources/config/offline-models/opus-converted-lock.json"}
+_LINUX_SETTINGS = "bin/cloudleaf-settings-ui"
+_LINUX_CLIPBOARD = "bin/cloudleaf-clipboard-owner"
+_MACOS_SETTINGS = _MACOS_EXECUTABLES + "cloudleaf-settings-ui"
+_PRODUCT_HELPERS = {WINDOWS: set(), LINUX: {_LINUX_SETTINGS, _LINUX_CLIPBOARD}, MACOS: {_MACOS_SETTINGS}}
+_DEPENDENCIES = {
+    WINDOWS: ("TSF",),
+    LINUX: ("Fcitx5", "GTK4", "json-glib", "Secret Service", "libsecret",
+            "X11 clipboard", "Wayland data control"),
+    MACOS: ("InputMethodKit", "AppKit", "Keychain Services"),
+}
+
+
+def dependencies(platform):
+    return list(_DEPENDENCIES[platform])
+
+
+def dependency_status(platform, architecture):
+    expected_system = {WINDOWS: "win32", LINUX: "linux", MACOS: "darwin"}[platform]
+    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(
+        host_platform.machine().lower(), host_platform.machine().lower()
+    )
+    if sys.platform != expected_system or machine != architecture:
+        return dict.fromkeys(dependencies(platform), "not-run/foreign-platform")
+
+    def library(name):
+        try:
+            ctypes.CDLL(name)
+        except OSError:
+            return "unavailable"
+        return "present"
+
+    def linux_clipboard(lib, variable):
+        status = library(lib)
+        if status == "unavailable":
+            return status
+        return "session-present/protocol-pending" if os.environ.get(variable) else "no-display"
+
+    def session_secret_service():
+        tool = shutil.which("gdbus")
+        if tool is None or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            return "not-run/no-session-probe"
+        cmd = [tool, "call", "--session", "--dest", "org.freedesktop.DBus",
+               "--object-path", "/org/freedesktop/DBus", "--method",
+               "org.freedesktop.DBus.NameHasOwner", "org.freedesktop.secrets"]
+        try:
+            result = subprocess.run(cmd, timeout=2, capture_output=True, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return "unavailable"
+        return "service-active/unlock-unverified" if result.stdout.strip() == b"(true,)" else "service-not-running"
+
+    if platform == WINDOWS:
+        return {"TSF": library("msctf.dll")}
+    if platform == LINUX:
+        return {
+            "Fcitx5": "present" if shutil.which("fcitx5") else "unavailable",
+            "GTK4": library("libgtk-4.so.1"),
+            "json-glib": library("libjson-glib-1.0.so.0"),
+            "Secret Service": session_secret_service(),
+            "libsecret": library("libsecret-1.so.0"),
+            "X11 clipboard": linux_clipboard("libX11.so.6", "DISPLAY"),
+            "Wayland data control": linux_clipboard("libwayland-client.so.0", "WAYLAND_DISPLAY"),
+        }
+    return {
+        "InputMethodKit": library("/System/Library/Frameworks/InputMethodKit.framework/InputMethodKit"),
+        "AppKit": library("/System/Library/Frameworks/AppKit.framework/AppKit"),
+        "Keychain Services": library("/System/Library/Frameworks/Security.framework/Security"),
+    }
 
 
 def _windows_binary(path, dll=False):
@@ -120,15 +193,19 @@ def _verify_native_descriptors(release, platform):
         raise ValueError("原生输入法描述与组件不匹配")
 
 
-def verify_components(release, platform, architecture, files, catalog):
+def verify_components(release, platform, architecture, files, catalog, *, product=False):
     if not isinstance(platform, str) or platform not in ARCHITECTURES or architecture != ARCHITECTURES[platform]:
         raise ValueError("发行平台或架构无效")
     available = {row["path"]: row for row in files}
     helpers = {_BROKERS[platform], _WORKERS[platform]}
     required = _COMMON | _REQUIRED[platform]
     have_helpers = any(name in available for name in helpers)
-    if have_helpers:
+    if have_helpers or product:
         required |= _MODEL_LOCKS | helpers
+    if product:
+        required |= _PRODUCT_HELPERS[platform]
+        if platform == LINUX:
+            required |= {"licenses/COPYRIGHT-Wayland-Protocols", "licenses/COPYRIGHT-Wlr-Protocols"}
     missing = sorted(name for name in required if name not in available or not available[name]["bytes"])
     if missing:
         raise ValueError("平台包缺少必需部件：" + ", ".join(missing))
@@ -145,10 +222,12 @@ def verify_components(release, platform, architecture, files, catalog):
                     for binary in WINDOWS_BINARIES)
     elif platform == LINUX:
         valid = (_linux_binary(release / _LINUX_PLUGIN, plugin=True)
-                 and (not have_helpers or all(_linux_binary(release / name) for name in helpers)))
+                 and (not (have_helpers or product) or all(_linux_binary(release / name) for name in helpers))
+                 and (not product or all(_linux_binary(release / name) for name in _PRODUCT_HELPERS[platform])))
     else:
         valid = (_macos_binary(release / _MACOS_APP, require_unsigned=True)
-                 and (not have_helpers or all(_macos_binary(release / name) for name in helpers)))
+                 and (not (have_helpers or product) or all(_macos_binary(release / name) for name in helpers))
+                 and (not product or all(_macos_binary(release / name) for name in _PRODUCT_HELPERS[platform])))
     if not valid:
         raise ValueError("原生组件架构、类型或签名状态不匹配")
     if platform != WINDOWS:

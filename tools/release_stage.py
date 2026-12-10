@@ -175,31 +175,41 @@ def verify(release):
     if not isinstance(manifest, dict):
         raise ValueError("发行清单、文件身份或范围不匹配")
     schema = manifest.get("schema_version")
-    if schema == 2:
+    if schema in (2, 3):
         fields.update(("platform", "architecture"))
-    if (set(manifest) != fields or type(schema) is not int or schema not in (1, 2)
+    if schema == 3:
+        fields.add("dependencies")
+    if (set(manifest) != fields or type(schema) is not int or schema not in (1, 2, 3)
             or manifest["scope"] != "isolated-rehearsal"
             or not VERSION.fullmatch(str(manifest["version"]))
             or not COMMIT.fullmatch(str(manifest["commit"]))
             or manifest["files"] != files):
         raise ValueError("发行清单、文件身份或范围不匹配")
     dictionaries = dictionary_scope(release, files)
-    if schema == 2:
-        catalog, _ = dictionaries or ({}, {})
-        release_platforms.verify_components(release, manifest["platform"], manifest["architecture"], files, catalog)
+    if schema in (2, 3):
+        if dictionaries is None:
+            raise ValueError("平台发行包缺少资源清单")
+        catalog, scope = dictionaries
+        release_platforms.verify_components(
+            release, manifest["platform"], manifest["architecture"], files, catalog, product=schema == 3,
+        )
+        if schema == 3 and (not scope["base_payload"]
+                or manifest["dependencies"] != release_platforms.dependencies(manifest["platform"])):
+            raise ValueError("独立工件缺少批准的基础词库或锁定运行依赖")
     return manifest
 
 
-def seal(release, version, commit, *, platform=None):
+def seal(release, version, commit, *, platform=None, product=False):
     release = isolated(release)
     if not VERSION.fullmatch(version) or not COMMIT.fullmatch(commit):
         raise ValueError("发行版本或提交无效")
-    if platform is not None and platform not in release_platforms.ARCHITECTURES:
+    if (platform is not None or product) and platform not in release_platforms.ARCHITECTURES:
         raise ValueError("发行平台无效")
     path = release / MANIFEST
     if path.exists():
         existing = verify(release)
-        if (existing["version"], existing["commit"], existing.get("platform")) == (version, commit, platform):
+        if ((existing["version"], existing["commit"], existing.get("platform")) == (version, commit, platform)
+                and (existing["schema_version"] == 3) == product):
             return existing
         raise ValueError("不可改写已封装清单")
     files = records(release)
@@ -208,9 +218,15 @@ def seal(release, version, commit, *, platform=None):
                 "version": version, "commit": commit, "files": files}
     if platform is not None:
         architecture = release_platforms.ARCHITECTURES[platform]
-        catalog, _ = dictionaries or ({}, {})
-        release_platforms.verify_components(release, platform, architecture, files, catalog)
+        if dictionaries is None:
+            raise ValueError("平台发行包缺少资源清单")
+        catalog, scope = dictionaries
+        release_platforms.verify_components(release, platform, architecture, files, catalog, product=product)
         manifest.update(schema_version=2, platform=platform, architecture=architecture)
+        if product:
+            if not scope["base_payload"]:
+                raise ValueError("独立工件须包含批准的基础词库")
+            manifest.update(schema_version=3, dependencies=release_platforms.dependencies(platform))
     atomic_json(path, manifest)
     return verify(release)
 
@@ -222,7 +238,7 @@ def signature_request(release):
     raw = (release / MANIFEST).read_bytes()
     schema = manifest["schema_version"]
     identity = ({"platform": manifest["platform"], "architecture": manifest["architecture"]}
-                if schema == 2 else {})
+                if schema in (2, 3) else {})
     return {"schema_version": schema, "purpose": f"cloudleaf-release-manifest-v{schema}",
             "file": MANIFEST, "signed_input": "raw-manifest-bytes",
             "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
@@ -266,7 +282,7 @@ def check_transition(previous, proposed):
     if previous["version"] == proposed["version"] and previous != proposed:
         raise ValueError("相同版本不能指向不同构建")
     active, incoming = previous.get("platform"), proposed.get("platform")
-    if active == incoming:
+    if active == incoming and previous.get("architecture") == proposed.get("architecture"):
         return
     if active is None and incoming == release_platforms.WINDOWS:
         if release_platforms.WINDOWS_BINARIES <= {row["path"] for row in previous["files"]}:
@@ -306,6 +322,10 @@ def preflight(root, release):
     if platform := proposed.get("platform"):
         report["proposed"].update(platform=platform, architecture=proposed["architecture"])
         report["product"] = release_platforms.availability(platform, proposed["files"], read_json(release / DICTIONARY_SCOPE))
+        if proposed["schema_version"] == 3:
+            report["product"]["settings_ui_present"] = True
+            report["product"]["clipboard_owner_present"] = platform == release_platforms.LINUX
+            report["dependencies"] = release_platforms.dependency_status(platform, proposed["architecture"])
     if previous and previous.get("platform"):
         report["active"].update(platform=previous["platform"], architecture=previous["architecture"])
     return report
@@ -398,6 +418,7 @@ def main():
     seal_cmd.add_argument("version")
     seal_cmd.add_argument("commit")
     seal_cmd.add_argument("--platform", choices=release_platforms.ARCHITECTURES)
+    seal_cmd.add_argument("--product", action="store_true")
     dictionaries = commands.add_parser("stamp-dictionaries")
     dictionaries.add_argument("release", type=Path)
     dictionaries.add_argument("--base-payload")
@@ -416,7 +437,8 @@ def main():
     settings = cli.parse_args()
     match settings.command:
         case "seal":
-            output = seal(settings.release, settings.version, settings.commit, platform=settings.platform)
+            output = seal(settings.release, settings.version, settings.commit,
+                          platform=settings.platform, product=settings.product)
         case "stamp-dictionaries":
             output = stamp_dictionaries(settings.release, settings.base_payload)
         case "signature-request":

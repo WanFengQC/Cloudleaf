@@ -3,8 +3,9 @@ use cloudleaf_input::{InputConfig, InputEngine, LanguageSnapshot, SearchSnapshot
 use cloudleaf_settings::{
     InputPreferences, InputPreferencesRepository, InputSettingsStatus, LanguageResourceConfig,
     LanguageResourceIdentity, LanguageResourceManager, LanguageResourceRepository,
-    ResourceAdmission, ResourceError, ResourceReceipt, ResourceState, prepare_user_layer,
-    product_search_config, startup_snapshot,
+    ResourceAdmission, ResourceError, ResourceReceipt, ResourceState, RuntimeSettingsReason,
+    RuntimeSettingsReceipt, RuntimeSettingsStatus, prepare_user_layer, product_search_config,
+    startup_snapshot,
 };
 use cloudleaf_types::InputMode;
 use cloudleaf_user::{ErrorKind, Store, UserDictionary};
@@ -107,10 +108,19 @@ impl Update {
 
 struct Exchange {
     update: Mutex<Update>,
-    active: Mutex<Option<(Weak<Resource>, bool)>>,
+    active: Mutex<Option<ActiveReceipt>>,
     stop: AtomicBool,
     #[cfg(unix)]
     definition_version: AtomicU64,
+}
+
+#[derive(Clone)]
+struct ActiveReceipt {
+    resource: Weak<Resource>,
+    resource_state: ResourceState,
+    preferences: InputPreferences,
+    pending_settings: u64,
+    settings_state: u32,
 }
 
 struct Host {
@@ -163,6 +173,21 @@ impl Active {
 
     pub(super) fn resource_generation(&self) -> u64 {
         self.resource.generation
+    }
+
+    #[cfg(unix)]
+    pub(super) fn input_settings_revision(&self) -> u64 {
+        self.preferences.revision
+    }
+
+    #[cfg(unix)]
+    pub(super) fn translation_shortcut(&self, letter: char) -> u32 {
+        let shortcuts = self.preferences.translation_shortcuts;
+        match Some(letter.to_ascii_uppercase()) {
+            key if shortcuts.candidate == key => 1,
+            key if shortcuts.selection == key => 2,
+            _ => 0,
+        }
     }
 
     pub(super) fn annotations(&self) -> bool {
@@ -262,10 +287,13 @@ impl Active {
             }
         }
         if let Ok(mut mailbox) = self.host.exchange.active.try_lock() {
-            *mailbox = Some((
-                Arc::downgrade(&self.resource),
-                self.resource_state == ResourceState::Deferred,
-            ));
+            *mailbox = Some(ActiveReceipt {
+                resource: Arc::downgrade(&self.resource),
+                resource_state: self.resource_state,
+                preferences: self.preferences.clone(),
+                pending_settings: self.settings_revision,
+                settings_state: self.settings_state,
+            });
         }
         modified
             || previous
@@ -472,6 +500,7 @@ struct Watch {
     desired: Option<LanguageResourceConfig>,
     latest_index: Weak<SearchSnapshot>,
     last_receipt: Option<(ResourceReceipt, Instant)>,
+    last_settings: Option<(RuntimeSettingsReceipt, Instant)>,
     #[cfg(unix)]
     definition_config: Option<Vec<u8>>,
     #[cfg(unix)]
@@ -493,6 +522,7 @@ impl Watch {
             desired: None,
             latest_index: Weak::new(),
             last_receipt: None,
+            last_settings: None,
             #[cfg(unix)]
             definition_config: None,
             #[cfg(unix)]
@@ -516,6 +546,7 @@ impl Watch {
             thread::park_timeout(POLL_INTERVAL);
         }
         repository.remove_receipt(&self.host_id);
+        RuntimeSettingsReceipt::remove(&self.config, &self.host_id);
     }
 
     #[cfg(unix)]
@@ -731,20 +762,11 @@ impl Watch {
     }
 
     fn publish(&mut self, repository: &LanguageResourceRepository, exchange: &Exchange) {
-        let Ok(slot) = exchange.active.lock() else {
+        let Some(active) = exchange.active.lock().ok().and_then(|slot| slot.clone()) else {
             return;
         };
-        let Some((resource, deferred)) = slot
-            .as_ref()
-            .and_then(|(weak, deferred)| Some((weak.upgrade()?, *deferred)))
-        else {
+        let Some(resource) = active.resource.upgrade() else {
             return;
-        };
-        drop(slot);
-        let state = if deferred {
-            ResourceState::Deferred
-        } else {
-            self.update.resource_state
         };
         let receipt = ResourceReceipt {
             host_id: self.host_id.clone(),
@@ -757,7 +779,7 @@ impl Watch {
             active: resource.identity.clone(),
             user_generation: resource.user_generation,
             user_error: None,
-            state,
+            state: active.resource_state,
             error: Some(self.update.detail.to_owned()),
         };
         if self
@@ -767,6 +789,38 @@ impl Watch {
             && repository.publish_receipt(&receipt).is_ok()
         {
             self.last_receipt = Some((receipt, Instant::now()));
+        }
+        let (status, reason) = match active.settings_state {
+            2 => (
+                RuntimeSettingsStatus::Deferred,
+                Some(RuntimeSettingsReason::CompositionOrCommit),
+            ),
+            3 => (
+                RuntimeSettingsStatus::Rejected,
+                Some(RuntimeSettingsReason::InvalidFile),
+            ),
+            _ => (RuntimeSettingsStatus::Applied, None),
+        };
+        let settings = RuntimeSettingsReceipt {
+            host_id: self.host_id.clone(),
+            process_id: std::process::id(),
+            configuration_directory: Some(self.config.clone()),
+            generation: active.preferences.revision,
+            pending_revision: (active.pending_settings != active.preferences.revision)
+                .then_some(active.pending_settings),
+            active: active.preferences,
+            dictionary_version: Some(resource.identity.snapshot_sha256.clone()),
+            status,
+            reason,
+            updated_at_ms: 0,
+        };
+        if self
+            .last_settings
+            .as_ref()
+            .is_none_or(|(old, last)| old != &settings || last.elapsed() >= Duration::from_secs(2))
+            && settings.clone().publish(&self.config).is_ok()
+        {
+            self.last_settings = Some((settings, Instant::now()));
         }
     }
 }

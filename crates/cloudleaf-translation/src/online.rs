@@ -11,6 +11,15 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// 面向授权界面只显示 scheme、主机和必要端口。
+pub fn endpoint_origin(endpoint: &str) -> Result<String, TranslationError> {
+    let url = Url::parse(endpoint).map_err(|_| TranslationError::InvalidConfig)?;
+    match url.scheme() {
+        "http" | "https" => Ok(url.origin().ascii_serialization()),
+        _ => Err(TranslationError::InvalidConfig),
+    }
+}
+
 #[derive(Clone)]
 pub struct OpenAiCompatibleConfig {
     pub identity: ProviderIdentity,
