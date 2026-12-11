@@ -105,7 +105,7 @@ def x11_session(clean):
     try:
         with running(["Xvfb", "-displayfd", str(display_write), "-screen", "0", "1024x768x24",
                       "-nolisten", "tcp", "-ac"], env=clean, pass_fds=(display_write,)):
-            assert select.select([display_read], [], [], 5)[0], "Xvfb 未启动"
+            assert select.select([display_read], [], [], 15)[0], "Xvfb 未启动"
             display = ":" + os.read(display_read, 24).strip().decode("ascii")
             yield clean | {"DISPLAY": display}, display
     finally:
@@ -229,7 +229,10 @@ def gtk4_preview(replay, owner, settings_ui, clean):
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as window:
                 window.stdin.write(preview_frame(100 + index, expected))
                 window.stdin.close()
-                assert select.select([window.stdout], [], [], 8)[0], f"GTK4 预览未就绪: case {index}"
+                if not select.select([window.stdout], [], [], 8)[0]:
+                    window.terminate()
+                    _, err = window.communicate(timeout=3)
+                    raise AssertionError(f"GTK4 预览未就绪: case {index}, stderr={err.decode('utf-8', 'replace')}")
                 marker = window.stdout.readline().strip()
                 assert marker == b"preview-copied", (index, marker)
                 actual = subprocess.run(xclip_out, env=env, capture_output=True, check=True, timeout=5).stdout

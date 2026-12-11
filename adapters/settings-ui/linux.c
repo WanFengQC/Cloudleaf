@@ -593,7 +593,7 @@ static gboolean preview_verify_trigger(gpointer data) {
     if (preview->copied) {
         return G_SOURCE_REMOVE;
     }
-    gtk_widget_activate(preview->copy_button);
+    g_signal_emit_by_name(preview->copy_button, "clicked");
     if (preview->copied) {
         GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(preview->window));
         if (clipboard) {

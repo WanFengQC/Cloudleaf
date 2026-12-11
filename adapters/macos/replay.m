@@ -501,9 +501,12 @@ int main(int argc, char *argv[]) {
         ReplayClient *selectionClient = [[ReplayClient alloc] init];
         verifySelectionMatrix(controller, selectionClient, other);
 
-        // 确认 Unknown 提交未在用户目录产生自动学习词库文件。
+        // 确认 Unknown 提交未在用户目录产生任何自动学习或词库数据文件（仅允许锁文件 .writer.guard）。
         NSArray<NSString *> *userEntries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:users error:NULL];
-        require(userEntries.count == 0, @"Unknown IMK commits unexpectedly wrote user learning data");
+        for (NSString *entry in userEntries) {
+            require([entry isEqualToString:@".writer.guard"],
+                    [NSString stringWithFormat:@"Unknown IMK commits unexpectedly wrote user file: %@", entry]);
+        }
 
         [controller deactivateServer:selectionClient];
         controller = nil;
