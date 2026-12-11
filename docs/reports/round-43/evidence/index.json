@@ -1,0 +1,169 @@
+{
+  "schema_version": 1,
+  "round": "43A",
+  "title": "三平台真实验收前置修复",
+  "branch": "codex/integration-round21",
+  "baseline_head": "a152f2a363bda6960d6322dbb45cf3e5ee0bca0f",
+  "design_commit": "ddae7288d05a1d2a67110faa22d8aed0b35be37a",
+  "implementation_commit": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+  "main_head_unchanged": "a564fd47b0f054ff360592af3ccb8d744021160f",
+  "desktop_acceptance": "not-run/user-paused",
+  "cl010": "closed",
+  "signature_status": "unsigned",
+  "preserved_defaults": {
+    "rust_msrv": "1.90.0",
+    "edition": "2024",
+    "search_ranker": "lexical",
+    "decoding": "Greedy",
+    "research_resources": "disabled",
+    "online_translation": "disabled",
+    "native_abi_version": 2,
+    "windows_immersive_support": "not_declared",
+    "windows_systray_support": "not_declared"
+  },
+  "formal_metrics": {
+    "top1": null,
+    "top5": null,
+    "mrr": null,
+    "modern_frequency": "unknown"
+  },
+  "local_verification": {
+    "head": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+    "standard_checks_passed": 16,
+    "standard_checks_total": 16,
+    "rust_tests": {
+      "passed": 591,
+      "failed": 0,
+      "ignored": 20
+    },
+    "python_tests": {
+      "passed": 243,
+      "failed": 0
+    },
+    "existing_specialty_checks_passed": 8,
+    "existing_specialty_checks_total": 8,
+    "round43a_specialty_checks_passed": 5,
+    "round43a_specialty_checks_total": 5,
+    "round43a_specialties": [
+      "round43a-dd9abf4-special-snapshot-20switches",
+      "round43a-dd9abf4-special-tsf-display-attr",
+      "round43a-dd9abf4-special-tsf-registration",
+      "round43a-dd9abf4-special-runtime-io",
+      "round43a-dd9abf4-special-archive-baseline"
+    ],
+    "report_archive": {
+      "historical_source_files": 8790,
+      "round_directories": 43,
+      "baseline_rehydrated": true,
+      "errors": 0
+    }
+  },
+  "ci_runs": {
+    "core_ci": {
+      "run_id": 48696768532,
+      "head_sha": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+      "conclusion": "success",
+      "jobs": [
+        {
+          "name": "core (windows-latest)",
+          "id": 149685844317,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48696768532/job/149685844317"
+        },
+        {
+          "name": "core (ubuntu-latest)",
+          "id": 149685844667,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48696768532/job/149685844667"
+        }
+      ]
+    },
+    "native_adapter_builds": {
+      "run_id": 48696768460,
+      "head_sha": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+      "conclusion": "success",
+      "jobs": [
+        {
+          "name": "fcitx5",
+          "id": 149685844331,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48696768460/job/149685844331"
+        },
+        {
+          "name": "inputmethodkit",
+          "id": 149685844048,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48696768460/job/149685844048"
+        }
+      ]
+    }
+  },
+  "platform_archives": {
+    "windows-tsf": {
+      "version": "r43a.189",
+      "archive": "cloudleaf-r43a.189-windows-tsf-x86_64.zip",
+      "bytes": 16310281,
+      "sha256": "584e74f37957586872bbc85d6da1146503e6113f41ec09898c58cef39f05a1c4",
+      "manifest_sha256": "d0f5d05226adede09d1dddacf6bb24d2e9f0664e804d4d2511557eeb1d9b482e",
+      "signature_status": "unsigned",
+      "round42_to_round43a_replay": "passed"
+    },
+    "linux-fcitx5": {
+      "version": "r43a.11",
+      "archive": "cloudleaf-r43a.11-linux-fcitx5-x86_64.zip",
+      "bytes": 17820225,
+      "sha256": "4b16927d24c9b22dda340c909ec74bfa320d2d129028bf1569a3ceb69b2d0f96",
+      "manifest_sha256": "22f678464eaab696aa9c32e0c4e973b0c5a72d1e9aa75409c6113774065a9afd",
+      "signature_status": "unsigned",
+      "round42_to_round43a_replay": "passed"
+    },
+    "macos-inputmethodkit": {
+      "version": "r43a.11",
+      "archive": "cloudleaf-r43a.11-macos-inputmethodkit-arm64.zip",
+      "bytes": 15696840,
+      "sha256": "d51d91ba41ed3d84f68e95cc6a5099c0d9d38c24592195ad4a9c0121668fb0a8",
+      "manifest_sha256": "6ead499cde900e6517f913d2f25f1d4767ebcc34161de79db52452beba7d4f6a",
+      "signature_status": "unsigned",
+      "round42_to_round43a_replay": "passed"
+    }
+  },
+  "ci_artifacts_sha256": {
+    "integration-round43a-windows.zip": "776f7bb5d8359d40cf0f70b37a8efcd72a82cb23348dc195655dba573380d479",
+    "integration-round43a-linux.zip": "8ea55e4841591763aa59bd9eeb4b2031650d2dd7c8e6cf9ddb19b35251f175cd",
+    "core-performance-windows-latest.zip": "7bd1ab1fbbb9416b6e2468320815155ceb149d04436a7c5ba3f685f872e06b0e",
+    "core-performance-ubuntu-latest.zip": "7f2ee95681fa90effe950673aa4760c3c7ee66d6c0c8205a15a5b1e7f41dd311",
+    "cloudleaf-platform-windows-tsf.zip": "1fe975a960a234ee2fdfa25f1b3ce6a787f19aee74da10703672940975336992",
+    "native-fcitx5-ubuntu24.zip": "6cb9897cd94143c23fb1c9a2f1144baf182c379580e0e2cb5bcd6985242b06a1",
+    "native-inputmethodkit-macos15.zip": "303c3822f63fcbc632525cfe45fdd1370b8234ce22f02ae4eba9fd70999c54a9",
+    "cloudleaf-platform-linux-fcitx5.zip": "64a8dc3e711162ebcc35798eb167266362e3d45d970c2230f7165ca16436f1c9",
+    "cloudleaf-platform-macos-inputmethodkit.zip": "7a865ac994a97cd1326abaa4d1fd840bf881fa0805f7c8a84b64217569480824"
+  },
+  "protected_branches": {
+    "main": "a564fd47b0f054ff360592af3ccb8d744021160f",
+    "codex/cl007-009-contracts": "83a2666fa748b4ae9cba41a5880ba5353e71c9a3",
+    "codex/cl007-windows": "e0ab78c2786d652a3a19cb544b4dc83996e63264",
+    "codex/cl008-search": "59dabdc2f8a3dc87cbd7f19ed89401ee607f7954",
+    "codex/cl009-data": "3f26f34e00c0775124f87e150a021f99fb52c567",
+    "codex/input-round14": "714f8c9439148b23d2ce34dc3a4e672d59598c1d",
+    "codex/translation-round11": "cca77457ca3943ee5ad90d566a8d9ef6b8795cd2"
+  },
+  "draft_prs": [
+    {"number": 1, "state": "open", "draft": true, "head": "codex/cl007-009-contracts"},
+    {"number": 2, "state": "open", "draft": true, "head": "codex/cl008-search"},
+    {"number": 3, "state": "open", "draft": true, "head": "codex/cl009-data"},
+    {"number": 4, "state": "open", "draft": true, "head": "codex/cl007-windows"},
+    {"number": 5, "state": "open", "draft": true, "head": "codex/translation-round11"}
+  ],
+  "reports": [
+    "docs/reports/round-43/README.md",
+    "docs/reports/round-43/design.md",
+    "docs/reports/round-43/preflight-status.md",
+    "docs/reports/round-43/windows-tsf.md",
+    "docs/reports/round-43/shared-resource-snapshot.md",
+    "docs/reports/round-43/gnome-clipboard.md",
+    "docs/reports/round-43/macos-imk.md",
+    "docs/reports/round-43/runtime-io.md",
+    "docs/reports/round-43/docs-and-ci-sync.md",
+    "docs/reports/round-43/acceptance-preparation.md"
+  ]
+}
