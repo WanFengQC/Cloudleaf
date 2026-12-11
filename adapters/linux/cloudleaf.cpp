@@ -1,5 +1,6 @@
 #include "cloudleaf_native.h"
 #include "clipboard.h"
+#include "../settings-ui/clipboard_preview_protocol.h"
 
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/misc.h>
@@ -18,6 +19,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -26,6 +29,16 @@
 #include <utility>
 #include <vector>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
 
 namespace {
 
@@ -265,6 +278,8 @@ struct ContextState final : fx::InputContextProperty {
     unsigned int selectionCursor = 0;
     unsigned int selectionAnchor = 0;
     bool active = false;
+    // 按输入上下文持久化中英文模式，避免切应用或失焦后被强制重置为中文。
+    bool englishMode = false;
 };
 
 bool ownsTaskSource(const fx::InputContext &context, const ContextState &state,
@@ -381,6 +396,7 @@ public:
         timer_.reset();
         capabilityChanged_.reset();
         focusOut_.reset();
+        closePreview();
         if (states_.registered()) {
             instance_.inputContextManager().foreach([this](fx::InputContext *context) {
                 auto *state = context->propertyFor(&states_);
@@ -450,7 +466,14 @@ public:
         const auto key = normalize(event.key());
         if (session && key && cloudleaf_session_key(session.get(), key->kind, key->scalar)) {
             event.filterAndAccept();
+            const auto watched = context->watch();
             deliver(*context, session);
+            if (auto *current = watched.get()) {
+                auto &latest = *current->propertyFor(&states_);
+                if (latest.session == session) {
+                    latest.englishMode = cloudleaf_session_status(session.get()).mode == 1;
+                }
+            }
         }
     }
 
@@ -525,9 +548,10 @@ private:
         state.visibleTaskState = 0;
         cloudleaf_session_bind_context(state.session.get(), state.document, state.epoch, 0);
         cloudleaf_session_lifecycle(state.session.get(), CLOUDLEAF_ACTIVATE);
+        const uint32_t desired = state.englishMode ? 1 : 0;
         const auto snapshot = cloudleaf_session_status(state.session.get());
-        if (snapshot.mode == 1) {
-            cloudleaf_session_mode(state.session.get(), 0);
+        if (snapshot.mode != desired) {
+            cloudleaf_session_mode(state.session.get(), desired);
         }
         return canUse(context);
     }
@@ -587,9 +611,11 @@ private:
             const auto task = cloudleaf_session_task(session.get());
             if (task.id && task.id == state.visibleTask && task.state == state.visibleTaskState &&
                 task.result.length && ownsTaskSource(*context, state, task)) {
-                const auto result = clipboard_.start(context->display(), copyText(task.result));
+                const auto text = copyText(task.result);
+                const auto result = clipboard_.start(context->display(), text);
                 if (result == cloudleaf::clipboard::Result::Pending) {
                     clipboardTask_ = task.id;
+                    clipboardText_ = text;
                     clipboardContext_ = context->watch();
                 }
                 reportClipboard(*context, result);
@@ -638,8 +664,11 @@ private:
         if (!context || !canUse(*context) || !states_.registered()) {
             return;
         }
-        const auto session = context->propertyFor(&states_)->session;
-        if (session && cloudleaf_session_mode(session.get(), status(context).mode == 0)) {
+        auto &state = *context->propertyFor(&states_);
+        const auto session = state.session;
+        const bool nextEnglish = status(context).mode == 0;
+        if (session && cloudleaf_session_mode(session.get(), nextEnglish ? 1 : 0)) {
+            state.englishMode = nextEnglish;
             const auto target = context->watch();
             refresh(*context, session);
             if (auto *current = target.get()) {
@@ -678,8 +707,134 @@ private:
         pollClipboard();
     }
 
+    enum class PreviewLaunch { Opened, MissingGui, Failed };
+
+    static bool sendBounded(int fd, const uint8_t *data, size_t size,
+                            std::chrono::steady_clock::time_point deadline) {
+        size_t offset = 0;
+        while (offset < size) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0) {
+                return false;
+            }
+            pollfd item{fd, POLLOUT, 0};
+            const int ready = ::poll(&item, 1, static_cast<int>(remaining));
+            if (ready < 0 && errno == EINTR) {
+                continue;
+            }
+            if (ready <= 0) {
+                return false;
+            }
+            const ssize_t sent = ::send(fd, data + offset, size - offset, MSG_NOSIGNAL);
+            if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                continue;
+            }
+            if (sent <= 0) {
+                return false;
+            }
+            offset += static_cast<size_t>(sent);
+        }
+        return true;
+    }
+
+    void reapPreview() {
+        if (previewPid_ <= 0) {
+            return;
+        }
+        const pid_t result = ::waitpid(previewPid_, nullptr, WNOHANG);
+        if (result == previewPid_ || (result < 0 && errno == ECHILD)) {
+            previewPid_ = -1;
+        }
+    }
+
+    void closePreview() {
+        reapPreview();
+        if (previewPid_ <= 0) {
+            return;
+        }
+        ::kill(previewPid_, SIGTERM);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const pid_t result = ::waitpid(previewPid_, nullptr, WNOHANG);
+            if (result == previewPid_ || (result < 0 && errno == ECHILD)) {
+                previewPid_ = -1;
+                return;
+            }
+            const struct timespec pause{0, 10000000};
+            ::nanosleep(&pause, nullptr);
+        }
+        ::kill(previewPid_, SIGKILL);
+        while (::waitpid(previewPid_, nullptr, 0) < 0 && errno == EINTR) {}
+        previewPid_ = -1;
+    }
+
+    PreviewLaunch openClipboardPreview(uint64_t taskId, const std::string &text) {
+        if (helper_.empty()) {
+            return PreviewLaunch::MissingGui;
+        }
+        const auto gui = std::filesystem::path(helper_).parent_path() / "cloudleaf-settings-ui";
+        std::error_code fsError;
+        if (!std::filesystem::is_regular_file(gui, fsError)) {
+            return PreviewLaunch::MissingGui;
+        }
+        uint8_t header[CL_CLIPBOARD_PREVIEW_HEADER_BYTES];
+        if (!cl_preview_encode_header(header, taskId, text.size())) {
+            return PreviewLaunch::Failed;
+        }
+        // 单实例预览：重新请求复制时关闭旧预览窗，避免堆积多个窗口。
+        closePreview();
+        int sockets[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+            return PreviewLaunch::Failed;
+        }
+        const int flags = ::fcntl(sockets[0], F_GETFL);
+        if (flags < 0 || ::fcntl(sockets[0], F_SETFL, flags | O_NONBLOCK) < 0) {
+            ::close(sockets[0]);
+            ::close(sockets[1]);
+            return PreviewLaunch::Failed;
+        }
+        posix_spawn_file_actions_t actions;
+        int error = ::posix_spawn_file_actions_init(&actions);
+        pid_t child = -1;
+        if (error == 0) {
+            error = ::posix_spawn_file_actions_adddup2(&actions, sockets[1], STDIN_FILENO);
+            if (error == 0) {
+                error = ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+            }
+            if (error == 0) {
+                error = ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+            }
+            if (error == 0) {
+                const auto program = gui.string();
+                const char *argv[] = {program.c_str(), "--clipboard-preview", nullptr};
+                error = ::posix_spawn(&child, program.c_str(), &actions, nullptr,
+                                      const_cast<char *const *>(argv), environ);
+            }
+            ::posix_spawn_file_actions_destroy(&actions);
+        }
+        ::close(sockets[1]);
+        if (error != 0 || child <= 0) {
+            ::close(sockets[0]);
+            return error == ENOENT ? PreviewLaunch::MissingGui : PreviewLaunch::Failed;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        const bool sent = sendBounded(sockets[0], header, sizeof(header), deadline) &&
+                          sendBounded(sockets[0], reinterpret_cast<const uint8_t *>(text.data()),
+                                      text.size(), deadline);
+        ::close(sockets[0]);
+        if (!sent) {
+            previewPid_ = child;
+            closePreview();
+            return PreviewLaunch::Failed;
+        }
+        previewPid_ = child;
+        return PreviewLaunch::Opened;
+    }
+
     void pollClipboard() {
         using C = cloudleaf::clipboard::Result;
+        reapPreview();
         if (!clipboardTask_) {
             clipboard_.poll();
             return;
@@ -691,15 +846,31 @@ private:
             if (task.id == clipboardTask_ && ownsTaskSource(*context, state, task)) {
                 const auto result = clipboard_.poll();
                 if (result != C::Pending) {
+                    const auto taskId = clipboardTask_;
+                    const auto text = std::move(clipboardText_);
                     clipboardTask_ = 0;
+                    clipboardText_.clear();
                     clipboardContext_ = {};
-                    reportClipboard(*context, result);
+                    if (result == C::NoProtocol) {
+                        const auto launched = openClipboardPreview(taskId, text);
+                        const char *notice =
+                            launched == PreviewLaunch::Opened
+                                ? "当前合成器不支持后台剪贴板，已打开独立预览窗口；请点击「复制译文」"
+                            : launched == PreviewLaunch::MissingGui
+                                ? "当前合成器不支持后台剪贴板，且缺少云笺 GTK4 预览程序，请手动复制上方译文"
+                                : "当前合成器不支持后台剪贴板，无法打开预览窗口，请手动复制上方译文";
+                        context->inputPanel().setAuxUp(fx::Text(notice));
+                        context->updateUserInterface(fx::UserInterfaceComponent::InputPanel);
+                    } else {
+                        reportClipboard(*context, result);
+                    }
                 }
                 return;
             }
         }
         clipboard_.cancelPending();
         clipboardTask_ = 0;
+        clipboardText_.clear();
         clipboardContext_ = {};
     }
 
@@ -712,6 +883,7 @@ private:
             state->active = false;
         }
         if (const auto session = std::move(state->session)) {
+            state->englishMode = cloudleaf_session_status(session.get()).mode == 1;
             ++state->epoch;
             cloudleaf_session_bind_context(session.get(), state->document, state->epoch, 1);
             cloudleaf_session_lifecycle(session.get(), event);
@@ -728,7 +900,9 @@ private:
     const std::string helper_;
     cloudleaf::clipboard::Clipboard clipboard_;
     uint64_t clipboardTask_ = 0;
+    std::string clipboardText_;
     fx::TrackableObjectReference<fx::InputContext> clipboardContext_;
+    pid_t previewPid_ = -1;
     fx::SimpleAction toolAction_;
     fx::Menu toolMenu_;
     std::array<ToolAction, 10> tools_;

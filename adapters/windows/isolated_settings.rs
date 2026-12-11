@@ -183,7 +183,7 @@ impl Runtime {
         }
         let heartbeat = self
             .owner_heartbeat
-            .is_some_and(|last| last.elapsed() >= Duration::from_secs(2));
+            .is_some_and(|last| last.elapsed() >= Duration::from_secs(4));
         if self.dirty || heartbeat {
             self.dirty = !self.watch.publish(
                 self.generation,

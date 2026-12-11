@@ -1,10 +1,17 @@
+#define _POSIX_C_SOURCE 200809L
 #define GDK_VERSION_MIN_REQUIRED GDK_VERSION_4_0
 #define GDK_VERSION_MAX_ALLOWED GDK_VERSION_4_0
+#include <errno.h>
 #include <gtk/gtk.h>
 #include <json-glib/json-glib.h>
+#include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "bridge.h"
+#include "clipboard_preview_protocol.h"
 #include "request.h"
 
 typedef struct {
@@ -299,13 +306,18 @@ static gboolean exchange(Settings *ui, Button button, const char *path) {
     json_generator_set_root(generator, document);
     gsize size;
     g_autofree char *command = json_generator_to_data(generator, &size);
-    g_autofree char *reply = cloudleaf_settings_exchange(&ui->connection, command, size, secret, length);
+    g_autofree char *reply = cloudleaf_settings_exchange_timeout(
+        &ui->connection, command, size, secret, length, form_request_timeout_ms(button));
     if (secret) cloudleaf_settings_clear(secret, length);
     g_autoptr(JsonParser) parser = json_parser_new();
     if (!reply || !json_parser_load_from_data(parser, reply, -1, NULL) ||
         !JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)) ||
         number(json_node_get_object(json_parser_get_root(parser)), "version", 0) != 1) {
-        gtk_label_set_text(ui->fault, "设置后台不可用，请重新打开设置中心。");
+        gtk_label_set_text(
+            ui->fault,
+            ui->connection.last_timed_out
+                ? "后台操作等待超时，已断开旧连接防止重复执行或结果错位；请核对实际状态后重新打开设置中心。"
+                : "设置后台不可用，请重新打开设置中心。");
         cloudleaf_settings_close(&ui->connection);
         return FALSE;
     }
@@ -508,7 +520,162 @@ static void activate(GtkApplication *application, Settings *ui) {
     if (ui->smoke) g_timeout_add(300, smoke, ui);
 }
 
+typedef struct {
+    GtkWindow *window;
+    GtkLabel *status;
+    GtkWidget *copy_button;
+    uint64_t task_id;
+    char *text;
+    gboolean verify_mode;
+    gboolean copied;
+} ClipboardPreview;
+
+static int read_exact_stdin(uint8_t *buffer, size_t length, int timeout_ms) {
+    size_t offset = 0;
+    const gint64 deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+    while (offset < length) {
+        const gint64 remaining_us = deadline - g_get_monotonic_time();
+        if (remaining_us <= 0) return 0;
+        const int wait_ms = (int)((remaining_us + 999) / 1000);
+        struct pollfd item = {.fd = STDIN_FILENO, .events = POLLIN};
+        const int ready = poll(&item, 1, wait_ms);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) return 0;
+        const ssize_t count = read(STDIN_FILENO, buffer + offset, length - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return 0;
+        offset += (size_t)count;
+    }
+    return 1;
+}
+
+static int load_preview_frame(uint64_t *task_id, char **out_text) {
+    uint8_t header[CL_CLIPBOARD_PREVIEW_HEADER_BYTES];
+    uint32_t text_len = 0;
+    if (!read_exact_stdin(header, sizeof(header), 2000) ||
+        !cl_preview_decode_header(header, task_id, &text_len)) {
+        return 0;
+    }
+    char *text = g_malloc((gsize)text_len + 1);
+    if (!read_exact_stdin((uint8_t *)text, (size_t)text_len, 2000) ||
+        memchr(text, 0, (size_t)text_len) != NULL ||
+        !g_utf8_validate(text, (gssize)text_len, NULL)) {
+        g_free(text);
+        return 0;
+    }
+    text[text_len] = '\0';
+    *out_text = text;
+    return 1;
+}
+
+static void preview_copy_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    ClipboardPreview *preview = data;
+    GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(preview->window));
+    if (!clipboard || !preview->text || !*preview->text) {
+        gtk_label_set_text(preview->status, "无法获取当前窗口剪贴板，请手动选中上方译文复制。");
+        return;
+    }
+    /* 仅在用户显式点击后调用 GDK Clipboard API 写入本次译文，不读取原有剪贴板。 */
+    gdk_clipboard_set_text(clipboard, preview->text);
+    preview->copied = TRUE;
+    gtk_label_set_text(preview->status, "已将译文交给系统剪贴板；粘贴完成后可关闭本窗口。");
+}
+
+static void preview_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    ClipboardPreview *preview = data;
+    gtk_window_close(preview->window);
+}
+
+static gboolean preview_verify_trigger(gpointer data) {
+    ClipboardPreview *preview = data;
+    if (preview->copied) {
+        return G_SOURCE_REMOVE;
+    }
+    gtk_widget_activate(preview->copy_button);
+    if (preview->copied) {
+        GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(preview->window));
+        if (clipboard) {
+            gdk_display_sync(gdk_clipboard_get_display(clipboard));
+        }
+        fputs("preview-copied\n", stdout);
+        fflush(stdout);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void activate_preview(GtkApplication *application, gpointer data) {
+    ClipboardPreview *preview = data;
+    preview->window = GTK_WINDOW(gtk_application_window_new(application));
+    gtk_window_set_title(preview->window, "云笺译文预览与复制");
+    gtk_window_set_default_size(preview->window, 560, 340);
+
+    GtkWidget *layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_start(layout, 16);
+    gtk_widget_set_margin_end(layout, 16);
+    gtk_widget_set_margin_top(layout, 14);
+    gtk_widget_set_margin_bottom(layout, 14);
+    gtk_window_set_child(preview->window, layout);
+
+    g_autofree char *caption = g_strdup_printf(
+        "当前图形会话不支持后台直接写入剪贴板（任务 #%" G_GUINT64_FORMAT "）。\n"
+        "请核对下方译文后点击「复制译文」，或手动选择复制；不会自动粘贴或改动原文档。",
+        (guint64)preview->task_id);
+    GtkWidget *intro = gtk_label_new(caption);
+    gtk_label_set_wrap(GTK_LABEL(intro), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(intro), 0);
+    gtk_box_append(GTK_BOX(layout), intro);
+
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *view = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(view), FALSE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), preview->text, -1);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
+    gtk_box_append(GTK_BOX(layout), scroll);
+
+    preview->status = GTK_LABEL(gtk_label_new("等待用户点击「复制译文」（未改动系统剪贴板）。"));
+    gtk_label_set_wrap(preview->status, TRUE);
+    gtk_label_set_xalign(preview->status, 0);
+    gtk_box_append(GTK_BOX(layout), GTK_WIDGET(preview->status));
+
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(actions, GTK_ALIGN_END);
+    preview->copy_button = gtk_button_new_with_label("复制译文");
+    g_signal_connect(preview->copy_button, "clicked", G_CALLBACK(preview_copy_clicked), preview);
+    gtk_box_append(GTK_BOX(actions), preview->copy_button);
+    GtkWidget *close_button = gtk_button_new_with_label("关闭");
+    g_signal_connect(close_button, "clicked", G_CALLBACK(preview_close_clicked), preview);
+    gtk_box_append(GTK_BOX(actions), close_button);
+    gtk_box_append(GTK_BOX(layout), actions);
+
+    gtk_window_present(preview->window);
+    if (preview->verify_mode) {
+        g_timeout_add(120, preview_verify_trigger, preview);
+    }
+}
+
+static int run_clipboard_preview(char *program, gboolean verify_mode) {
+    ClipboardPreview preview = {.verify_mode = verify_mode};
+    if (!load_preview_frame(&preview.task_id, &preview.text)) {
+        return 3;
+    }
+    GtkApplication *app = gtk_application_new("cn.cloudleaf.preview", G_APPLICATION_NON_UNIQUE);
+    g_signal_connect(app, "activate", G_CALLBACK(activate_preview), &preview);
+    char *app_argv[] = {program, NULL};
+    const int result = g_application_run(G_APPLICATION(app), 1, app_argv);
+    g_object_unref(app);
+    g_free(preview.text);
+    return result;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "--clipboard-preview") ||
+                      !strcmp(argv[1], "--clipboard-preview-verify"))) {
+        return run_clipboard_preview(argv[0], !strcmp(argv[1], "--clipboard-preview-verify"));
+    }
     Settings ui = {.executable = argv[0], .smoke = argc == 2 && !strcmp(argv[1], "--smoke")};
     if (argc != 1 && !ui.smoke) return 2;
     ui.application = gtk_application_new("cn.cloudleaf.settings", G_APPLICATION_NON_UNIQUE);

@@ -335,7 +335,7 @@ impl Runtime {
         }
         let heartbeat = self
             .owner_heartbeat
-            .is_some_and(|last| last.elapsed() >= Duration::from_secs(2));
+            .is_some_and(|last| last.elapsed() >= Duration::from_secs(4));
         if (self.dirty || heartbeat)
             && let Ok(mut out) = self.exchange.outgoing.try_lock()
         {
@@ -455,7 +455,7 @@ fn watch(
         }
         if let Some(receipt) = &outgoing
             && (updated
-                || !native && heartbeat.is_none_or(|last| last.elapsed() >= Duration::from_secs(2)))
+                || !native && heartbeat.is_none_or(|last| last.elapsed() >= Duration::from_secs(4)))
             && repo.publish_receipt(receipt).is_ok()
         {
             heartbeat = Some(Instant::now());

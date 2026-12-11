@@ -10,6 +10,138 @@ use windows::Win32::{
 use windows_core::{Error, PCWSTR, Result};
 
 const KEY: &str = "Software\\Classes\\CLSID\\{F573E0D6-2C67-4FD8-A75A-7A58278DC1B0}";
+const SERVICE_DISPLAY_NAME: &str = "云笺 Cloudleaf 输入服务";
+const PROFILE_DISPLAY_NAME: &str = "云笺 Cloudleaf";
+
+/// 本轮显式声明的 TSF 类别；IMMERSIVESUPPORT 与 SYSTRAYSUPPORT 留待真机与标准托盘模式项就绪后评估。
+const REGISTERED_CATEGORIES: [windows_core::GUID; 3] = [
+    GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+];
+
+trait RegistryOps {
+    fn com_exists(&self) -> Result<bool>;
+    fn tip_exists(&self) -> Result<bool>;
+    fn reserve_com(&self) -> Result<()>;
+    fn write_com_server(&self, dll_path: &str, service_name: &str) -> Result<()>;
+    fn remove_com(&self) -> Result<()>;
+    fn register_tip(&self) -> Result<()>;
+    fn unregister_tip(&self) -> Result<()>;
+    fn add_profile(&self, profile_name: &str) -> Result<()>;
+    fn enable_profile(&self) -> Result<()>;
+    fn remove_profile(&self) -> Result<()>;
+    fn register_category(&self, category: &windows_core::GUID) -> Result<()>;
+    fn unregister_category(&self, category: &windows_core::GUID) -> Result<()>;
+}
+
+struct SystemOps {
+    profiles: ITfInputProcessorProfiles,
+    categories: ITfCategoryMgr,
+}
+
+impl SystemOps {
+    fn open() -> Result<Self> {
+        Ok(Self {
+            profiles: profiles()?,
+            categories: categories()?,
+        })
+    }
+}
+
+impl RegistryOps for SystemOps {
+    fn com_exists(&self) -> Result<bool> {
+        registered_com()
+    }
+
+    fn tip_exists(&self) -> Result<bool> {
+        // 安全：枚举系统已登记服务，只比较 GUID，不读取用户输入。
+        unsafe {
+            let enumerator = self.profiles.EnumInputProcessorInfo()?;
+            loop {
+                let mut ids = [windows_core::GUID::zeroed()];
+                let mut fetched = 0;
+                enumerator.Next(&mut ids, Some(&mut fetched)).ok()?;
+                if fetched == 0 {
+                    return Ok(false);
+                }
+                if ids[0] == SERVICE_ID {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    fn reserve_com(&self) -> Result<()> {
+        reserve_com()
+    }
+
+    fn write_com_server(&self, dll_path: &str, service_name: &str) -> Result<()> {
+        value(KEY, None, service_name)?;
+        value(&format!("{KEY}\\InprocServer32"), None, dll_path)?;
+        value(
+            &format!("{KEY}\\InprocServer32"),
+            Some("ThreadingModel"),
+            "Apartment",
+        )
+    }
+
+    fn remove_com(&self) -> Result<()> {
+        remove_com()
+    }
+
+    fn register_tip(&self) -> Result<()> {
+        // 安全：GUID 固定，仅注册云笺自身 CLSID。
+        unsafe { self.profiles.Register(&SERVICE_ID) }
+    }
+
+    fn unregister_tip(&self) -> Result<()> {
+        unsafe { self.profiles.Unregister(&SERVICE_ID) }
+    }
+
+    fn add_profile(&self, profile_name: &str) -> Result<()> {
+        let description: Vec<u16> = profile_name.encode_utf16().collect();
+        // 安全：UTF16 切片长度由绑定生成；不设默认 profile。
+        unsafe {
+            self.profiles.AddLanguageProfile(
+                &SERVICE_ID,
+                LANGUAGE,
+                &PROFILE_ID,
+                &description,
+                &[],
+                0,
+            )
+        }
+    }
+
+    fn enable_profile(&self) -> Result<()> {
+        unsafe {
+            self.profiles
+                .EnableLanguageProfile(&SERVICE_ID, LANGUAGE, &PROFILE_ID, true)
+        }
+    }
+
+    fn remove_profile(&self) -> Result<()> {
+        unsafe {
+            self.profiles
+                .RemoveLanguageProfile(&SERVICE_ID, LANGUAGE, &PROFILE_ID)
+        }
+    }
+
+    fn register_category(&self, category: &windows_core::GUID) -> Result<()> {
+        unsafe {
+            self.categories
+                .RegisterCategory(&SERVICE_ID, category, &SERVICE_ID)
+        }
+    }
+
+    fn unregister_category(&self, category: &windows_core::GUID) -> Result<()> {
+        unsafe {
+            self.categories
+                .UnregisterCategory(&SERVICE_ID, category, &SERVICE_ID)
+        }
+    }
+}
 fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
@@ -91,92 +223,50 @@ fn register(dll: &Path) -> Result<()> {
     let path = dll
         .to_str()
         .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
-    let p = profiles()?;
-    let c = categories()?;
-    if registered_com()? {
+    let ops = SystemOps::open()?;
+    register_with(&ops, path)
+}
+
+fn register_with(ops: &impl RegistryOps, path: &str) -> Result<()> {
+    if ops.com_exists()? {
         return Err(Error::new(
             windows_core::HRESULT::from_win32(ERROR_ALREADY_EXISTS.0),
             "已有 Cloudleaf COM 注册，请先检查并显式卸载",
         ));
     }
-    // 安全：枚举系统已登记服务，只比较 GUID，不读取用户输入。
-    unsafe {
-        let enumerator = p.EnumInputProcessorInfo()?;
-        loop {
-            let mut ids = [windows_core::GUID::zeroed()];
-            let mut fetched = 0;
-            enumerator.Next(&mut ids, Some(&mut fetched)).ok()?;
-            if fetched == 0 {
-                break;
-            }
-            if ids[0] == SERVICE_ID {
-                return Err(Error::new(E_FAIL, "已有同 GUID 的 TSF 服务，拒绝覆盖"));
-            }
-        }
+    if ops.tip_exists()? {
+        return Err(Error::new(E_FAIL, "已有同 GUID 的 TSF 服务，拒绝覆盖"));
     }
-    reserve_com()?;
-    let mut registered = false;
-    let mut profile = false;
-    let mut keyboard = false;
-    let mut ui = false;
+    ops.reserve_com()?;
+    let mut registered_tip = false;
+    let mut added_profile = false;
+    let mut registered_categories: Vec<windows_core::GUID> = Vec::new();
     let result = (|| {
-        value(KEY, None, "Cloudleaf 自研原型输入服务")?;
-        value(&format!("{KEY}\\InprocServer32"), None, path)?;
-        value(
-            &format!("{KEY}\\InprocServer32"),
-            Some("ThreadingModel"),
-            "Apartment",
-        )?;
-        // 安全：GUID 固定，UTF16 切片长度由绑定生成；不设默认 profile。
-        unsafe {
-            p.Register(&SERVICE_ID)?;
-            registered = true;
-            let description: Vec<u16> = "云笺 Cloudleaf 原型".encode_utf16().collect();
-            p.AddLanguageProfile(&SERVICE_ID, LANGUAGE, &PROFILE_ID, &description, &[], 0)?;
-            profile = true;
-            p.EnableLanguageProfile(&SERVICE_ID, LANGUAGE, &PROFILE_ID, true)?;
-            c.RegisterCategory(&SERVICE_ID, &GUID_TFCAT_TIP_KEYBOARD, &SERVICE_ID)?;
-            keyboard = true;
-            c.RegisterCategory(
-                &SERVICE_ID,
-                &GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-                &SERVICE_ID,
-            )?;
-            ui = true;
+        ops.write_com_server(path, SERVICE_DISPLAY_NAME)?;
+        ops.register_tip()?;
+        registered_tip = true;
+        ops.add_profile(PROFILE_DISPLAY_NAME)?;
+        added_profile = true;
+        ops.enable_profile()?;
+        for category in REGISTERED_CATEGORIES {
+            ops.register_category(&category)?;
+            registered_categories.push(category);
         }
         Ok(())
     })();
     if let Err(error) = result {
         let mut failures = Vec::new();
-        // 安全：只逆序撤销本次成功步骤，任何回滚失败都保留为诊断。
-        unsafe {
-            if ui {
-                collect(
-                    &mut failures,
-                    c.UnregisterCategory(
-                        &SERVICE_ID,
-                        &GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-                        &SERVICE_ID,
-                    ),
-                );
-            }
-            if keyboard {
-                collect(
-                    &mut failures,
-                    c.UnregisterCategory(&SERVICE_ID, &GUID_TFCAT_TIP_KEYBOARD, &SERVICE_ID),
-                );
-            }
-            if profile {
-                collect(
-                    &mut failures,
-                    p.RemoveLanguageProfile(&SERVICE_ID, LANGUAGE, &PROFILE_ID),
-                );
-            }
-            if registered {
-                collect(&mut failures, p.Unregister(&SERVICE_ID));
-            }
+        // 严格按注册逆序撤销本次已成功的每一步，不跳过后续清理。
+        for category in registered_categories.iter().rev() {
+            collect(&mut failures, ops.unregister_category(category));
         }
-        collect(&mut failures, remove_com());
+        if added_profile {
+            collect(&mut failures, ops.remove_profile());
+        }
+        if registered_tip {
+            collect(&mut failures, ops.unregister_tip());
+        }
+        collect(&mut failures, ops.remove_com());
         return if failures.is_empty() {
             Err(error)
         } else {
@@ -219,30 +309,19 @@ fn reserve_com() -> Result<()> {
     Ok(())
 }
 fn unregister() -> Result<()> {
-    let p = profiles()?;
-    let c = categories()?;
-    // 安全：只撤销此服务自己登记的两类和 profile，保留其他输入法设置。
+    let ops = SystemOps::open()?;
+    unregister_with(&ops)
+}
+
+fn unregister_with(ops: &impl RegistryOps) -> Result<()> {
+    // 严格逆序撤销本服务自己登记的三项类别、profile、TIP 与 COM 项，保留其他输入法设置。
     let mut failures = Vec::new();
-    unsafe {
-        collect(
-            &mut failures,
-            c.UnregisterCategory(&SERVICE_ID, &GUID_TFCAT_TIP_KEYBOARD, &SERVICE_ID),
-        );
-        collect(
-            &mut failures,
-            c.UnregisterCategory(
-                &SERVICE_ID,
-                &GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-                &SERVICE_ID,
-            ),
-        );
-        collect(
-            &mut failures,
-            p.RemoveLanguageProfile(&SERVICE_ID, LANGUAGE, &PROFILE_ID),
-        );
-        collect(&mut failures, p.Unregister(&SERVICE_ID));
+    for category in REGISTERED_CATEGORIES.iter().rev() {
+        collect(&mut failures, ops.unregister_category(category));
     }
-    collect(&mut failures, remove_com());
+    collect(&mut failures, ops.remove_profile());
+    collect(&mut failures, ops.unregister_tip());
+    collect(&mut failures, ops.remove_com());
     if failures.is_empty() {
         Ok(())
     } else {
@@ -478,5 +557,211 @@ mod tests {
         ] {
             assert!(parse_snapshot(text).is_err());
         }
+    }
+
+    #[derive(Default)]
+    struct MockOps {
+        com_present: std::cell::Cell<bool>,
+        tip_present: std::cell::Cell<bool>,
+        profile_present: std::cell::Cell<bool>,
+        profile_enabled: std::cell::Cell<bool>,
+        categories: std::cell::RefCell<Vec<windows_core::GUID>>,
+        names: std::cell::RefCell<Vec<String>>,
+        log: std::cell::RefCell<Vec<&'static str>>,
+        fail_at: std::cell::Cell<Option<&'static str>>,
+    }
+
+    impl MockOps {
+        fn check(&self, step: &'static str) -> Result<()> {
+            self.log.borrow_mut().push(step);
+            if self.fail_at.get() == Some(step) {
+                Err(Error::new(E_FAIL, step))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl RegistryOps for MockOps {
+        fn com_exists(&self) -> Result<bool> {
+            Ok(self.com_present.get())
+        }
+        fn tip_exists(&self) -> Result<bool> {
+            Ok(self.tip_present.get())
+        }
+        fn reserve_com(&self) -> Result<()> {
+            self.check("reserve_com")?;
+            self.com_present.set(true);
+            Ok(())
+        }
+        fn write_com_server(&self, _dll: &str, service_name: &str) -> Result<()> {
+            self.check("write_com_server")?;
+            self.names.borrow_mut().push(service_name.to_owned());
+            Ok(())
+        }
+        fn remove_com(&self) -> Result<()> {
+            self.check("remove_com")?;
+            self.com_present.set(false);
+            Ok(())
+        }
+        fn register_tip(&self) -> Result<()> {
+            self.check("register_tip")?;
+            self.tip_present.set(true);
+            Ok(())
+        }
+        fn unregister_tip(&self) -> Result<()> {
+            self.check("unregister_tip")?;
+            self.tip_present.set(false);
+            Ok(())
+        }
+        fn add_profile(&self, profile_name: &str) -> Result<()> {
+            self.check("add_profile")?;
+            self.names.borrow_mut().push(profile_name.to_owned());
+            self.profile_present.set(true);
+            Ok(())
+        }
+        fn enable_profile(&self) -> Result<()> {
+            self.check("enable_profile")?;
+            self.profile_enabled.set(true);
+            Ok(())
+        }
+        fn remove_profile(&self) -> Result<()> {
+            self.check("remove_profile")?;
+            self.profile_present.set(false);
+            self.profile_enabled.set(false);
+            Ok(())
+        }
+        fn register_category(&self, category: &windows_core::GUID) -> Result<()> {
+            let tag = if *category == GUID_TFCAT_TIP_KEYBOARD {
+                "cat_keyboard"
+            } else if *category == GUID_TFCAT_TIPCAP_UIELEMENTENABLED {
+                "cat_ui"
+            } else if *category == GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER {
+                "cat_display_attr"
+            } else {
+                "cat_other"
+            };
+            self.check(tag)?;
+            self.categories.borrow_mut().push(*category);
+            Ok(())
+        }
+        fn unregister_category(&self, category: &windows_core::GUID) -> Result<()> {
+            let tag = if *category == GUID_TFCAT_TIP_KEYBOARD {
+                "uncat_keyboard"
+            } else if *category == GUID_TFCAT_TIPCAP_UIELEMENTENABLED {
+                "uncat_ui"
+            } else if *category == GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER {
+                "uncat_display_attr"
+            } else {
+                "uncat_other"
+            };
+            self.check(tag)?;
+            self.categories.borrow_mut().retain(|item| item != category);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn registration_registers_display_attribute_without_unverified_capabilities_and_removes_prototype_label()
+     {
+        let ops = MockOps::default();
+        register_with(&ops, "C:\\Cloudleaf\\cloudleaf_windows_ime.dll").unwrap();
+        assert!(ops.com_present.get());
+        assert!(ops.tip_present.get());
+        assert!(ops.profile_present.get());
+        assert!(ops.profile_enabled.get());
+        assert_eq!(ops.categories.borrow().as_slice(), &REGISTERED_CATEGORIES);
+        assert!(
+            !ops.categories
+                .borrow()
+                .contains(&GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT)
+        );
+        assert!(
+            !ops.categories
+                .borrow()
+                .contains(&GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT)
+        );
+        assert!(
+            ops.names
+                .borrow()
+                .iter()
+                .all(|name| name.contains("云笺 Cloudleaf") && !name.contains("原型"))
+        );
+
+        // 重复注册必须拒绝且不破坏已有项。
+        assert!(register_with(&ops, "C:\\Cloudleaf\\cloudleaf_windows_ime.dll").is_err());
+
+        // 卸载必须严格按逆序清理全部类别、Profile、TIP 和 COM。
+        ops.log.borrow_mut().clear();
+        unregister_with(&ops).unwrap();
+        assert_eq!(
+            ops.log.borrow().as_slice(),
+            &[
+                "uncat_display_attr",
+                "uncat_ui",
+                "uncat_keyboard",
+                "remove_profile",
+                "unregister_tip",
+                "remove_com",
+            ]
+        );
+        assert!(!ops.com_present.get());
+        assert!(!ops.tip_present.get());
+        assert!(!ops.profile_present.get());
+        assert!(ops.categories.borrow().is_empty());
+    }
+
+    #[test]
+    fn partial_registration_failure_rolls_back_in_strict_reverse_order() {
+        for step in [
+            "write_com_server",
+            "register_tip",
+            "add_profile",
+            "enable_profile",
+            "cat_keyboard",
+            "cat_ui",
+            "cat_display_attr",
+        ] {
+            let ops = MockOps::default();
+            ops.fail_at.set(Some(step));
+            assert!(
+                register_with(&ops, "C:\\Cloudleaf\\cloudleaf_windows_ime.dll").is_err(),
+                "步骤 {step} 失败必须中止注册"
+            );
+            assert!(!ops.com_present.get(), "步骤 {step} 回滚后 COM 必须清除");
+            assert!(!ops.tip_present.get(), "步骤 {step} 回滚后 TIP 必须清除");
+            assert!(
+                !ops.profile_present.get(),
+                "步骤 {step} 回滚后 Profile 必须清除"
+            );
+            assert!(
+                ops.categories.borrow().is_empty(),
+                "步骤 {step} 回滚后类别必须清空"
+            );
+            if step == "cat_display_attr" {
+                let log = ops.log.borrow();
+                let rollback =
+                    &log[log.iter().position(|s| *s == "cat_display_attr").unwrap() + 1..];
+                assert_eq!(
+                    rollback,
+                    &[
+                        "uncat_ui",
+                        "uncat_keyboard",
+                        "remove_profile",
+                        "unregister_tip",
+                        "remove_com",
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_tip_guid_rejected_without_touching_com() {
+        let ops = MockOps::default();
+        ops.tip_present.set(true);
+        assert!(register_with(&ops, "C:\\Cloudleaf\\cloudleaf_windows_ime.dll").is_err());
+        assert!(!ops.com_present.get());
+        assert!(ops.log.borrow().is_empty());
     }
 }

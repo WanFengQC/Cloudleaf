@@ -274,13 +274,16 @@ static void put_null(void *s, const char *k) { [builder(s) add:NSNull.null key:k
         }
         _field[API_KEY].stringValue = @"";
     }
-    char *reply = cloudleaf_settings_exchange(&_connection, packet.bytes, packet.length, secret, length);
+    char *reply = cloudleaf_settings_exchange_timeout(
+        &_connection, packet.bytes, packet.length, secret, length, form_request_timeout_ms(button));
     cloudleaf_settings_clear(secret, sizeof(secret));
     NSDictionary *parsed = reply ? object([NSJSONSerialization JSONObjectWithData:
         [NSData dataWithBytes:reply length:strlen(reply)] options:0 error:NULL]) : @{};
     free(reply);
     if (number(parsed[@"version"], 0) != 1) {
-        _fault.stringValue = @"设置后台不可用，请重新打开设置中心。";
+        _fault.stringValue = _connection.last_timed_out
+            ? @"后台操作等待超时，已断开旧连接防止重复执行或结果错位；请核对实际状态后重新打开设置中心。"
+            : @"设置后台不可用，请重新打开设置中心。";
         cloudleaf_settings_close(&_connection);
         return NO;
     }

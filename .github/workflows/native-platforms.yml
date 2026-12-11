@@ -66,22 +66,30 @@ jobs:
             python3 scripts/prepare_native_prod_replay.py "$replay/config/cloudleaf" "$base" "$unihan"
             CLOUDLEAF_R41_BASE="$base" CLOUDLEAF_R41_UNIHAN="$unihan" \
               cargo test -p cloudleaf-native-core --locked --offline production_dictionary_is_live_and_cold_reload_preserves_fallback -- --ignored
+            check env CLOUDLEAF_R41_BASE="$base" CLOUDLEAF_R41_UNIHAN="$unihan" \
+              cargo test -p cloudleaf-native-core --locked --offline production_snapshot_persists_across_20_session_switches_and_damaged_reload -- --ignored --nocapture
             check env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
               HOME="$replay/home" XDG_CONFIG_HOME="$replay/config" XDG_DATA_HOME="$replay/data" \
               target/fcitx5/cloudleaf-fcitx-replay "$PWD/target/fcitx5/cloudleaf-fcitx5.so"
+            cc -std=c11 -Wall -Wextra -Werror adapters/settings-ui/bridge.c adapters/settings-ui/linux.c \
+              $(pkg-config --cflags --libs gtk4 json-glib-1.0) -o native-artifacts/cloudleaf-settings-ui
             for protocol in fake x11 wayland; do
               check python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-clipboard-replay \
                 target/fcitx5/cloudleaf-clipboard-owner "$protocol"
             done
+            check python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-clipboard-replay \
+              target/fcitx5/cloudleaf-clipboard-owner gtk4-preview \
+              --settings-ui native-artifacts/cloudleaf-settings-ui
             check python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-fcitx-replay \
               target/fcitx5/cloudleaf-clipboard-owner fcitx-host --plugin target/fcitx5/cloudleaf-fcitx5.so \
               --configuration "$replay/config/cloudleaf/language-resources.json"
+            check python3 adapters/linux/clipboard_protocol_replay.py target/fcitx5/cloudleaf-fcitx-replay \
+              target/fcitx5/cloudleaf-clipboard-owner fcitx-no-protocol --plugin target/fcitx5/cloudleaf-fcitx5.so \
+              --configuration "$replay/config/cloudleaf/language-resources.json"
             check bash scripts/replay_round42_secret_service.sh cargo test -p cloudleaf-translation-panel --test native_broker \
               --locked --offline settings_saved_key_is_used_by_native_broker -- --exact --nocapture
-            cc -std=c11 -Wall -Wextra -Werror adapters/settings-ui/bridge.c adapters/settings-ui/linux.c \
-              $(pkg-config --cflags --libs gtk4 json-glib-1.0) -o native-artifacts/cloudleaf-settings-ui
-            printf '%s' "$base" > target/round42-approved-base-path
-            printf '%s' "$checks" > target/round42-specialty-status
+            printf '%s' "$base" > target/round43a-approved-base-path
+            printf '%s' "$checks" > target/round43a-specialty-status
           } 2>&1 | tee native-artifacts/build.log
           mkdir -p native-artifacts/addon native-artifacts/inputmethod
           cp target/fcitx5/cloudleaf-fcitx5.so native-artifacts/
@@ -99,9 +107,9 @@ jobs:
           printf 'platform=Fcitx5\ncommit=%s\nsignature_status=unsigned\n' "$GITHUB_SHA" > native-artifacts/identity.txt
           (cd native-artifacts && find . -type f -print0 | sort -z | xargs -0 sha256sum > ../native-fcitx5-checksums.txt)
           mv native-fcitx5-checksums.txt native-artifacts/SHA256SUMS
-          base=$(cat target/round42-approved-base-path)
-          python3 -m tools.release_archive pack linux-fcitx5 native-artifacts "$(dirname "$base")" platform-archive "r42.$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
-          test "$(cat target/round42-specialty-status)" = 0
+          base=$(cat target/round43a-approved-base-path)
+          python3 -m tools.release_archive pack linux-fcitx5 native-artifacts "$(dirname "$base")" platform-archive "r43a.$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
+          test "$(cat target/round43a-specialty-status)" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -182,6 +190,8 @@ jobs:
             python3 scripts/prepare_native_prod_replay.py "$replay/config" "$base" "$unihan"
             CLOUDLEAF_R41_BASE="$base" CLOUDLEAF_R41_UNIHAN="$unihan" \
               cargo test -p cloudleaf-native-core --locked --offline production_dictionary_is_live_and_cold_reload_preserves_fallback -- --ignored
+            check env CLOUDLEAF_R41_BASE="$base" CLOUDLEAF_R41_UNIHAN="$unihan" \
+              cargo test -p cloudleaf-native-core --locked --offline production_snapshot_persists_across_20_session_switches_and_damaged_reload -- --ignored --nocapture
             cp adapters/macos/Info.plist "$replay_app/Info.plist"
             xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra \
               -Werror=objc-method-access -Werror=incompatible-pointer-types -Werror=return-type \
@@ -193,8 +203,8 @@ jobs:
             xcrun clang -std=c11 -Wall -Wextra -Werror -c adapters/settings-ui/bridge.c -o target/settings-bridge.o
             xcrun clang -fobjc-arc -Wall -Wextra -Werror adapters/settings-ui/macos.m target/settings-bridge.o \
               -framework AppKit -o "$app/MacOS/cloudleaf-settings-ui"
-            printf '%s' "$base" > target/round42-approved-base-path
-            printf '%s' "$checks" > target/round42-specialty-status
+            printf '%s' "$base" > target/round43a-approved-base-path
+            printf '%s' "$checks" > target/round43a-specialty-status
           } 2>&1 | tee native-artifacts/build.log
           for helper in cloudleaf-translation-panel cloudleaf-translation-worker; do
             # Rust 链接器为 arm64 帮助程序写入本机 ad-hoc 启动签名。发布签名仍待验收。
@@ -206,9 +216,9 @@ jobs:
           printf 'platform=InputMethodKit\ncommit=%s\nsignature_status=unsigned\n' "$GITHUB_SHA" > native-artifacts/identity.txt
           (cd native-artifacts && find . -type f -print0 | xargs -0 shasum -a 256 > ../native-imk-checksums.txt)
           mv native-imk-checksums.txt native-artifacts/SHA256SUMS
-          base=$(cat target/round42-approved-base-path)
-          python3 -m tools.release_archive pack macos-inputmethodkit native-artifacts "$(dirname "$base")" platform-archive "r42.$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
-          test "$(cat target/round42-specialty-status)" = 0
+          base=$(cat target/round43a-approved-base-path)
+          python3 -m tools.release_archive pack macos-inputmethodkit native-artifacts "$(dirname "$base")" platform-archive "r43a.$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
+          test "$(cat target/round43a-specialty-status)" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

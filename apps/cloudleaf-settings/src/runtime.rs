@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const RECEIPTS: &str = "input-runtime";
 const RECEIPT_BYTES: usize = 4096;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
-const HEARTBEAT: Duration = Duration::from_secs(2);
+// 空闲无状态变更时的保活心跳设为 4 秒（仍远小于 10 秒存活窗口 ACTIVE_FOR_MS），状态变化仍立即写入。
+const HEARTBEAT: Duration = Duration::from_secs(4);
 const ACTIVE_FOR_MS: u64 = 10_000;
 static NEXT_HOST: AtomicU64 = AtomicU64::new(1);
 
@@ -116,6 +117,12 @@ struct Mailboxes {
     outgoing: Mutex<Option<RuntimeSettingsReceipt>>,
     #[cfg(windows)]
     definition_source_generation: AtomicU64,
+    #[cfg(test)]
+    poll_ticks: AtomicU64,
+    #[cfg(test)]
+    config_reads: AtomicU64,
+    #[cfg(test)]
+    receipt_writes: AtomicU64,
 }
 
 pub struct RuntimeSettingsWatch {
@@ -249,6 +256,8 @@ fn watch(
     let mut receipt = None::<RuntimeSettingsReceipt>;
     let mut last_written = None::<Instant>;
     while !stopped() {
+        #[cfg(test)]
+        mailboxes.poll_ticks.fetch_add(1, Ordering::Relaxed);
         #[cfg(windows)]
         {
             let source = read_bounded(&definition_source, 32 * 1024).ok();
@@ -259,6 +268,8 @@ fn watch(
                     .fetch_add(1, Ordering::Release);
             }
         }
+        #[cfg(test)]
+        mailboxes.config_reads.fetch_add(1, Ordering::Relaxed);
         let current = repository.load();
         if last_seen.as_ref() != Some(&current) {
             *mailboxes.incoming.lock().expect("输入设置邮箱被污染") = Some(current.clone());
@@ -282,6 +293,8 @@ fn watch(
                 || !owner_driven && last_written.is_none_or(|last| last.elapsed() >= HEARTBEAT))
             && current.publish(&directory).is_ok()
         {
+            #[cfg(test)]
+            mailboxes.receipt_writes.fetch_add(1, Ordering::Relaxed);
             last_written = Some(Instant::now());
         }
         thread::park_timeout(POLL_INTERVAL);
@@ -319,4 +332,120 @@ pub fn read_runtime_receipts(directory: &Path) -> io::Result<Vec<RuntimeSettings
     }
     receipts.sort_by(|left, right| left.host_id.cmp(&right.host_id));
     Ok(receipts)
+}
+
+#[cfg(test)]
+mod io_tests {
+    use super::*;
+    use std::env;
+
+    #[test]
+    fn round43a_multi_host_polling_and_heartbeat_fsync_are_bounded_and_cleanly_stopped() {
+        let root = env::temp_dir().join(format!(
+            "cloudleaf-r43a-io-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let repo = InputPreferencesRepository::new(root.clone());
+        let prefs = InputPreferences::default();
+        repo.save(&prefs).unwrap();
+
+        let mut watches: Vec<RuntimeSettingsWatch> = (0..4)
+            .map(|_| RuntimeSettingsWatch::start(root.clone()).unwrap())
+            .collect();
+        for watch in &watches {
+            assert!(watch.publish(
+                1,
+                &prefs,
+                Some("startup"),
+                None,
+                RuntimeSettingsStatus::Applied,
+                None,
+            ));
+        }
+        // 等待首次状态写入稳定，再测量 1.5s 空闲窗口（确认无多余 sync_all 心跳）。
+        thread::sleep(Duration::from_millis(400));
+        let before: Vec<(u64, u64, u64)> = watches
+            .iter()
+            .map(|w| {
+                (
+                    w.mailboxes.poll_ticks.load(Ordering::Relaxed),
+                    w.mailboxes.config_reads.load(Ordering::Relaxed),
+                    w.mailboxes.receipt_writes.load(Ordering::Relaxed),
+                )
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(1500));
+        let after: Vec<(u64, u64, u64)> = watches
+            .iter()
+            .map(|w| {
+                (
+                    w.mailboxes.poll_ticks.load(Ordering::Relaxed),
+                    w.mailboxes.config_reads.load(Ordering::Relaxed),
+                    w.mailboxes.receipt_writes.load(Ordering::Relaxed),
+                )
+            })
+            .collect();
+        let total_ticks: u64 = before
+            .iter()
+            .zip(&after)
+            .map(|(b, a)| a.0.saturating_sub(b.0))
+            .sum();
+        let total_reads: u64 = before
+            .iter()
+            .zip(&after)
+            .map(|(b, a)| a.1.saturating_sub(b.1))
+            .sum();
+        let total_writes: u64 = before
+            .iter()
+            .zip(&after)
+            .map(|(b, a)| a.2.saturating_sub(b.2))
+            .sum();
+        // 4 宿主 1.5s 空闲窗口：每宿主约 6 次 250ms 轮询，4s 心跳下稳态写盘/fsync 为 0。
+        assert!(
+            (16..=36).contains(&total_ticks),
+            "total_ticks={total_ticks}"
+        );
+        assert_eq!(total_reads, total_ticks);
+        assert_eq!(
+            total_writes, 0,
+            "4s 空闲心跳窗口内不应产生多余原子写盘与 sync_all"
+        );
+        // 状态变更必须立即触发写盘，不受 4s 空闲心跳延迟影响。
+        let mut updated = prefs.clone();
+        updated.revision = 2;
+        assert!(watches[0].publish(
+            2,
+            &updated,
+            Some("startup"),
+            None,
+            RuntimeSettingsStatus::Applied,
+            None,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while watches[0].mailboxes.receipt_writes.load(Ordering::Relaxed) <= after[0].2
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            watches[0].mailboxes.receipt_writes.load(Ordering::Relaxed) > after[0].2,
+            "状态变更应立即触发回执写入"
+        );
+        println!(
+            "round43a_settings_io hosts=4 window_ms=1500 total_ticks={total_ticks} total_reads={total_reads} idle_writes={total_writes}"
+        );
+        // 4 个宿主均在 10s 活跃期内，回执均可读。
+        let live = read_runtime_receipts(&root).unwrap();
+        assert_eq!(live.len(), 4);
+        // 所有后台线程必须在 stop 后按期退出并清理回执文件。
+        for watch in &mut watches {
+            if let Some(handle) = watch.stop() {
+                handle.join().unwrap();
+            }
+        }
+        assert!(read_runtime_receipts(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

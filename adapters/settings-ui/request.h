@@ -168,4 +168,23 @@ static void form_request(FormRequest r, Button button, FormState state) {
     r.end_object(ctx);
 }
 
+static inline int form_request_timeout_ms(Button button) {
+    switch (button) {
+    case QUERY_KEY:
+    case SAVE_KEY:
+    case DELETE_KEY:
+        /* 覆盖 Linux Secret Service / libsecret 3000ms 及 macOS Keychain 耗时上限。 */
+        return 5000;
+    case PROBE:
+    case VERIFY_RESOURCE:
+    case SELECT_RESOURCE:
+    case IMPORT:
+    case EXPORT:
+    case RESTORE:
+        return 10000;
+    default:
+        return 1500;
+    }
+}
+
 #endif

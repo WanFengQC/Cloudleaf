@@ -1,10 +1,102 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <InputMethodKit/InputMethodKit.h>
+#include <math.h>
 #include <stdlib.h>
 #include <stdint.h>
 
 #include "cloudleaf_native.h"
+
+typedef struct {
+    NSRect frame;
+    NSRect visibleFrame;
+} CloudleafScreenMetrics;
+
+static BOOL cloudleafAnchorIsUsable(NSRect rect) {
+    return isfinite(rect.origin.x) && isfinite(rect.origin.y) &&
+           isfinite(rect.size.width) && isfinite(rect.size.height) &&
+           rect.size.width >= 0 && rect.size.height >= 0 &&
+           (rect.size.width > 0 || rect.size.height > 0);
+}
+
+static BOOL cloudleafPointInRectInclusive(NSPoint point, NSRect rect) {
+    return point.x >= NSMinX(rect) && point.x <= NSMaxX(rect) &&
+           point.y >= NSMinY(rect) && point.y <= NSMaxY(rect);
+}
+
+static CGFloat cloudleafPointDistanceSquaredToRect(NSPoint point, NSRect rect) {
+    const CGFloat dx = point.x < NSMinX(rect) ? NSMinX(rect) - point.x
+                     : (point.x > NSMaxX(rect) ? point.x - NSMaxX(rect) : 0);
+    const CGFloat dy = point.y < NSMinY(rect) ? NSMinY(rect) - point.y
+                     : (point.y > NSMaxY(rect) ? point.y - NSMaxY(rect) : 0);
+    return dx * dx + dy * dy;
+}
+
+static NSRect cloudleafSelectScreenVisibleFrame(NSRect anchor,
+                                                const CloudleafScreenMetrics *screens,
+                                                NSUInteger count,
+                                                NSRect fallback) {
+    if (!screens || !count) {
+        return fallback;
+    }
+    const NSPoint caret = NSMakePoint(NSMinX(anchor), NSMinY(anchor));
+    for (NSUInteger i = 0; i < count; ++i) {
+        if (cloudleafPointInRectInclusive(caret, screens[i].frame)) {
+            return screens[i].visibleFrame;
+        }
+    }
+    const NSRect probe = NSMakeRect(NSMinX(anchor), NSMinY(anchor),
+                                    MAX(NSWidth(anchor), (CGFloat)1),
+                                    MAX(NSHeight(anchor), (CGFloat)1));
+    for (NSUInteger i = 0; i < count; ++i) {
+        if (NSIntersectsRect(screens[i].frame, probe)) {
+            return screens[i].visibleFrame;
+        }
+    }
+    NSUInteger best = 0;
+    CGFloat bestDistance = cloudleafPointDistanceSquaredToRect(caret, screens[0].frame);
+    for (NSUInteger i = 1; i < count; ++i) {
+        const CGFloat distance = cloudleafPointDistanceSquaredToRect(caret, screens[i].frame);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = i;
+        }
+    }
+    return screens[best].visibleFrame;
+}
+
+static NSPoint cloudleafPlaceCandidateOrigin(NSRect anchor,
+                                             NSSize panelSize,
+                                             const CloudleafScreenMetrics *screens,
+                                             NSUInteger count,
+                                             NSRect fallback,
+                                             BOOL *placed) {
+    if (placed) {
+        *placed = NO;
+    }
+    if (!cloudleafAnchorIsUsable(anchor) || !isfinite(panelSize.width) || !isfinite(panelSize.height) ||
+        panelSize.width <= 0 || panelSize.height <= 0) {
+        return NSZeroPoint;
+    }
+    const NSRect bounds = cloudleafSelectScreenVisibleFrame(anchor, screens, count, fallback);
+    if (!isfinite(bounds.origin.x) || !isfinite(bounds.origin.y) ||
+        !isfinite(bounds.size.width) || !isfinite(bounds.size.height) ||
+        NSIsEmptyRect(bounds)) {
+        return NSZeroPoint;
+    }
+    CGFloat y = NSMinY(anchor) - panelSize.height;
+    if (y < NSMinY(bounds)) {
+        y = NSMaxY(anchor);
+    }
+    const CGFloat maxX = MAX(NSMinX(bounds), NSMaxX(bounds) - panelSize.width);
+    const CGFloat maxY = MAX(NSMinY(bounds), NSMaxY(bounds) - panelSize.height);
+    const CGFloat x = MAX(NSMinX(bounds), MIN(NSMinX(anchor), maxX));
+    const CGFloat clampedY = MAX(NSMinY(bounds), MIN(y, maxY));
+    if (placed) {
+        *placed = YES;
+    }
+    return NSMakePoint(x, clampedY);
+}
 
 @interface CloudleafCandidateButton : NSButton
 @property(nonatomic) uint64_t sourceRevision;
@@ -326,16 +418,22 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
         }
         return NO;
     }
+    NSRange anchor = NSMakeRange(NSNotFound, 0);
     if (!_ownedText) {
         const NSRange selection = client.selectedRange;
-        if (selection.location == NSNotFound || selection.length != 0 || client.markedRange.location != NSNotFound ||
+        // 允许选中正文后直接起拼覆写，仅拒绝非法范围、溢出范围或外部未结束组合。
+        if (selection.location == NSNotFound || selection.length > NSUIntegerMax - selection.location ||
+            client.markedRange.location != NSNotFound ||
             ![self matchesClient:client epoch:epoch revision:revision]) {
             return NO;
         }
-        _insertionAnchor = selection;
+        anchor = selection;
     }
     if (!cloudleaf_session_key(_session, kind, scalar)) {
         return NO;
+    }
+    if (!_ownedText) {
+        _insertionAnchor = anchor;
     }
     [self publishTo:client];
     [self refreshTask];
@@ -507,6 +605,11 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     NSString *helper = [directory stringByAppendingPathComponent:@"cloudleaf-translation-panel"];
     __attribute__((objc_precise_lifetime)) NSData *path = [helper dataUsingEncoding:NSUTF8StringEncoding];
     __attribute__((objc_precise_lifetime)) NSData *source = [selected dataUsingEncoding:NSUTF8StringEncoding];
+    if ((kind == CLOUDLEAF_TASK_SELECTION_EN_ZH || kind == CLOUDLEAF_TASK_WORD_DEFINITION) &&
+        (!source || !source.length)) {
+        if (explain) [self taskNotice:@"所选文本包含无效 Unicode 代理项，无法启动任务。"];
+        return NO;
+    }
     if (!cloudleaf_session_start_task(_session, kind, dataText(path), dataText(source))) {
         if (explain) [self taskNotice:@"无法启动任务，请检查选区、释义开关或翻译组件。"];
         return NO;
@@ -655,6 +758,10 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
                 return;
             }
             selection = [text dataUsingEncoding:NSUTF8StringEncoding];
+            if (!selection || !selection.length) {
+                [self cancelTask:nil];
+                return;
+            }
         }
         if (cloudleaf_session_authorize_task(_session, task.id, dataText(selection))) {
             [self refreshTask];
@@ -757,7 +864,19 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
         return;
     }
     [client attributesForCharacterIndex:frame.cursor_utf16 lineHeightRectangle:&anchor];
-    if (![self matchesClient:client epoch:epoch revision:frame.revision] || NSIsEmptyRect(anchor)) {
+    if (![self matchesClient:client epoch:epoch revision:frame.revision]) {
+        return;
+    }
+    if (!cloudleafAnchorIsUsable(anchor) && frame.cursor_utf16 > 0) {
+        // 部分宿主在组合末尾索引返回空矩形，回退查询组合首字符坐标。
+        anchor = NSZeroRect;
+        [client attributesForCharacterIndex:0 lineHeightRectangle:&anchor];
+        if (![self matchesClient:client epoch:epoch revision:frame.revision]) {
+            return;
+        }
+    }
+    if (!cloudleafAnchorIsUsable(anchor)) {
+        [_candidates orderOut:nil];
         return;
     }
     if (!_candidates) {
@@ -796,23 +915,68 @@ static BOOL normalize(NSEvent *event, uint32_t *kind, uint32_t *scalar) {
     }
     _candidates.contentView = rows;
     [_candidates setContentSize:NSMakeSize(width, height)];
-    const CGFloat fullHeight = NSHeight(_candidates.frame);
-    NSRect bounds = (_candidates.screen ?: NSScreen.mainScreen).visibleFrame;
-    for (NSScreen *screen in NSScreen.screens) {
-        if (NSIntersectsRect(screen.frame, anchor)) {
-            bounds = screen.visibleFrame;
-            break;
-        }
+    const NSSize panelSize = _candidates.frame.size;
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSMutableData *metricsData = [NSMutableData dataWithLength:screens.count * sizeof(CloudleafScreenMetrics)];
+    CloudleafScreenMetrics *metrics = (CloudleafScreenMetrics *)metricsData.mutableBytes;
+    for (NSUInteger i = 0; i < screens.count; ++i) {
+        metrics[i].frame = screens[i].frame;
+        metrics[i].visibleFrame = screens[i].visibleFrame;
     }
-    CGFloat y = NSMinY(anchor) - fullHeight;
-    if (y < NSMinY(bounds)) {
-        y = NSMaxY(anchor);
+    NSScreen *fallbackScreen = _candidates.screen ?: NSScreen.mainScreen;
+    const NSRect fallback = fallbackScreen ? fallbackScreen.visibleFrame : NSZeroRect;
+    BOOL placed = NO;
+    const NSPoint origin = cloudleafPlaceCandidateOrigin(
+        anchor, panelSize, metrics, screens.count, fallback, &placed);
+    if (!placed) {
+        [_candidates orderOut:nil];
+        return;
     }
-    [_candidates setFrameOrigin:NSMakePoint(
-        MAX(NSMinX(bounds), MIN(NSMinX(anchor), NSMaxX(bounds) - width)),
-        MAX(NSMinY(bounds), MIN(y, NSMaxY(bounds) - fullHeight)))];
+    [_candidates setFrameOrigin:origin];
     [_candidates orderFrontRegardless];
 }
+
+#ifdef CLOUDLEAF_IMK_REPLAY
+- (BOOL)replayCandidatesVisible {
+    return [_candidates isVisible];
+}
+
+- (NSRect)replayCandidatesFrame {
+    return _candidates ? _candidates.frame : NSZeroRect;
+}
+
+- (BOOL)replayStartTaskKind:(uint32_t)kind {
+    return [self startTaskKind:kind explain:NO];
+}
+
+- (void)replayRefreshTask {
+    [self refreshTask];
+}
+
+- (void)replayConfirmTask {
+    [self confirmTask:nil];
+}
+
+- (void)replayCancelTask {
+    [self cancelTask:nil];
+}
+
+- (uint64_t)replayShownTask {
+    return _shownTask;
+}
+
+- (uint32_t)replayShownTaskState {
+    return _shownTaskState;
+}
+
+- (NSString *)replayTaskStatusText {
+    return _taskStatus ? _taskStatus.stringValue : @"";
+}
+
+- (CloudleafSession *)replaySessionHandle {
+    return _session;
+}
+#endif
 
 @end
 

@@ -120,6 +120,7 @@ pub(crate) struct Host {
     unknown_text: Cell<bool>,
     pub quarantined: Cell<bool>,
     pub ending: Cell<bool>,
+    pub(crate) display_attribute_atom: Cell<Option<u32>>,
 }
 impl Drop for Host {
     fn drop(&mut self) {
@@ -460,6 +461,7 @@ impl Host {
             unknown_text: Cell::new(false),
             quarantined: Cell::new(false),
             ending: Cell::new(false),
+            display_attribute_atom: Cell::new(None),
         }))
     }
     pub fn check(&self) -> Result<()> {
@@ -1207,8 +1209,10 @@ impl Host {
         if let (Some(composition), Some(context)) = (composition, context) {
             let executed = Rc::new(Cell::new(false));
             let cleanup: ITfEditSession = Cleanup {
+                context: Some(context.clone()),
                 composition: composition.clone(),
                 erase,
+                clear_attribute: erase && self.display_attribute_atom.get().is_some(),
                 called: executed.clone(),
                 deadline: None,
                 _lease: super::service::Lease::new(),
@@ -1228,8 +1232,10 @@ impl Host {
                     sync
                 } else {
                     let safe: ITfEditSession = Cleanup {
+                        context: None,
                         composition,
                         erase: false,
+                        clear_attribute: false,
                         called: Rc::new(Cell::new(false)),
                         deadline: Some(Instant::now() + Duration::from_millis(500)),
                         _lease: super::service::Lease::new(),
@@ -1846,6 +1852,9 @@ impl Host {
                 if text.is_empty() {
                     if let Some(c) = composition {
                         begin_write()?;
+                        if self.display_attribute_atom.get().is_some() {
+                            super::display_attribute::clear_from_range(context, ec, &range);
+                        }
                         range.SetText(ec, 0, &[])?;
                         current()?;
                         // 成功删除后仍须证明结束组合成功；失败保留组合供无擦除清理。
@@ -1886,6 +1895,19 @@ impl Host {
                 begin_write()?;
                 range.SetText(ec, 0, &utf16)?;
                 current()?;
+                // 仅在活动组合期间写入显示属性，最终提交前清除属性以免残留在已提交正文中。
+                if result.commit.is_some() {
+                    if self.display_attribute_atom.get().is_some() {
+                        super::display_attribute::clear_from_range(context, ec, &range);
+                    }
+                } else {
+                    super::display_attribute::apply_to_range(
+                        context,
+                        ec,
+                        &range,
+                        self.display_attribute_atom.get(),
+                    );
+                }
                 let caret = range.Clone()?;
                 current()?;
                 caret.Collapse(ec, TF_ANCHOR_START)?;
@@ -2333,13 +2355,21 @@ struct CompositionObserver {
 impl ITfCompositionSink_Impl for CompositionObserver_Impl {
     fn OnCompositionTerminated(
         &self,
-        _ec: u32,
-        _c: windows_core::Ref<ITfComposition>,
+        ec: u32,
+        composition: windows_core::Ref<ITfComposition>,
     ) -> Result<()> {
         boundary(|| {
             if let Some(h) = self.host.upgrade() {
                 h.check()?;
                 if self.epoch == h.epoch.get() && !h.ending.get() {
+                    if ec != 0
+                        && h.display_attribute_atom.get().is_some()
+                        && let Some(comp) = composition.as_ref()
+                        && let Some(context) = h.context.borrow().clone()
+                        && let Ok(range) = unsafe { comp.GetRange() }
+                    {
+                        super::display_attribute::clear_from_range(&context, ec, &range);
+                    }
                     h.composition.borrow_mut().take();
                     h.invalidate()?;
                 }
@@ -2350,8 +2380,10 @@ impl ITfCompositionSink_Impl for CompositionObserver_Impl {
 }
 #[implement(ITfEditSession, Agile = false)]
 struct Cleanup {
+    context: Option<ITfContext>,
     composition: ITfComposition,
     erase: bool,
+    clear_attribute: bool,
     called: Rc<Cell<bool>>,
     deadline: Option<Instant>,
     _lease: super::service::Lease,
@@ -2368,10 +2400,18 @@ impl ITfEditSession_Impl for Cleanup_Impl {
             {
                 return Err(Error::from_hresult(E_FAIL));
             }
-            // 安全：旧 context 授予写锁，只操作此回调独占的旧组合。
+            // 安全：旧 context 授予写锁，只操作此回调独占的旧组合；unknown 态不触碰范围。
             unsafe {
-                if self.erase {
-                    self.composition.GetRange()?.SetText(ec, 0, &[])?;
+                if self.erase || self.clear_attribute {
+                    let range = self.composition.GetRange()?;
+                    if self.clear_attribute
+                        && let Some(context) = self.context.as_ref()
+                    {
+                        super::display_attribute::clear_from_range(context, ec, &range);
+                    }
+                    if self.erase {
+                        range.SetText(ec, 0, &[])?;
+                    }
                 }
                 self.composition.EndComposition(ec)
             }

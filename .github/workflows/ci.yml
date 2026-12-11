@@ -73,7 +73,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m tools.data_pipeline verify "$env:RUNNER_TEMP/cloudleaf-cedict"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m tools.release_archive pack windows-tsf target/release "$env:RUNNER_TEMP/cloudleaf-cedict" platform-archive "r42.$env:GITHUB_RUN_NUMBER" $env:GITHUB_SHA
+          python -m tools.release_archive pack windows-tsf target/release "$env:RUNNER_TEMP/cloudleaf-cedict" platform-archive "r43a.$env:GITHUB_RUN_NUMBER" $env:GITHUB_SHA
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
@@ -85,7 +85,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round42-windows
+          name: integration-round43a-windows
           path: |
             target/release/cloudleaf-cli.exe
             target/release/cloudleaf-ime.exe
@@ -162,13 +162,15 @@ jobs:
             docs/reports/round-39/design.md
             docs/reports/round-40/design.md
             docs/reports/round-41/design.md
+            docs/reports/round-42/design.md
+            docs/reports/round-43/design.md
             docs/reports/round-22/testing/round22-native-translation-manual.md
           if-no-files-found: error
       - name: Upload Linux headless integration tools
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-round42-linux
+          name: integration-round43a-linux
           path: |
             target/release/cloudleaf-cli
             target/release/cloudleaf-bridge-headless
@@ -231,6 +233,8 @@ jobs:
             docs/reports/round-39/design.md
             docs/reports/round-40/design.md
             docs/reports/round-41/design.md
+            docs/reports/round-42/design.md
+            docs/reports/round-43/design.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

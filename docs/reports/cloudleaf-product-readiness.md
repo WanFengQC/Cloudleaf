@@ -4,6 +4,8 @@ Round 41 增加[三平台能力覆盖](round-41/feature-closure.md)，逐项记�
 
 Round 42 的 Unix 设置、凭据、原生授权、剪贴板和独立工件实施范围与验收状态见 [本轮产品能力增量](round-42/status.md)。
 
+Round 43A 补齐真实桌面验收前的原生兼容性与资源生命周期前置修复（Windows TSF `ITfDisplayAttributeProvider` 与注册回滚、Linux/macOS 跨会话生产词库快照共享与多会话回执聚合、GNOME 无 Data Control 时的 GTK4 预览复制回退与 Fcitx5 模式持久化、macOS 选区覆写与零宽/多屏候选定位、统一桥接超时与 `cloudleaf-native-core` 依赖边界审计），详见 [Round 43A 设计](round-43/design.md) 与 [Round 43A 目录](round-43/README.md)。全部 50 项稳定需求状态不因前置修复提前升格为真实桌面验收通过。
+
 Round 40 延续原始 50 项要求、顺序和验收定义。真实桌面为 `not-run/user-paused`。原始需求见 [产品范围](../product-scope.md)，实际增量见 [本轮功能闭环](round-40/feature-closure.md)。
 
 | 原需求 | 当前状态 | 证据与缺口 |
@@ -40,7 +42,7 @@ Round 40 延续原始 50 项要求、顺序和验收定义。真实桌面为 `no
 | REQ-TR-05 | blocked | 固定 Marian 仅研究。锁定 M2M-100 418M 原件版本与下载体积，权重下载授权及分发资格待确认。 |
 | REQ-TR-06 | implemented | 生产 TSF 独立 Broker 复用用户自定义线上和本机服务，本机请求及逐次同意已验证 |
 | REQ-TR-07 | automated-verified | 显式授权、凭据隔离和禁默认联网，独立人工安全验证未执行 |
-| REQ-WIN-01 | blocked | 已有原生 TSF 代码，隔离环境和注册批准缺失 |
+| REQ-WIN-01 | blocked | 已有原生 TSF 服务、`ITfDisplayAttributeProvider` 与注册事务逆序回滚验证，显示名称统一为「云笺 Cloudleaf」；`IMMERSIVESUPPORT`/`SYSTRAYSUPPORT` 暂未声明，隔离真机环境与注册批准仍缺失 |
 | REQ-WIN-02 | manual-not-run | 原文入口保留，生产 TSF 增加候选和文档选区翻译。真实应用待验 |
 | REQ-WIN-03 | manual-not-run | 自绘候选通过隐藏 Win32/MSAA、分页、原文和研究长释义回归。真实读屏、DPI 和跨屏待验 |
 | REQ-WIN-04 | automated-verified | 三态、未知隔离、迟到回执与恢复路径自动回归 |
@@ -55,8 +57,8 @@ Round 40 延续原始 50 项要求、顺序和验收定义。真实桌面为 `no
 | REQ-QA-06 | automated-verified | 不输出私人输入的研发协议、本地默认与学习保护，经自动检查 |
 | REQ-QA-07 | automated-verified | 来源锁、许可原件、依赖和产物校验可重放 |
 | REQ-PL-01 | automated-verified | 共享 Rust 核心在 Windows/Linux 构建；新增严格的双向 UTF-8／UTF-16 偏移转换，拒绝分裂代理对 |
-| REQ-PL-02 | implemented | 原生 IMKInputController 和 Rust 会话 ABI 已接入，SDK 与工件见本轮独立 CI。真实应用待验 |
-| REQ-PL-03 | implemented | 原生 Fcitx5 addon 连共享 Rust 会话，SDK 类型检查通过，ELF 见独立 CI。系统验收与 IBus 待办 |
+| REQ-PL-02 | implemented | 原生 IMKInputController 和 Rust ABI 2 会话已接入，Round 43A 修复选区覆写、零宽/多屏候选定位并补齐 15 项选区完整性与跨会话快照回放；真实应用验收待执行 |
+| REQ-PL-03 | implemented | 原生 Fcitx5 addon 连共享 Rust ABI 2 会话，Round 43A 补齐跨会话生产快照共享、按上下文模式保持与无 Data Control 时的 GTK4 预览回退；真实桌面验收与 IBus 待办 |
 | REQ-PL-04 | implemented | 锁定版本、兼容资源与精确提交证据已具备，产品发行流程待验 |
 
 桌面暂停，TSF 与长测未执行。独立人工 gold、正式词频、语义内容和模型分发许可仍各自受限，CL-010 保持关闭。

@@ -1,6 +1,6 @@
 //! 进程内 COM 服务与 TSF 生命周期；不在 DllMain 获取锁或初始化 COM。
 use super::{
-    SERVICE_ID, boundary, keys,
+    SERVICE_ID, boundary, display_attribute, keys,
     session::{Shared, native_runtime, native_translation},
     translation_menu,
 };
@@ -144,12 +144,23 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     ITfTextInputProcessor,
     ITfKeyEventSink,
     ITfThreadMgrEventSink,
+    ITfDisplayAttributeProvider,
     Agile = false
 )]
 struct Service {
     host: Shared,
     cookie: Cell<Option<u32>>,
     translation_menu: RefCell<Option<translation_menu::Registration>>,
+}
+impl ITfDisplayAttributeProvider_Impl for Service_Impl {
+    fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
+        // 显示属性提供者不依赖 Activate 或活动输入会话。
+        boundary(|| Ok(display_attribute::enumerate()))
+    }
+
+    fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
+        boundary(|| display_attribute::get(guid))
+    }
 }
 impl ITfTextInputProcessor_Impl for Service_Impl {
     fn Activate(&self, manager: Ref<ITfThreadMgr>, client: u32) -> Result<()> {
@@ -210,6 +221,11 @@ impl ITfTextInputProcessor_Impl for Service_Impl {
                     .borrow_mut()
                     .handle(cloudleaf_types::InputEvent::Deactivate);
                 return Err(error);
+            }
+            if self.host.display_attribute_atom.get().is_none() {
+                self.host
+                    .display_attribute_atom
+                    .set(display_attribute::register_atom());
             }
             self.host.start_native_runtime();
             self.translation_menu

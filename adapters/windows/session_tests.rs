@@ -275,12 +275,14 @@ fn unknown_cleanup_never_obtains_or_erases_text_range() {
     let range_reads = Rc::new(Cell::new(0));
     let endings = Rc::new(Cell::new(0));
     let cleanup: ITfEditSession = Cleanup {
+        context: None,
         composition: UnknownComposition {
             range_reads: range_reads.clone(),
             endings: endings.clone(),
         }
         .into(),
         erase: false,
+        clear_attribute: false,
         called: Rc::new(Cell::new(false)),
         deadline: None,
         _lease: super::super::service::Lease::new(),
@@ -300,12 +302,14 @@ fn expired_async_cleanup_does_not_touch_or_end_old_composition() {
     let reads = Rc::new(Cell::new(0));
     let endings = Rc::new(Cell::new(0));
     let cleanup: ITfEditSession = Cleanup {
+        context: None,
         composition: UnknownComposition {
             range_reads: reads.clone(),
             endings: endings.clone(),
         }
         .into(),
         erase: false,
+        clear_attribute: false,
         called: Rc::new(Cell::new(false)),
         deadline: Some(Instant::now() - Duration::from_secs(1)),
         _lease: super::super::service::Lease::new(),

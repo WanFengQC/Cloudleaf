@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 mod budget;
 mod candidate;
+mod display_attribute;
 mod keys;
 mod owner_cleanup;
 mod ownership;

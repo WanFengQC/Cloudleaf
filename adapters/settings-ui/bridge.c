@@ -83,15 +83,22 @@ int cloudleaf_settings_open(CloudleafSettings *settings, const char *executable)
     return 1;
 }
 
-static int transfer(int fd, void *bytes, size_t length, int writing, int64_t deadline) {
+static int transfer(int fd, void *bytes, size_t length, int writing, int64_t deadline, int *timed_out) {
     size_t offset = 0;
     while (offset < length) {
         const int64_t remaining = deadline - milliseconds();
-        if (remaining <= 0) return 0;
+        if (remaining <= 0) {
+            if (timed_out) *timed_out = 1;
+            return 0;
+        }
         struct pollfd item = {.fd = fd, .events = writing ? POLLOUT : POLLIN};
         int ready = poll(&item, 1, (int)remaining);
         if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0) return 0;
+        if (ready == 0) {
+            if (timed_out) *timed_out = 1;
+            return 0;
+        }
+        if (ready < 0) return 0;
         ssize_t amount = writing ? write(fd, (char *)bytes + offset, length - offset)
                                  : read(fd, (char *)bytes + offset, length - offset);
         if (amount < 0 && (errno == EAGAIN || errno == EINTR)) continue;
@@ -101,31 +108,55 @@ static int transfer(int fd, void *bytes, size_t length, int writing, int64_t dea
     return 1;
 }
 
-static int send_frame(int fd, const char *data, size_t size, int64_t deadline) {
+static int send_frame(int fd, const char *data, size_t size, int64_t deadline, int *timed_out) {
     uint8_t header[] = {(uint8_t)(size >> 24), (uint8_t)(size >> 16), (uint8_t)(size >> 8), (uint8_t)size};
-    return transfer(fd, header, sizeof(header), 1, deadline) &&
-           transfer(fd, (void *)data, size, 1, deadline);
+    return transfer(fd, header, sizeof(header), 1, deadline, timed_out) &&
+           transfer(fd, (void *)data, size, 1, deadline, timed_out);
 }
 
-char *cloudleaf_settings_exchange(CloudleafSettings *settings, const char *json, size_t length,
-                                  const char *secret, size_t secret_length) {
-    const int64_t deadline = milliseconds() + 1500;
+char *cloudleaf_settings_exchange_timeout(CloudleafSettings *settings, const char *json, size_t length,
+                                          const char *secret, size_t secret_length, int timeout_ms) {
+    if (timeout_ms < CL_TIMEOUT_FAST_MS) timeout_ms = CL_TIMEOUT_FAST_MS;
+    if (timeout_ms > 30000) timeout_ms = 30000;
+    settings->last_timed_out = 0;
+    const int64_t deadline = milliseconds() + timeout_ms;
+    int timed_out = 0;
     uint8_t header[4];
-    if (settings->pid <= 0 || !length || length > CL_FRAME_LIMIT || secret_length > CL_SECRET_LIMIT ||
-        !send_frame(settings->input, json, length, deadline) ||
-        (secret_length && !send_frame(settings->input, secret, secret_length, deadline)) ||
-        !transfer(settings->output, header, sizeof(header), 0, deadline)) return NULL;
+    if (settings->pid <= 0 || !length || length > CL_FRAME_LIMIT || secret_length > CL_SECRET_LIMIT) {
+        return NULL;
+    }
+    if (!send_frame(settings->input, json, length, deadline, &timed_out) ||
+        (secret_length && !send_frame(settings->input, secret, secret_length, deadline, &timed_out)) ||
+        !transfer(settings->output, header, sizeof(header), 0, deadline, &timed_out)) {
+        // 超时或传输中断后立即断开并回收旧子进程，防止迟到回执导致后续帧错位或重复执行。
+        cloudleaf_settings_close(settings);
+        settings->last_timed_out = timed_out;
+        return NULL;
+    }
     const size_t size = ((size_t)header[0] << 24) | ((size_t)header[1] << 16) |
                         ((size_t)header[2] << 8) | header[3];
-    if (!size || size > CL_FRAME_LIMIT) return NULL;
+    if (!size || size > CL_FRAME_LIMIT) {
+        cloudleaf_settings_close(settings);
+        return NULL;
+    }
     char *result = malloc(size + 1);
-    if (!result) return NULL;
-    if (!transfer(settings->output, result, size, 0, deadline) || memchr(result, 0, size)) {
+    if (!result) {
+        cloudleaf_settings_close(settings);
+        return NULL;
+    }
+    if (!transfer(settings->output, result, size, 0, deadline, &timed_out) || memchr(result, 0, size)) {
         free(result);
+        cloudleaf_settings_close(settings);
+        settings->last_timed_out = timed_out;
         return NULL;
     }
     result[size] = 0;
     return result;
+}
+
+char *cloudleaf_settings_exchange(CloudleafSettings *settings, const char *json, size_t length,
+                                  const char *secret, size_t secret_length) {
+    return cloudleaf_settings_exchange_timeout(settings, json, length, secret, secret_length, CL_TIMEOUT_FAST_MS);
 }
 
 void cloudleaf_settings_close(CloudleafSettings *settings) {

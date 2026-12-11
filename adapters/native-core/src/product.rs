@@ -10,6 +10,8 @@ use cloudleaf_settings::{
 use cloudleaf_types::InputMode;
 use cloudleaf_user::{ErrorKind, Store, UserDictionary};
 use std::{
+    collections::BTreeMap,
+    fs,
     path::PathBuf,
     ptr,
     sync::{
@@ -21,9 +23,12 @@ use std::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const IDLE_HEARTBEAT: Duration = Duration::from_secs(4);
+const USER_RECHECK_TICKS: u32 = 8;
 const MAX_PATH: usize = 4096;
 const MAX_INDEX_BYTES: usize = 128 * 1024 * 1024;
 static NEXT_HOST: AtomicU64 = AtomicU64::new(1);
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 type Indexed = (Arc<SearchSnapshot>, Option<Arc<LanguageSnapshot>>);
 
 struct Resource {
@@ -108,10 +113,24 @@ impl Update {
 
 struct Exchange {
     update: Mutex<Update>,
-    active: Mutex<Option<ActiveReceipt>>,
+    active: Mutex<BTreeMap<u64, ActiveReceipt>>,
     stop: AtomicBool,
+    verified_production: AtomicBool,
     #[cfg(unix)]
     definition_version: AtomicU64,
+    #[cfg(test)]
+    metrics: RuntimeMetrics,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct RuntimeMetrics {
+    pub poll_ticks: AtomicU64,
+    pub settings_reads: AtomicU64,
+    pub resource_reads: AtomicU64,
+    pub user_reads: AtomicU64,
+    pub receipt_writes: AtomicU64,
+    pub settings_receipt_writes: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -146,6 +165,7 @@ impl Drop for Host {
 pub struct Runtime(Arc<Host>);
 
 pub(super) struct Active {
+    session_id: u64,
     host: Arc<Host>,
     resource: Arc<Resource>,
     preferences: InputPreferences,
@@ -156,18 +176,56 @@ pub(super) struct Active {
     detail: &'static str,
 }
 
+impl Drop for Active {
+    fn drop(&mut self) {
+        // 会话退出时移除自有槽位，避免已销毁会话的旧状态继续污染回执聚合。
+        if let Ok(mut map) = self.host.exchange.active.lock() {
+            map.remove(&self.session_id);
+        }
+    }
+}
+
 impl Active {
-    fn new(host: Arc<Host>) -> Self {
-        let start = Update::startup();
-        Self {
+    fn inherit(host: Arc<Host>) -> (Self, Option<InputPreferences>) {
+        // 仅读取后台已发布到内存中的最新快照（无磁盘 I/O，不阻塞焦点回调）。
+        let current = host
+            .exchange
+            .update
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| Update::startup());
+        let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        let initial_preferences = if current.settings_rejected {
+            None
+        } else {
+            Some(current.preferences.clone())
+        };
+        let active = Self {
+            session_id,
             host,
-            resource: start.resource,
-            preferences: start.preferences,
-            resource_state: start.resource_state,
-            resource_revision: 0,
-            settings_revision: 0,
-            settings_state: 1,
-            detail: start.detail,
+            resource: current.resource,
+            preferences: InputPreferences::default(),
+            resource_state: current.resource_state,
+            resource_revision: current.resource_revision,
+            settings_revision: current.preferences.revision,
+            settings_state: if current.settings_rejected { 3 } else { 1 },
+            detail: current.detail,
+        };
+        (active, initial_preferences)
+    }
+
+    fn publish_active_slot(&self) {
+        if let Ok(mut mailbox) = self.host.exchange.active.try_lock() {
+            mailbox.insert(
+                self.session_id,
+                ActiveReceipt {
+                    resource: Arc::downgrade(&self.resource),
+                    resource_state: self.resource_state,
+                    preferences: self.preferences.clone(),
+                    pending_settings: self.settings_revision,
+                    settings_state: self.settings_state,
+                },
+            );
         }
     }
 
@@ -286,15 +344,7 @@ impl Active {
                 self.detail = "等待组合与提交收尾，仍使用活动词库";
             }
         }
-        if let Ok(mut mailbox) = self.host.exchange.active.try_lock() {
-            *mailbox = Some(ActiveReceipt {
-                resource: Arc::downgrade(&self.resource),
-                resource_state: self.resource_state,
-                preferences: self.preferences.clone(),
-                pending_settings: self.settings_revision,
-                settings_state: self.settings_state,
-            });
-        }
+        self.publish_active_slot();
         modified
             || previous
                 != (
@@ -350,10 +400,13 @@ pub unsafe extern "C" fn cloudleaf_runtime_new(config: Text, users: Text) -> *mu
         };
         let exchange = Arc::new(Exchange {
             update: Mutex::new(Update::startup()),
-            active: Mutex::new(None),
+            active: Mutex::new(BTreeMap::new()),
             stop: AtomicBool::new(false),
+            verified_production: AtomicBool::new(false),
             #[cfg(unix)]
             definition_version: AtomicU64::new(0),
+            #[cfg(test)]
+            metrics: RuntimeMetrics::default(),
         });
         let shared = exchange.clone();
         #[cfg(unix)]
@@ -405,14 +458,35 @@ pub unsafe extern "C" fn cloudleaf_session_open(runtime: *const Runtime) -> *mut
         let Some(runtime) = (unsafe { runtime.as_ref() }) else {
             return ptr::null_mut();
         };
-        let active = Active::new(runtime.0.clone());
-        let Ok(engine) = InputEngine::with_search(
+        let (mut active, initial_preferences) = Active::inherit(runtime.0.clone());
+        let Ok(mut engine) = InputEngine::with_search(
             active.resource.current.0.clone(),
             product_search_config(),
             InputConfig::default(),
         ) else {
             return ptr::null_mut();
         };
+        if let Some(language) = active.resource.current.1.clone()
+            && let Ok(prepared) =
+                engine.prepare_idle_resources(active.resource.current.0.clone(), Some(language))
+        {
+            prepared.apply();
+        }
+        if let Some(settings) = initial_preferences {
+            match engine.prepare_idle_preferences_with_punctuation(
+                settings.input_config(),
+                settings.scheme_config(),
+                settings.mixed_input,
+                settings.punctuation_mode(),
+            ) {
+                Ok(prepared) => {
+                    prepared.apply();
+                    active.preferences = settings;
+                }
+                Err(_) => active.settings_state = 3,
+            }
+        }
+        active.publish_active_slot();
         let frame = engine.frame();
         Box::into_raw(Box::new(Session {
             engine,
@@ -492,6 +566,25 @@ pub unsafe extern "C" fn cloudleaf_session_status(session: *const Session) -> St
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectoryStamp {
+    entries: Vec<(String, u64, Option<SystemTime>)>,
+}
+
+fn scan_directory_stamp(path: &std::path::Path) -> Option<DirectoryStamp> {
+    let read = fs::read_dir(path).ok()?;
+    let mut entries = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = entry.metadata().ok();
+        let len = meta.as_ref().map_or(0, fs::Metadata::len);
+        let modified = meta.and_then(|m| m.modified().ok());
+        entries.push((name, len, modified));
+    }
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Some(DirectoryStamp { entries })
+}
+
 struct Watch {
     config: PathBuf,
     users: PathBuf,
@@ -501,6 +594,8 @@ struct Watch {
     latest_index: Weak<SearchSnapshot>,
     last_receipt: Option<(ResourceReceipt, Instant)>,
     last_settings: Option<(RuntimeSettingsReceipt, Instant)>,
+    last_user_stamp: Option<Option<DirectoryStamp>>,
+    user_recheck_countdown: u32,
     #[cfg(unix)]
     definition_config: Option<Vec<u8>>,
     #[cfg(unix)]
@@ -523,6 +618,8 @@ impl Watch {
             latest_index: Weak::new(),
             last_receipt: None,
             last_settings: None,
+            last_user_stamp: None,
+            user_recheck_countdown: 0,
             #[cfg(unix)]
             definition_config: None,
             #[cfg(unix)]
@@ -534,11 +631,13 @@ impl Watch {
         let repository = LanguageResourceRepository::new(self.config.clone());
         let settings = InputPreferencesRepository::new(self.config.clone());
         while !exchange.stop.load(Ordering::Acquire) {
-            self.read_preferences(&settings);
+            #[cfg(test)]
+            exchange.metrics.poll_ticks.fetch_add(1, Ordering::Relaxed);
+            self.read_preferences(&settings, exchange);
             #[cfg(unix)]
             self.read_definition_config(exchange);
             self.read_resources(&repository, exchange);
-            self.read_users();
+            self.read_users(exchange);
             if let Ok(mut slot) = exchange.update.lock() {
                 *slot = self.update.clone();
             }
@@ -569,7 +668,16 @@ impl Watch {
         );
     }
 
-    fn read_preferences(&mut self, repository: &InputPreferencesRepository) {
+    fn read_preferences(
+        &mut self,
+        repository: &InputPreferencesRepository,
+        #[cfg_attr(not(test), allow(unused_variables))] exchange: &Exchange,
+    ) {
+        #[cfg(test)]
+        exchange
+            .metrics
+            .settings_reads
+            .fetch_add(1, Ordering::Relaxed);
         self.update.settings_rejected = match repository.load() {
             Ok(loaded) if loaded.status == InputSettingsStatus::Current => {
                 let active = &self.update.preferences;
@@ -588,6 +696,11 @@ impl Watch {
     }
 
     fn read_resources(&mut self, repo: &LanguageResourceRepository, exchange: &Exchange) {
+        #[cfg(test)]
+        exchange
+            .metrics
+            .resource_reads
+            .fetch_add(1, Ordering::Relaxed);
         let Ok(desired) = repo.load() else {
             self.set_status(ResourceState::Rejected, "资源设置无法验证，保留当前索引");
             return;
@@ -626,7 +739,7 @@ impl Watch {
             );
             return;
         }
-        let user = match self.load_user() {
+        let user = match self.load_user(exchange) {
             Ok(user) => user,
             Err(error) => {
                 if error.kind == ErrorKind::Busy {
@@ -650,7 +763,7 @@ impl Watch {
             return;
         }
         match candidate {
-            Ok(prepared) => self.apply_resource(prepared, desired.revision, false, &user),
+            Ok(prepared) => self.apply_resource(prepared, desired.revision, false, &user, exchange),
             Err(error) => {
                 let fallback = (!self.approved())
                     .then(|| desired.previous_verified_base())
@@ -658,7 +771,7 @@ impl Watch {
                 if let Some(fallback) = fallback
                     && let Ok(prepared) = manager.prepare(&fallback, startup, None)
                 {
-                    self.apply_resource(prepared, desired.revision, true, &user);
+                    self.apply_resource(prepared, desired.revision, true, &user, exchange);
                 } else {
                     self.set_status(ResourceState::Rejected, resource_error(error));
                 }
@@ -672,6 +785,7 @@ impl Watch {
         revision: u64,
         recovered: bool,
         user: &UserDictionary,
+        exchange: &Exchange,
     ) {
         if prepared.snapshot.estimated_bytes() > MAX_INDEX_BYTES {
             self.set_status(
@@ -682,6 +796,14 @@ impl Watch {
         }
         let base = (prepared.snapshot, prepared.language);
         let approved = prepared.identity.base.admission == ResourceAdmission::ApprovedSource;
+        // 一旦生产词库已核验生效，不允许非预期地把运行时覆盖回 64 条应急词典。
+        if !approved && exchange.verified_production.load(Ordering::Acquire) {
+            self.set_status(
+                ResourceState::ReloadRequired,
+                "已加载生产词库，切回应急词典需重载宿主",
+            );
+            return;
+        }
         let staged = Resource {
             current: base.clone(),
             base,
@@ -700,6 +822,7 @@ impl Watch {
         };
         if approved {
             self.latest_index = Arc::downgrade(&candidate.base.0);
+            exchange.verified_production.store(true, Ordering::Release);
         }
         self.update.resource = Arc::new(candidate);
         self.set_status(
@@ -737,22 +860,40 @@ impl Watch {
         self.update.resource.identity.base.admission == ResourceAdmission::ApprovedSource
     }
 
-    fn read_users(&mut self) {
-        match self.load_user() {
+    fn read_users(&mut self, exchange: &Exchange) {
+        // 先检查用户词库目录元数据，无变化时按周期复核，避免每 250ms 无条件全量读盘与重算 SHA-256。
+        let stamp = scan_directory_stamp(&self.users);
+        let unchanged = self.last_user_stamp.as_ref() == Some(&stamp);
+        if unchanged && self.user_recheck_countdown > 0 {
+            self.user_recheck_countdown -= 1;
+            return;
+        }
+        self.last_user_stamp = Some(stamp);
+        self.user_recheck_countdown = USER_RECHECK_TICKS;
+        match self.load_user(exchange) {
             Ok(user) if self.update.resource.user_generation != Some(user.generation()) => {
                 match self.update.resource.with_user(&user) {
                     Ok(resource) => self.update.resource = Arc::new(resource),
                     Err(error) => self.set_status(ResourceState::Rejected, error),
                 }
             }
-            Err(error) if error.kind != ErrorKind::Busy => {
-                self.set_status(ResourceState::Rejected, "用户词库无法验证，保留当前数据");
+            Err(error) => {
+                // 出错或忙时清空元数据缓存，确保锁释放或修复后在下一周期立即重检。
+                self.last_user_stamp = None;
+                if error.kind != ErrorKind::Busy {
+                    self.set_status(ResourceState::Rejected, "用户词库无法验证，保留当前数据");
+                }
             }
             _ => (),
         }
     }
 
-    fn load_user(&self) -> cloudleaf_user::Result<UserDictionary> {
+    fn load_user(
+        &self,
+        #[cfg_attr(not(test), allow(unused_variables))] exchange: &Exchange,
+    ) -> cloudleaf_user::Result<UserDictionary> {
+        #[cfg(test)]
+        exchange.metrics.user_reads.fetch_add(1, Ordering::Relaxed);
         Store::open(self.users.clone()).and_then(|mut store| store.load())
     }
 
@@ -762,12 +903,24 @@ impl Watch {
     }
 
     fn publish(&mut self, repository: &LanguageResourceRepository, exchange: &Exchange) {
-        let Some(active) = exchange.active.lock().ok().and_then(|slot| slot.clone()) else {
+        let entries: Vec<ActiveReceipt> = exchange
+            .active
+            .lock()
+            .ok()
+            .map(|map| map.values().cloned().collect())
+            .unwrap_or_default();
+        if entries.is_empty() {
             return;
-        };
-        let Some(resource) = active.resource.upgrade() else {
+        }
+        // 多会话聚合：先收齐仍持有有效资源快照的存活会话，避免某一会话轮询覆盖另一会话的等待/拒绝状态。
+        let live: Vec<(ActiveReceipt, Arc<Resource>)> = entries
+            .into_iter()
+            .filter_map(|entry| entry.resource.upgrade().map(|resource| (entry, resource)))
+            .collect();
+        if live.is_empty() {
             return;
-        };
+        }
+        let (resource_entry, resource) = select_resource_receipt(&live);
         let receipt = ResourceReceipt {
             host_id: self.host_id.clone(),
             process_id: std::process::id(),
@@ -779,18 +932,24 @@ impl Watch {
             active: resource.identity.clone(),
             user_generation: resource.user_generation,
             user_error: None,
-            state: active.resource_state,
+            state: resource_entry.resource_state,
             error: Some(self.update.detail.to_owned()),
         };
         if self
             .last_receipt
             .as_ref()
-            .is_none_or(|(old, last)| old != &receipt || last.elapsed() >= Duration::from_secs(2))
+            .is_none_or(|(old, last)| old != &receipt || last.elapsed() >= IDLE_HEARTBEAT)
             && repository.publish_receipt(&receipt).is_ok()
         {
+            #[cfg(test)]
+            exchange
+                .metrics
+                .receipt_writes
+                .fetch_add(1, Ordering::Relaxed);
             self.last_receipt = Some((receipt, Instant::now()));
         }
-        let (status, reason) = match active.settings_state {
+        let (settings_entry, settings_resource) = select_settings_receipt(&live);
+        let (status, reason) = match settings_entry.settings_state {
             2 => (
                 RuntimeSettingsStatus::Deferred,
                 Some(RuntimeSettingsReason::CompositionOrCommit),
@@ -805,11 +964,12 @@ impl Watch {
             host_id: self.host_id.clone(),
             process_id: std::process::id(),
             configuration_directory: Some(self.config.clone()),
-            generation: active.preferences.revision,
-            pending_revision: (active.pending_settings != active.preferences.revision)
-                .then_some(active.pending_settings),
-            active: active.preferences,
-            dictionary_version: Some(resource.identity.snapshot_sha256.clone()),
+            generation: settings_entry.preferences.revision,
+            pending_revision: (settings_entry.pending_settings
+                != settings_entry.preferences.revision)
+                .then_some(settings_entry.pending_settings),
+            active: settings_entry.preferences.clone(),
+            dictionary_version: Some(settings_resource.identity.snapshot_sha256.clone()),
             status,
             reason,
             updated_at_ms: 0,
@@ -817,12 +977,86 @@ impl Watch {
         if self
             .last_settings
             .as_ref()
-            .is_none_or(|(old, last)| old != &settings || last.elapsed() >= Duration::from_secs(2))
+            .is_none_or(|(old, last)| old != &settings || last.elapsed() >= IDLE_HEARTBEAT)
             && settings.clone().publish(&self.config).is_ok()
         {
+            #[cfg(test)]
+            exchange
+                .metrics
+                .settings_receipt_writes
+                .fetch_add(1, Ordering::Relaxed);
             self.last_settings = Some((settings, Instant::now()));
         }
     }
+}
+
+fn select_resource_receipt(
+    live: &[(ActiveReceipt, Arc<Resource>)],
+) -> (&ActiveReceipt, &Arc<Resource>) {
+    // 优先级：存在阻塞于组合/提交的 Deferred 会话 > ReloadRequired/Rejected > 最高资源代次会话。
+    if let Some((entry, resource)) = live
+        .iter()
+        .filter(|(entry, _)| entry.resource_state == ResourceState::Deferred)
+        .min_by_key(|(_, resource)| resource.generation)
+    {
+        return (entry, resource);
+    }
+    if let Some((entry, resource)) = live.iter().find(|(entry, _)| {
+        matches!(
+            entry.resource_state,
+            ResourceState::ReloadRequired | ResourceState::Rejected
+        )
+    }) {
+        return (entry, resource);
+    }
+    live.iter()
+        .max_by_key(|(_, resource)| resource.generation)
+        .map(|(entry, resource)| (entry, resource))
+        .expect("调用方已确认存活列表非空")
+}
+
+fn select_settings_receipt(
+    live: &[(ActiveReceipt, Arc<Resource>)],
+) -> (&ActiveReceipt, &Arc<Resource>) {
+    // 优先级：存在被拒绝的会话 > 存在延迟等待应用的会话 > 最高已生效配置修订。
+    if let Some((entry, resource)) = live.iter().find(|(entry, _)| entry.settings_state == 3) {
+        return (entry, resource);
+    }
+    if let Some((entry, resource)) = live
+        .iter()
+        .filter(|(entry, _)| entry.settings_state == 2)
+        .min_by_key(|(entry, _)| entry.preferences.revision)
+    {
+        return (entry, resource);
+    }
+    live.iter()
+        .max_by_key(|(entry, _)| entry.preferences.revision)
+        .map(|(entry, resource)| (entry, resource))
+        .expect("调用方已确认存活列表非空")
+}
+
+#[cfg(test)]
+pub(super) fn runtime_metrics(runtime: *const Runtime) -> (u64, u64, u64, u64, u64, u64) {
+    let runtime = unsafe { runtime.as_ref() }.expect("测试运行时句柄必须有效");
+    let m = &runtime.0.exchange.metrics;
+    (
+        m.poll_ticks.load(Ordering::Relaxed),
+        m.settings_reads.load(Ordering::Relaxed),
+        m.resource_reads.load(Ordering::Relaxed),
+        m.user_reads.load(Ordering::Relaxed),
+        m.receipt_writes.load(Ordering::Relaxed),
+        m.settings_receipt_writes.load(Ordering::Relaxed),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn snapshot_arc_ptr_and_strong_count(session: *const Session) -> (usize, usize) {
+    let session = unsafe { session.as_ref() }.expect("测试会话句柄必须有效");
+    let snapshot = session.engine.search_resources().unwrap().0;
+    (
+        Arc::as_ptr(&snapshot) as usize,
+        Arc::strong_count(&snapshot),
+    )
 }
 
 fn resource_error(error: ResourceError) -> &'static str {
