@@ -2,8 +2,10 @@
 
 - 分支：`codex/integration-round21`（`main` 维持 `a564fd47b0f054ff360592af3ccb8d744021160f` 未改动，PR #1–#5 保持开放 Draft）
 - 轮次基线：`a152f2a363bda6960d6322dbb45cf3e5ee0bca0f`（Round 42 最终交付）
-- 实现与三平台 CI 验证提交：`dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3`
-- 验收边界：本轮仅完成真实桌面验收前的原生架构与兼容性前置修复；**不执行真实系统安装、TSF 注册、输入法激活或真实桌面应用验收**，真实桌面状态继续 `not-run/user-paused`，工件继续 `unsigned`，**CL-010 继续关闭**。
+- 冻结设计提交：`ddae7288d05a1d2a67110faa22d8aed0b35be37a`
+- 实现提交：`dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3`（Core CI `48696768532`、Native CI `48696768460`）
+- 最终归档交付提交：`9feb891d7b4d1987a1d903a4b77c0dca73267b70`（Core CI `48700829970`、Native CI `48700829879`，产出 `r43a.190` / `r43a.12` 三平台 `unsigned` 工件）
+- 阶段状态：Round 43A 已完成；Round 43B 真实桌面验收为 `not-run/user-paused`（等待用户批准隔离环境与回滚授权）；**不执行真实系统安装、TSF 注册、输入法激活或默认输入法修改**，工件继续 `unsigned`，**CL-010 继续关闭**。
 
 ## 文档索引
 

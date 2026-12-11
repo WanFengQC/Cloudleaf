@@ -6,7 +6,10 @@
   "baseline_head": "a152f2a363bda6960d6322dbb45cf3e5ee0bca0f",
   "design_commit": "ddae7288d05a1d2a67110faa22d8aed0b35be37a",
   "implementation_commit": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+  "final_report_commit": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
   "main_head_unchanged": "a564fd47b0f054ff360592af3ccb8d744021160f",
+  "round43a_status": "completed",
+  "round43b_status": "not-run/user-paused",
   "desktop_acceptance": "not-run/user-paused",
   "cl010": "closed",
   "signature_status": "unsigned",
@@ -52,13 +55,15 @@
       "round43a-dd9abf4-special-archive-baseline"
     ],
     "report_archive": {
+      "head": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
       "historical_source_files": 8790,
       "round_directories": 43,
       "baseline_rehydrated": true,
       "errors": 0
     }
   },
-  "ci_runs": {
+  "implementation_ci_runs": {
+    "head_sha": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
     "core_ci": {
       "run_id": 48696768532,
       "head_sha": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
@@ -98,45 +103,158 @@
       ]
     }
   },
-  "platform_archives": {
+  "implementation_platform_archives": {
     "windows-tsf": {
       "version": "r43a.189",
+      "commit": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+      "platform": "windows-tsf",
+      "architecture": "x86_64",
       "archive": "cloudleaf-r43a.189-windows-tsf-x86_64.zip",
       "bytes": 16310281,
       "sha256": "584e74f37957586872bbc85d6da1146503e6113f41ec09898c58cef39f05a1c4",
+      "manifest_schema_version": 3,
+      "manifest_bytes": 2999,
       "manifest_sha256": "d0f5d05226adede09d1dddacf6bb24d2e9f0664e804d4d2511557eeb1d9b482e",
       "signature_status": "unsigned",
       "round42_to_round43a_replay": "passed"
     },
     "linux-fcitx5": {
       "version": "r43a.11",
+      "commit": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+      "platform": "linux-fcitx5",
+      "architecture": "x86_64",
       "archive": "cloudleaf-r43a.11-linux-fcitx5-x86_64.zip",
       "bytes": 17820225,
       "sha256": "4b16927d24c9b22dda340c909ec74bfa320d2d129028bf1569a3ceb69b2d0f96",
+      "manifest_schema_version": 3,
+      "manifest_bytes": 3989,
       "manifest_sha256": "22f678464eaab696aa9c32e0c4e973b0c5a72d1e9aa75409c6113774065a9afd",
       "signature_status": "unsigned",
       "round42_to_round43a_replay": "passed"
     },
     "macos-inputmethodkit": {
       "version": "r43a.11",
+      "commit": "dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3",
+      "platform": "macos-inputmethodkit",
+      "architecture": "arm64",
       "archive": "cloudleaf-r43a.11-macos-inputmethodkit-arm64.zip",
       "bytes": 15696840,
       "sha256": "d51d91ba41ed3d84f68e95cc6a5099c0d9d38c24592195ad4a9c0121668fb0a8",
+      "manifest_schema_version": 3,
+      "manifest_bytes": 3291,
       "manifest_sha256": "6ead499cde900e6517f913d2f25f1d4767ebcc34161de79db52452beba7d4f6a",
       "signature_status": "unsigned",
       "round42_to_round43a_replay": "passed"
     }
   },
-  "ci_artifacts_sha256": {
-    "integration-round43a-windows.zip": "776f7bb5d8359d40cf0f70b37a8efcd72a82cb23348dc195655dba573380d479",
-    "integration-round43a-linux.zip": "8ea55e4841591763aa59bd9eeb4b2031650d2dd7c8e6cf9ddb19b35251f175cd",
-    "core-performance-windows-latest.zip": "7bd1ab1fbbb9416b6e2468320815155ceb149d04436a7c5ba3f685f872e06b0e",
-    "core-performance-ubuntu-latest.zip": "7f2ee95681fa90effe950673aa4760c3c7ee66d6c0c8205a15a5b1e7f41dd311",
-    "cloudleaf-platform-windows-tsf.zip": "1fe975a960a234ee2fdfa25f1b3ce6a787f19aee74da10703672940975336992",
-    "native-fcitx5-ubuntu24.zip": "6cb9897cd94143c23fb1c9a2f1144baf182c379580e0e2cb5bcd6985242b06a1",
-    "native-inputmethodkit-macos15.zip": "303c3822f63fcbc632525cfe45fdd1370b8234ce22f02ae4eba9fd70999c54a9",
-    "cloudleaf-platform-linux-fcitx5.zip": "64a8dc3e711162ebcc35798eb167266362e3d45d970c2230f7165ca16436f1c9",
-    "cloudleaf-platform-macos-inputmethodkit.zip": "7a865ac994a97cd1326abaa4d1fd840bf881fa0805f7c8a84b64217569480824"
+  "final_delivery_ci_runs": {
+    "head_sha": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
+    "core_ci": {
+      "run_id": 48700829970,
+      "head_sha": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
+      "conclusion": "success",
+      "raw_log_zip": {
+        "file": "logs-48700829970.zip",
+        "bytes": 259864,
+        "sha256": "e1d501609a2fd7f13b01e48e32e89d0b559c48a2c7cb9de4bdf1ec1f0a0beece"
+      },
+      "jobs": [
+        {
+          "name": "core (windows-latest)",
+          "id": 149699697341,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48700829970/job/149699697341"
+        },
+        {
+          "name": "core (ubuntu-latest)",
+          "id": 149699696862,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48700829970/job/149699696862"
+        }
+      ]
+    },
+    "native_adapter_builds": {
+      "run_id": 48700829879,
+      "head_sha": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
+      "conclusion": "success",
+      "raw_log_zip": {
+        "file": "logs-48700829879.zip",
+        "bytes": 166579,
+        "sha256": "3ed94102de80e8bd5a4aa1c35ae3f6ddbde3136abac56579f7ca528148f22d95"
+      },
+      "jobs": [
+        {
+          "name": "fcitx5",
+          "id": 149699697020,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48700829879/job/149699697020"
+        },
+        {
+          "name": "inputmethodkit",
+          "id": 149699696551,
+          "conclusion": "success",
+          "url": "https://github.com/WanFengQC/Cloudleaf/actions/runs/48700829879/job/149699696551"
+        }
+      ]
+    }
+  },
+  "final_platform_archives": {
+    "windows-tsf": {
+      "version": "r43a.190",
+      "commit": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
+      "platform": "windows-tsf",
+      "architecture": "x86_64",
+      "archive": "cloudleaf-r43a.190-windows-tsf-x86_64.zip",
+      "bytes": 16310281,
+      "sha256": "d407921b93119ce1ff8a8966751ae69aa4840f8aeb009c26f56fe75f27d64237",
+      "zip_crc": "ok",
+      "manifest_schema_version": 3,
+      "manifest_bytes": 2999,
+      "manifest_sha256": "ac36aa4b36a04329c512ecc967cf8bb74c8325fdc239999990404fbdd0c85f64",
+      "signature_status": "unsigned",
+      "round42_to_round43a_replay": "passed"
+    },
+    "linux-fcitx5": {
+      "version": "r43a.12",
+      "commit": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
+      "platform": "linux-fcitx5",
+      "architecture": "x86_64",
+      "archive": "cloudleaf-r43a.12-linux-fcitx5-x86_64.zip",
+      "bytes": 17820224,
+      "sha256": "7e7967ff0fdaa009199f0ed29eb0b2d0949e8b4952bd520accd0eacafc68ae7d",
+      "zip_crc": "ok",
+      "manifest_schema_version": 3,
+      "manifest_bytes": 3989,
+      "manifest_sha256": "ba469b6f67eced0d11cc4e41f1580379afec45a9e6f7a28567cacb6dc4abf2d1",
+      "signature_status": "unsigned",
+      "round42_to_round43a_replay": "passed"
+    },
+    "macos-inputmethodkit": {
+      "version": "r43a.12",
+      "commit": "9feb891d7b4d1987a1d903a4b77c0dca73267b70",
+      "platform": "macos-inputmethodkit",
+      "architecture": "arm64",
+      "archive": "cloudleaf-r43a.12-macos-inputmethodkit-arm64.zip",
+      "bytes": 15696837,
+      "sha256": "f137b92e4183e083fd8ecbb21efbb96e344df807b95e0e30d2749b32229c299c",
+      "zip_crc": "ok",
+      "manifest_schema_version": 3,
+      "manifest_bytes": 3291,
+      "manifest_sha256": "21501ba4e01b5499924b8adcc9a3319555d0c3fa0bc303915d73c26f7fb36471",
+      "signature_status": "unsigned",
+      "round42_to_round43a_replay": "passed"
+    }
+  },
+  "final_ci_artifacts_sha256": {
+    "integration-round43a-windows.zip": "f15cac86e93186143fb2bd799cbfce0b9a9957f24c674bbbc03a7e3dd9261024",
+    "integration-round43a-linux.zip": "798fbe5ad150046394bdfd791e38d18210c4451698744338ad4c0d7e32a0a7f8",
+    "core-performance-windows-latest.zip": "d4302216aef5f7c3f6068525adbccebfe4cc2395adb7297877418400d71636f1",
+    "core-performance-ubuntu-latest.zip": "512d6d5af40fd928c79023752e6457f514e094a71bed28ce432c25621f4199db",
+    "cloudleaf-platform-windows-tsf.zip": "d0358fa17d1610f3954a6ad1f68fce511f5461677108136de97d2c673fa969e5",
+    "native-fcitx5-ubuntu24.zip": "1b4dab318e998525fa75980cbdaaa773b76980ef4000938d019d6334d2e01400",
+    "native-inputmethodkit-macos15.zip": "5fdd765398295168af55f7c60c10d90eb354928fed9e3288344f6ae717c643f7",
+    "cloudleaf-platform-linux-fcitx5.zip": "6b3842567d6c0a08bc37120381db6ca0e45246fc09115feced3580cf5b9ca093",
+    "cloudleaf-platform-macos-inputmethodkit.zip": "ba8ec8d97b8de535f21ce1f8861b218effb96d22a2c3f6a2197040e22394105a"
   },
   "protected_branches": {
     "main": "a564fd47b0f054ff360592af3ccb8d744021160f",

@@ -3,19 +3,28 @@
 - 分支：`codex/integration-round21`
 - 基线提交：`a152f2a363bda6960d6322dbb45cf3e5ee0bca0f`（Round 42）
 - 冻结设计提交：`ddae7288d05a1d2a67110faa22d8aed0b35be37a`
-- 实现与精确三平台 CI 提交：`dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3`
-- 核心默认保持：Rust MSRV `1.90.0`（edition 2024）、默认 `lexical` 与 `Greedy`、默认 Worker 策略、研究资源默认关闭、在线翻译默认关闭、ABI 2 与 `ResourceState` 序列化契约不变、三平台发行工件 `unsigned`、**CL-010 关闭**、真实桌面 `not-run/user-paused`。
+- 实现提交：`dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3`（Core CI `48696768532` / Native CI `48696768460`）
+- 最终归档交付提交：`9feb891d7b4d1987a1d903a4b77c0dca73267b70`（Core CI `48700829970` / Native CI `48700829879`，仅在 `dd9abf4` 基础上新增 `docs/reports/` 归档报告，未改动任何业务源码）
+- 核心默认与放行门禁保持：
+  - Rust MSRV `1.90.0`（edition 2024）、默认 `lexical` 与 `Greedy`、默认 Worker 策略、研究资源默认关闭、在线翻译默认关闭、ABI 2 与 `ResourceState` 序列化契约不变；
+  - 真实桌面：`not-run/user-paused`；
+  - 三平台发行工件：`unsigned`；
+  - CL-010：`closed`；
+  - 正式语言质量指标：Top-1 = `null`、Top-5 = `null`、MRR = `null`、现代词频 = `unknown`。
 
-## 1. 工程验证汇总（绑定提交 `dd9abf477914b8098f9ebeb9fd85fa8208dcaaf3`）
+## 1. 工程验证汇总（区分实现提交 `dd9abf4` 与最终归档提交 `9feb891`）
 
-| 验证类别 | 结果 | 关键统计与证据 |
-| --- | --- | --- |
-| 本地 16 项标准检查 | **16/16 通过** | `git diff --check`、`cargo fmt`、`cargo clippy -D warnings`、Rust **591 passed / 0 failed / 20 ignored**、doc tests、release build、`check_workspace.py`（含 `cloudleaf-native-core` 边界审计）、Python **243 passed**、Windows & 翻译 RustSec/许可审计、基准与算法基线、offline vendor 审计 |
-| 本地既定 8 项专项 | **8/8 通过** | 受控 TSF 双向翻译 COM 回放、候选释义 Broker、生产词库冷恢复/切换/双进程生命周期、原生生产词典回放、固定研究语义索引回放 |
-| 本地新增 5 项 Round 43A 专项 | **5/5 通过** | 20 次跨会话生产词库切换与损坏回退、`ITfDisplayAttributeProvider` 组合属性应用与降级、TSF 注册逆序回滚、4 宿主运行时 I/O 有界测试、历史档案基线完整重验（8,790 历史原件 / 0 错误） |
-| Core CI (`48696768532`) | **2/2 Job 成功** | `core (windows-latest)` (`149685844317`)、`core (ubuntu-latest)` (`149685844667`) |
-| Native adapter builds (`48696768460`) | **2/2 Job 成功** | `fcitx5` (`149685844331`, Ubuntu 24.04 + Fcitx5 5.1.7 + GTK4)、`inputmethodkit` (`149685844048`, macOS 15 + SDK 15.5 + AppKit) |
-| 三平台独立发行 ZIP 与升级/回滚演练 | **3/3 平台通过** | `windows-tsf` (`r43a.189`)、`linux-fcitx5` (`r43a.11`)、`macos-inputmethodkit` (`r43a.11`) 全部通过 CRC、SHA-256、schema 3 `manifest.json`（`unsigned`）及 Round 42 → Round 43A 安装/升级/跨平台拒绝/损坏拒绝/回滚/用户迁移/卸载演练 |
+| 验证类别 | 绑定提交 | 结果 | 关键统计与证据 |
+| --- | --- | --- | --- |
+| 本地 16 项标准检查 | `dd9abf4` | **16/16 通过** | `git diff --check`、`cargo fmt`、`cargo clippy -D warnings`、Rust **591 passed / 0 failed / 20 ignored**、doc tests、release build、`check_workspace.py`（含 `cloudleaf-native-core` 边界审计）、Python **243 passed**、Windows & 翻译 RustSec/许可审计、基准与算法基线、offline vendor 审计 |
+| 本地既定 8 项专项 | `dd9abf4` | **8/8 通过** | 受控 TSF 双向翻译 COM 回放、候选释义 Broker、生产词库冷恢复/切换/双进程生命周期、原生生产词典回放、固定研究语义索引回放 |
+| 本地新增 5 项 Round 43A 专项 | `dd9abf4` | **5/5 通过** | 20 次跨会话生产词库切换与损坏回退、`ITfDisplayAttributeProvider` 组合属性应用与降级、TSF 注册逆序回滚、4 宿主运行时 I/O 有界测试、历史档案基线完整重验（8,790 历史原件 / 0 错误） |
+| 实现阶段 Core CI (`48696768532`) | `dd9abf4` | **2/2 Job 成功** | `core (windows-latest)` (`149685844317`)、`core (ubuntu-latest)` (`149685844667`) |
+| 实现阶段 Native CI (`48696768460`) | `dd9abf4` | **2/2 Job 成功** | `fcitx5` (`149685844331`)、`inputmethodkit` (`149685844048`) |
+| 最终归档历史检查 (`--check-baseline`) | `9feb891` | **通过（0 错误）** | 8,790 份历史原件 SHA-256 与 43 个轮次目录全部核验一致 |
+| **最终交付 Core CI (`48700829970`)** | **`9feb891`** | **2/2 Job 成功** | `core (windows-latest)` (`149699697341`, `success`)、`core (ubuntu-latest)` (`149699696862`, `success`)；原始日志 `logs-48700829970.zip`（259,864 B, SHA-256 `e1d50160...`） |
+| **最终交付 Native CI (`48700829879`)** | **`9feb891`** | **2/2 Job 成功** | `fcitx5` (`149699697020`, `success`, Ubuntu 24.04 + Fcitx5 5.1.7 + GTK4)、`inputmethodkit` (`149699696551`, `success`, macOS 15 + SDK 15.5 + AppKit)；原始日志 `logs-48700829879.zip`（166,579 B, SHA-256 `3ed94102...`） |
+| **最终三平台独立发行 ZIP 与升级/回滚演练** | **`9feb891`** | **3/3 平台通过** | `windows-tsf` (`r43a.190`, SHA-256 `d407921b...`, manifest `ac36aa4b...`)、`linux-fcitx5` (`r43a.12`, SHA-256 `7e7967ff...`, manifest `ba469b6f...`)、`macos-inputmethodkit` (`r43a.12`, SHA-256 `f137b92e...`, manifest `21501ba4...`)；全部 `unsigned`，CRC、schema 3 `manifest.json` 及 Round 42 → Round 43A 安装/升级/跨平台拒绝/损坏拒绝/回滚/用户迁移/卸载演练通过 |
 
 ## 2. 十项必答问题明确答复
 

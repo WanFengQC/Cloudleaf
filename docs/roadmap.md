@@ -2,7 +2,11 @@
 
 - 文档版本：2.2，2026-12-11。
 - 最终目标：构建算法完善、功能完整、响应流畅、翻译可靠、可长期维护的正式跨平台输入法。
-- 当前进度：`main`（`a564fd4`）仍保留 M1/M2 原型基线；产品集成成果位于独立分支 `codex/integration-round21`（PR #1–#5 保持开放 Draft，尚未合入 `main`）。Round 39–42 已完成共享 Rust ABI 2 运行时、Windows TSF 翻译闭环、Linux Fcitx5/GTK4 与 macOS IMK/AppKit 原生适配、系统凭据与三平台独立 `unsigned` 演练打包；Round 43A 正在完成真实桌面验收前的原生兼容性与资源生命周期修复，详见 [Round 43A 设计](reports/round-43/design.md)。真实三平台桌面应用验收为 `not-run/user-paused`，8h/24h 长测、独立人工 Gold/正式词频/语义内容、模型分发授权与正式签名均未放行，**CL-010 保持关闭**。
+- 当前进度：`main`（`a564fd4`）仍保留 M1/M2 原型基线；产品集成成果位于独立分支 `codex/integration-round21`（PR #1–#5 保持开放 Draft，尚未合入 `main`）。Round 39–42 已完成共享 Rust ABI 2 运行时、Windows TSF 翻译闭环、Linux Fcitx5/GTK4 与 macOS IMK/AppKit 原生适配、系统凭据与三平台独立 `unsigned` 演练打包；**Round 43A 已完成，Round 43B 等待用户批准真实桌面测试环境**，详见 [Round 43A 设计](reports/round-43/design.md)、[Round 43A 总状态](reports/round-43/preflight-status.md) 与 [Round 43B 准备清单](reports/round-43/acceptance-preparation.md)。
+  - Round 43A：完成（设计 `ddae728`、实现 `dd9abf4`、最终归档提交 `9feb891` 及三平台精确 CI `48700829970` / `48700829879` 全部通过）。
+  - Round 43B：`not-run/user-paused`（等待用户批准隔离真实桌面环境与回滚授权）。
+  - Round 44：待 Round 43B 真实桌面验收结果确定。
+  - CL-010：关闭（8h/24h 长测、独立人工 Gold/正式词频/语义内容、模型分发授权与正式签名均未放行）。
 - 最终能力由 [product-scope.md](product-scope.md) 的 50 项稳定需求 ID 管理。阶段只控制依赖、风险和质量，不缩减最终产品范围。
 - 历史早期轮次（Round 01–42）完整档案见 [Round 档案](reports/README.md)，包含 [Round 10 汇总](reports/round-10/cl007-009-round10-status.md)、[Round 41 状态](reports/round-41/status.md) 与 [Round 42 状态](reports/round-42/status.md)。
 
